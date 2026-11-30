@@ -49,7 +49,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: a11ign/toolchain/.github/workflows/changeset-required.yml@bcd610c1ecba958d042db934d3dcd40020c3c03f
+    uses: a11ign/toolchain/.github/workflows/changeset-required.yml@1aa1808e3b9696625a911fe41840311fb987eeba
     with:
       releasable-paths: src/ ansible/ layers.json deploy-pins.json
 
