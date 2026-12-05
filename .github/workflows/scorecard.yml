@@ -1,0 +1,47 @@
+name: scorecard
+
+# OPENSSF SCORECARD (A11-545): an outside check of what this organisation asserts internally (branch protection, token permissions,
+# pinned actions, review coverage). Each score is published to the public OpenSSF API (`publish_results: true`, the chairman's
+# decision of 2026-12-05). The run uses the default workflow token, not an admin token, so Branch-Protection reads as partial.
+# Scorecard's API refuses a published result whose workflow breaks its rules: no top-level `env`/`defaults`, no workflow-level write,
+# `id-token: write` only on the Scorecard job, no `env`/`defaults`/container/services on that job, a hosted Ubuntu runner, and only the
+# steps below (no `run:` step). Keep to that rule when editing this file.
+# `fail_on_publish_error: true` turns a refused publish red: by default it is only a warning, and a repository could silently never publish.
+#
+# No `push` trigger: a11ign/a11ign allows a push-to-main workflow only on a written allowlist (the chairman's 2026-09-06 rule, pinned
+# by lab's `push-trigger-allowlist.test.ts`), and a weekly score needs no push. No `pull_request_target`.
+
+on:
+  schedule:
+    - cron: '27 5 * * 1'
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+          fail_on_publish_error: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif
