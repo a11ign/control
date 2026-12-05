@@ -7,6 +7,8 @@ name: scorecard
 # `id-token: write` only on the Scorecard job, no `env`/`defaults`/container/services on that job, a hosted Ubuntu runner, and only the
 # steps below (no `run:` step). Keep to that rule when editing this file.
 # `fail_on_publish_error: true` turns a refused publish red: by default it is only a warning, and a repository could silently never publish.
+# The results file is written before the publish, so the two upload steps run `if: always()` (scorecard-action's README): a refused
+# publish still reaches code scanning and the Actions tab.
 #
 # No `push` trigger: a11ign/a11ign allows a push-to-main workflow only on a written allowlist (the chairman's 2026-09-06 rule, pinned
 # by lab's `push-trigger-allowlist.test.ts`), and a weekly score needs no push. No `pull_request_target`.
@@ -38,10 +40,12 @@ jobs:
           publish_results: true
           fail_on_publish_error: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: scorecard-sarif
           path: results.sarif
           retention-days: 5
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always()
         with:
           sarif_file: results.sarif
