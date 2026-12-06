@@ -5,8 +5,9 @@
  * in the manifest CI lays at `packages/control`. That laid manifest has its `devDependencies` cut (the core's frozen lockfile cannot hold them), so the other half lives HERE, against
  * the real root manifest: the root carries the repository's own tooling, and the control plane (a raw checkout) installs only the two layers with `--prod`.
  *
- * `TOOLING` names those six and nothing else. A seventh is a reviewed change to this list, not a line in `package.json` that passes unseen, which is what an emptiness assertion could not give
- * once the root stopped being empty. `tsx` runs the test children (`tsx/esm`), so it is tooling, not a dependency.
+ * `TOOLING` names those seven and nothing else. An eighth is a reviewed change to this list, not a line in `package.json` that passes unseen, which is what an emptiness assertion could not give
+ * once the root stopped being empty. `tsx` runs the test children (`tsx/esm`), so it is tooling, not a dependency. `yaml` (A11-536) is the parser `scripts/auto-arm-octo-sts.test.ts` reads
+ * the workflow and its trust policy with, so that a comment naming `pull_request_target` is not mistaken for the trigger; the other repositories' guards use the same package at the same pin.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -19,7 +20,7 @@ const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.
   name?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; exports?: Record<string, string>;
 };
 
-const TOOLING = ["@a11ign/toolchain", "@changesets/cli", "@rstest/core", "@types/node", "tsx", "typescript"];
+const TOOLING = ["@a11ign/toolchain", "@changesets/cli", "@rstest/core", "@types/node", "tsx", "typescript", "yaml"];
 
 /** The two published layers at their pins: the only `dependencies` the root may declare. */
 const PINNED_LAYERS = Object.fromEntries(

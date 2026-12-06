@@ -9,17 +9,22 @@
 # a11ign/lab#150, and lab#148 in auto-arm run 40092564867). Approved workflow changes merge like any other, with no person, by the chairman's
 # decision on 2026-10-24 (A11-203). The `main` binding below is what limits this write to `main`'s own `auto-arm.yml`.
 #
-# WHAT BINDS IT TO `main`: `pull_request` runs the workflow as it is on the BRANCH's merge ref and presents the same `sub` as
-# `pull_request_target`, so `sub` alone cannot tell a branch's edited copy from `main`'s. `job_workflow_ref` pinned to `@refs/heads/main`
-# can, with `event_name` naming the three triggers `auto-arm.yml` runs on. A `pull_request` run, a dispatch on another branch and every
-# other workflow are refused.
+# WHAT BINDS IT TO `main`: `pull_request` runs the workflow as it is on the BRANCH's merge ref (`job_workflow_ref` = `...@refs/pull/N/merge`) and presents
+# `sub` = `...:pull_request`, which is not `main`'s. A run of `main`'s copy presents `sub` = `...:ref:refs/heads/main` (`push` and `workflow_dispatch`
+# on `main`), so the subject is pinned to it, and `job_workflow_ref` is pinned to `@refs/heads/main` as well, with `event_name` naming the two triggers
+# `auto-arm.yml`'s minting jobs run on: `push` on `main` (`arm`, the sweep) and `workflow_dispatch` on `main` (`arm-approved`, which `relay` hands a
+# pull request, and `arm`, which takes a dispatch that names none). A `pull_request` or `pull_request_review` run, a dispatch on another branch
+# (its `sub` and ref are that branch's) and every other workflow are refused.
+#
+# `pull_request_target`, which also ran `main`'s copy and presented `sub` = `...:pull_request`, is no longer admitted: GitHub refuses to start it on a
+# public repository by default since 2026-12-04, and the chairman left that default on (2026-12-05, A11-536; a11ign/agent-org#2162 did the same).
 #
 # `sub` carries IMMUTABLE ids (`repo:<owner>@<id>/<repo>@<id>`), so `repo:a11ign/control:...` never matches.
 issuer: https://token.actions.githubusercontent.com
-subject_pattern: repo:a11ign@320310787/control@1388789712:(pull_request|ref:refs/heads/main)
+subject_pattern: repo:a11ign@320310787/control@1388789712:ref:refs/heads/main
 claim_pattern:
   job_workflow_ref: a11ign/control/\.github/workflows/auto-arm\.yml@refs/heads/main
-  event_name: pull_request_target|push|workflow_dispatch
+  event_name: push|workflow_dispatch
 permissions:
   pull_requests: write
   contents: write
