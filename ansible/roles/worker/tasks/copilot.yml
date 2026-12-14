@@ -2,18 +2,23 @@
 # NO COPILOT APP ON A CAPTURE WORKER (A11-592). A "Copilot" or "Microsoft 365 Copilot" window that holds the foreground is what NVDA reads instead of the page.
 #
 # Every lever is here, VALUES INCLUDED, and deliberately NOT in `defaults/main.yml`: `stamp-provision-revision.ps1` hashes that file into `provisionRevision`, a
-# capture cache key, and none of these changes what an accepted capture sees (a window that took the foreground is refused as `foreign-window`, A11-589).
-# The shape `freeze.yml` set. `copilot-levers.test.ts` holds it.
+# capture cache key, and none of these changes how NVDA reads the browser: a Copilot window is a separate top-level window. A capture that read one is wrong
+# evidence whatever the stamp says, and refusing it is the worker's job (`foreign-window`, A11-589, from screenreader-worker 0.14.0; an older pinned worker
+# accepts it). The shape `freeze.yml` set. `copilot-levers.test.ts` holds it.
 #
 # ## Removed, not only switched off
 #
 # The policies stop the legacy Windows Copilot and ask Windows to remove the Copilot app; neither covers Microsoft 365 Copilot, and a policy read back clean
 # says nothing about a window. `a11y_copilot` removes the apps and fails unless they read back absent.
 #
-# ## Imported after `freeze.yml`
+# ## Imported last
 #
-# The Win32 Copilot app is installed by the Edge updater, which is running until the freeze stops it (the Edge install lifts that lever to run). Evicting after
-# the freeze means nothing is left running that could put it back.
+# After `freeze.yml`: the Win32 Copilot app is installed by the Edge updater, which runs until the freeze stops it (the Edge install lifts that lever to run).
+# After `verify.yml` too: a box that fails its eviction has had every other step, and fails by name.
+#
+# ## An upgrade reports a failed eviction instead of stopping
+#
+# `patch.yml` sets `worker_copilot_report_only`: stopping there would leave the fleet on two builds, which stops every capture. The next provision fails it.
 #
 # ## The HKLM / HKCU split
 #
@@ -60,11 +65,13 @@
         packages: "{{ copilot_appx_packages }}"
         desktop_apps: "{{ copilot_desktop_apps }}"
       register: copilot_evicted
+      ignore_errors: "{{ worker_copilot_report_only | default(false) | bool }}"
 
     - name: Say what was found and removed
       ansible.builtin.debug:
         msg: >-
-          Copilot eviction: changed={{ copilot_evicted.changed }}
+          Copilot eviction: {{ ('NOT EVICTED, ' ~ copilot_evicted.msg) if copilot_evicted is failed else 'ok' }}
+          changed={{ copilot_evicted.changed | default(false) }}
           found={{ copilot_evicted.found | default([]) }}
           processes_stopped={{ copilot_evicted.processes_stopped | default([]) }}
           notes={{ copilot_evicted.notes | default([]) }}

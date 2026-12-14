@@ -16,11 +16,12 @@
 #   firewall  the port must be open before anything can verify /health across the network
 #   freeze    nothing on the box upgrades by itself (A11-205); after edge, whose install lifts and re-lays its own lever, and after the firewall, whose
 #             rules it adds to. Idempotent and installs nothing, so `ansible/freeze.yml` runs this one file alone every day
-#   copilot   removes the apps whose windows take the foreground; after freeze, so the Edge updater cannot put one back
 #   nvda      needs the repo and npm; caches per-USER, so it must not be becomed
 #   tasks     names the account and the node it will launch, so it comes after both exist
 #   bespoke   power and NIC state; no module, no dependency either way
-#   verify    last, because it is the only step that can prove any of the others took
+#   verify    after all of those, because it is the only step that can prove any of them took
+#   copilot   removes the apps whose windows take the foreground, and reads that back itself; after freeze, so the Edge updater cannot put one back,
+#             and last, so that a box which fails it has had every other step
 #
 # ## What is deliberately NOT here
 #
@@ -68,10 +69,6 @@
   ansible.builtin.import_tasks: freeze.yml
   tags: [freeze]
 
-- name: No Copilot app, after the freeze stopped the updater that installs one
-  ansible.builtin.import_tasks: copilot.yml
-  tags: [copilot]
-
 - name: Dependencies, guidepup and NVDA
   ansible.builtin.import_tasks: nvda.yml
   tags: [nvda]
@@ -87,3 +84,7 @@
 - name: Start it and prove it serves
   ansible.builtin.import_tasks: verify.yml
   tags: [verify]
+
+- name: No Copilot app, last
+  ansible.builtin.import_tasks: copilot.yml
+  tags: [copilot]

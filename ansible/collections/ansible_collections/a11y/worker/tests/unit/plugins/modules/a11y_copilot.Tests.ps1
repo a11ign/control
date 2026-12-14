@@ -43,6 +43,7 @@ namespace Ansible.Basic {
             installed   = @(@{ Name = 'Microsoft.MicrosoftOfficeHub'; PackageFullName = 'Microsoft.MicrosoftOfficeHub_1'; InstallLocation = $script:HubDir })
             provisioned = @(@{ DisplayName = 'Microsoft.MicrosoftOfficeHub'; PackageName = 'Microsoft.MicrosoftOfficeHub_2' },
                 @{ DisplayName = 'Microsoft.Paint'; PackageName = 'Microsoft.Paint_1' })
+            desktopView = 'WOW6432Node'
             desktop     = @{ 'Microsoft Copilot' = @{ InstallLocation = $script:CopilotDir; UninstallString = $script:UninstallString } }
             processes   = @(
                 @{ Id = 11; ProcessName = 'M365Copilot'; Path = "$script:HubDir\M365Copilot.exe" },
@@ -73,20 +74,26 @@ Describe 'a11y_copilot.ps1' {
     BeforeEach {
         $script:Box = New-Box
         $script:Uninstaller = @{ finishes = $true; removes = $true; exitCode = 19 }
+        $script:Seen = @{ atFirstRemoval = $null }
 
         # The mocks are called from inside the module's script, where `$script:` means ITS scope, so they read
         # these two unscoped and find them up the call chain.
-        Mock Get-AppxPackage { $Box.installed | Where-Object { $_.Name -eq $Name } | ForEach-Object { [pscustomobject]$_ } }
+        # Without -AllUsers, SYSTEM sees only its own packages: none of these.
+        Mock Get-AppxPackage { if ($AllUsers) { $Box.installed | Where-Object { $_.Name -eq $Name } | ForEach-Object { [pscustomobject]$_ } } }
         Mock Get-AppxProvisionedPackage { $Box.provisioned | ForEach-Object { [pscustomobject]$_ } }
         Mock Get-ItemProperty {
             $key = "$($LiteralPath[0])"
             $name = $key.Substring($key.LastIndexOf('\') + 1)
-            if ($key -like '*WOW6432Node*' -and $Box.desktop.ContainsKey($name)) { [pscustomobject]$Box.desktop[$name] }
+            $view = if ($key -like '*WOW6432Node*') { 'WOW6432Node' } else { 'native' }
+            if ($Box.desktopView -eq $view -and $Box.desktop.ContainsKey($name)) { [pscustomobject]$Box.desktop[$name] }
         }
         Mock Get-Process { $Box.processes | ForEach-Object { [pscustomobject]$_ } }
         Mock Stop-Process { $Box.processes = @($Box.processes | Where-Object { $Id -notcontains $_.Id }) }
         Mock Wait-Process { }
-        Mock Remove-AppxPackage { $Box.installed = @($Box.installed | Where-Object { $_.PackageFullName -ne $Package }) }
+        Mock Remove-AppxPackage {
+            if ($null -eq $Seen.atFirstRemoval) { $Seen.atFirstRemoval = @($Box.processes | ForEach-Object { $_.Id }) }
+            if ($AllUsers) { $Box.installed = @($Box.installed | Where-Object { $_.PackageFullName -ne $Package }) }
+        }
         Mock Remove-AppxProvisionedPackage { $Box.provisioned = @($Box.provisioned | Where-Object { $_.PackageName -ne $PackageName }) }
         Mock Start-Process {
             if ($Uninstaller.removes) { $Box.desktop.Remove('Microsoft Copilot') }
@@ -104,6 +111,29 @@ Describe 'a11y_copilot.ps1' {
         $script:Box.provisioned.DisplayName | Should -Be 'Microsoft.Paint'
         $script:Box.desktop.Count | Should -Be 0
         $module.Result.notes | Should -Contain 'uninstalling Microsoft Copilot: exit code 19'
+    }
+
+    It 'stops the processes and waits for each to exit, before anything is removed' {
+        $null = Invoke-Module
+        $script:Seen.atFirstRemoval | Should -Be @(13, 14, 15)
+        Should -Invoke Wait-Process -Times 2 -Exactly
+    }
+
+    It 'finds a Win32 install registered in the native view too' {
+        $script:Box.desktopView = 'native'
+        $module = Invoke-Module
+        $module.Result.found | Should -Contain 'desktop:Microsoft Copilot'
+        $script:Box.desktop.Count | Should -Be 0
+    }
+
+    It 'never stops what runs under a shared folder, whatever an uninstall key names (<Folder>)' -ForEach @(
+        @{ Folder = 'C:\' }
+        @{ Folder = 'C:\Program Files (x86)\Microsoft\' }
+    ) {
+        $script:Box.desktop['Microsoft Copilot'].InstallLocation = $Folder
+        $module = Invoke-Module
+        $module.Result.processes_stopped | Should -Be @('M365Copilot (11)')
+        $script:Box.processes.Id | Should -Contain 13
     }
 
     It 'stops only the processes under the apps install folders, whatever their case' {

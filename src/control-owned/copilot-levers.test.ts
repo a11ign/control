@@ -65,14 +65,24 @@ function leverViolations(tasks: Yaml[]): string[] {
   return block.become === undefined ? wrong : [...wrong, "become is on the block, so the HKCU value lands in SYSTEM's hive"];
 }
 
+/** The module's failure is the read-back, so only an upgrade may carry on past it, and nothing may skip it or rewrite its verdict. */
+function failureViolations(tasks: Yaml[]): string[] {
+  const eviction = taskUsing(tasks[0], "copilot_appx_packages");
+  return [
+    ...["when", "failed_when"].filter((key) => key in eviction || key in tasks[0]).map((key) => `the eviction has a ${key}`),
+    eviction.ignore_errors === "{{ worker_copilot_report_only | default(false) | bool }}" && !("ignore_errors" in tasks[0])
+      ? "" : "a failed eviction is ignored by something other than the upgrade's report-only switch",
+  ].filter(Boolean);
+}
+
 /** The levers must not move `provisionRevision`, so none is in the file the stamp hashes. */
 const inDefaults = (defaults: string) => [...APPX_PACKAGES, ...DESKTOP_APPS, "TurnOffWindowsCopilot", "RemoveMicrosoftCopilotApp", "copilot_"]
   .filter((text) => defaults.includes(text));
 
-/** After the freeze: the Edge updater installs the Win32 app, and runs until the freeze stops it. */
-function importedAfterFreeze(main: Yaml[]): boolean {
+/** After the freeze, which stops the Edge updater that installs the Win32 app, and last, so that a box failing it has had every other step. */
+function importedLastAfterFreeze(main: Yaml[]): boolean {
   const files = main.map((task) => task["ansible.builtin.import_tasks"]);
-  return files.indexOf("freeze.yml") !== -1 && files.indexOf("copilot.yml") > files.indexOf("freeze.yml");
+  return files.includes("freeze.yml") && files.at(-1) === "copilot.yml";
 }
 
 // ---- the tests -------------------------------------------------------------------------------------------------------------------------------------
@@ -102,11 +112,24 @@ test("no Copilot lever is in defaults/main.yml, so provisionRevision does not mo
   assert.deepEqual(inDefaults(`${DEFAULTS}\ncopilot_appx_packages: [Microsoft.Copilot]\n`), ["Microsoft.Copilot", "copilot_"]);
 });
 
-test("the role evicts after the freeze has stopped the Edge updater", () => {
-  assert.ok(importedAfterFreeze(MAIN));
-  const before = clone(MAIN);
-  const [eviction] = before.splice(before.findIndex((task) => task["ansible.builtin.import_tasks"] === "copilot.yml"), 1);
-  assert.ok(!importedAfterFreeze(before), "no import at all must be caught");
-  before.unshift(eviction);
-  assert.ok(!importedAfterFreeze(before), "an eviction ahead of the freeze must be caught");
+test("a failed eviction fails the run, unless the upgrade asked for it to be reported", () => {
+  assert.deepEqual(failureViolations(COPILOT), []);
+  assert.doesNotMatch(DEFAULTS, /worker_copilot_report_only/, "a default would turn every provision into report-only");
+  const mutated = (key: string, value: unknown) => {
+    const copy = clone(COPILOT);
+    taskUsing(copy[0], "copilot_appx_packages")[key] = value;
+    return failureViolations(copy).join("|");
+  };
+  assert.match(mutated("failed_when", false), /has a failed_when/);
+  assert.match(mutated("when", "false"), /has a when/);
+  assert.match(mutated("ignore_errors", true), /ignored by something other than/);
+});
+
+test("the role evicts last, after the freeze has stopped the Edge updater", () => {
+  assert.ok(importedLastAfterFreeze(MAIN));
+  const moved = clone(MAIN);
+  const [eviction] = moved.splice(-1);
+  assert.ok(!importedLastAfterFreeze(moved), "no import at all must be caught");
+  moved.unshift(eviction);
+  assert.ok(!importedLastAfterFreeze(moved), "an eviction ahead of the freeze must be caught");
 });

@@ -145,3 +145,11 @@ test("`main` saves the cache pull requests restore, with the same action, on a p
   assert.doesNotMatch(cache, /ansible-galaxy collection install/, "the action holds the only install");
   assert.ok(cache.indexOf("pip install ansible-core") < cache.indexOf("uses: ./.github/actions/ansible-collections"), "ansible-core is installed before the action runs");
 });
+
+test("the `ansible` job runs the collection's Pester tests, and a failing one fails the job (A11-592)", () => {
+  const job = /^ {2}ansible:\n([\s\S]*?)\n\n/m.exec(ci)?.[1];
+  assert.ok(job, "positive control: the ansible job is found");
+  assert.match(job, /\$configuration\.Run\.Path = 'ansible\/collections\/ansible_collections\/a11y\/worker\/tests'/);
+  assert.match(job, /\$configuration\.Run\.Exit = \$true/, "without it Invoke-Pester reports failures and exits 0");
+  assert.match(job, /Invoke-Pester -Configuration \$configuration/);
+});

@@ -471,6 +471,9 @@
           ansible.builtin.include_role:
             name: worker
             tasks_from: copilot.yml
+          vars:
+            # Reported, not fought: a run stopped here leaves the fleet on two builds, which is worse than one box with the app until its next provision.
+            worker_copilot_report_only: true
 
       always:
         - name: Freeze the box again, the lifted levers included, and read it back

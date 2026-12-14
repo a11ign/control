@@ -99,8 +99,8 @@ const EXEMPT: Record<string, string> = {
     + "or a new lever here cannot change the evidence without changing a measured field.",
   "ansible/roles/worker/tasks/copilot.yml":
     "Evicts the Copilot apps (A11-592), names and policy values included and deliberately NOT in defaults/main.yml. A Copilot window is a separate "
-    + "top-level window: it either takes the foreground, and the capture is refused as foreign-window (A11-589), or it does not, and NVDA reads the "
-    + "browser exactly as before. So an accepted capture is the same evidence on a box with the apps and one without them.",
+    + "top-level window, so removing the app changes whether something else can take the foreground, never how NVDA reads the browser. A capture that "
+    + "read the Copilot window is wrong evidence whatever the stamp says, and refusing it is the worker's foreign-window check (A11-589, from 0.14.0).",
   "ansible/roles/worker/tasks/tasks.yml":
     "Registers the scheduled task (LogonType, RunLevel). Getting these wrong makes NVDA fail to start at "
     + "all (\"NVDA is not supported\") or capture nothing (an elevated worker cannot read the browser) — a "
@@ -170,7 +170,7 @@ const EXEMPT: Record<string, string> = {
     "Documentation for a11y_onedrive.ps1 (see that entry). No independent runtime effect.",
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_copilot.ps1":
     "Removes the Copilot apps and reads back that they are gone (A11-592). Same reasoning as tasks/copilot.yml above: it changes whether a window "
-    + "can take the foreground, which a capture refuses rather than records, never what an accepted capture hears.",
+    + "can take the foreground, never how NVDA reads the browser.",
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_copilot.py":
     "Documentation for a11y_copilot.ps1 (see that entry). No independent runtime effect.",
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_nvda.ps1":

@@ -24,6 +24,11 @@ $spec = @{
     supports_check_mode = $true
 }
 
+$UNINSTALL_TIMEOUT_SECONDS = 600
+$PROCESS_EXIT_TIMEOUT_SECONDS = 30
+# `C:\a\b\c`: an install folder with fewer parts than this is a shared one, and everything under it is not the app's.
+$SHALLOWEST_APP_FOLDER_PARTS = 4
+
 # What is on the box, for the named apps only: AppX packages installed for any user, AppX packages provisioned
 # for new users, and Win32 installs by the name of their uninstall registry key.
 function Get-CopilotState($packages, $desktopApps) {
@@ -52,7 +57,8 @@ function Get-CopilotState($packages, $desktopApps) {
 # the read-back can still name a process that outlived its app's registration.
 function Get-CopilotPlan($state, $processes, $alsoUnder = @()) {
     $locations = @(@(@($state.installed) + @($state.desktop) | ForEach-Object { $_.location }) + @($alsoUnder) |
-        Where-Object { $_ } | ForEach-Object { "$_".TrimEnd('\') } | Select-Object -Unique)
+        ForEach-Object { "$_".TrimEnd('\') } |
+        Where-Object { $_.Split('\').Count -ge $SHALLOWEST_APP_FOLDER_PARTS } | Select-Object -Unique)
     # By folder, never by executable name: the names differ between the builds and have changed before.
     $running = @($processes | Where-Object {
         $path = $_.Path
@@ -63,12 +69,12 @@ function Get-CopilotPlan($state, $processes, $alsoUnder = @()) {
         @($state.provisioned) | ForEach-Object { "provisioned:$($_.id)" }
         @($state.desktop) | ForEach-Object { "desktop:$($_.id)" }
     )
-    $stopped = @($running | ForEach-Object { "$($_.ProcessName) ($($_.Id))" })
+    $runningNames = @($running | ForEach-Object { "$($_.ProcessName) ($($_.Id))" })
     $actions = @(
-        $stopped | ForEach-Object { "stop:$_" }
+        $runningNames | ForEach-Object { "stop:$_" }
         $found | ForEach-Object { "remove:$_" }
     )
-    return @{ found = $found; actions = $actions; running = $running; stopped = $stopped; locations = $locations }
+    return @{ found = $found; actions = $actions; running = $running; runningNames = $runningNames; locations = $locations }
 }
 
 # Chromium's own uninstaller, which is what the Copilot install registers. Without --force-uninstall it asks a
@@ -96,7 +102,7 @@ function Invoke-CopilotRemoval($state, $running) {
     $notes = [System.Collections.Generic.List[string]]::new()
     foreach ($process in $running) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-        Wait-Process -Id $process.Id -Timeout 30 -ErrorAction SilentlyContinue
+        Wait-Process -Id $process.Id -Timeout $PROCESS_EXIT_TIMEOUT_SECONDS -ErrorAction SilentlyContinue
     }
     foreach ($app in $state.installed) {
         try { Remove-AppxPackage -AllUsers -Package $app.id -ErrorAction Stop }
@@ -108,7 +114,7 @@ function Invoke-CopilotRemoval($state, $running) {
     }
     foreach ($app in $state.desktop) {
         try {
-            $code = Invoke-Uninstaller (Get-UninstallCommand $app.uninstall) 600
+            $code = Invoke-Uninstaller (Get-UninstallCommand $app.uninstall) $UNINSTALL_TIMEOUT_SECONDS
             $notes.Add("uninstalling $($app.id): exit code $code")
         }
         catch { $notes.Add("uninstalling $($app.id): $($_.Exception.Message)") }
@@ -123,12 +129,12 @@ function Invoke-CopilotEviction($packages, $desktopApps, $checkMode) {
     }
     $before = Get-CopilotState $packages $desktopApps
     $plan = Get-CopilotPlan $before (Get-Process)
-    $result = @{ found = $plan.found; actions = $plan.actions; processes_stopped = $plan.stopped; notes = @(); remaining = @() }
+    $result = @{ found = $plan.found; actions = $plan.actions; processes_stopped = $plan.runningNames; notes = @(); remaining = @() }
     if ($checkMode -or $plan.actions.Count -eq 0) { return $result }
 
     $result.notes = @(Invoke-CopilotRemoval $before $plan.running)
     $left = Get-CopilotPlan (Get-CopilotState $packages $desktopApps) (Get-Process) $plan.locations
-    $result.remaining = @($left.found) + @($left.stopped | ForEach-Object { "process:$_" })
+    $result.remaining = @($left.found) + @($left.runningNames | ForEach-Object { "process:$_" })
     return $result
 }
 

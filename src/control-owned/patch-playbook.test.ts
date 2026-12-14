@@ -600,6 +600,8 @@ const UPGRADE_FILES = ["freeze.yml", "packages.yml", "nvda.yml", "edge-version.y
 
 test("A11-205: each box's upgrade runs the role's Node, NVDA, Edge and display-driver installs and the Copilot eviction after Windows, inside the lift", () => {
   assert.deepEqual(roleFilesOf(PATCH_PLAY), UPGRADE_FILES);
+  const eviction = FEATURE_BLOCK(PATCH_PLAY).find((task: Task) => task["ansible.builtin.include_role"]?.tasks_from === "copilot.yml");
+  assert.equal(eviction?.vars?.worker_copilot_report_only, true, "a box the eviction fails on must not stop the upgrade and split the fleet");
   const block = FEATURE_BLOCK(PATCH_PLAY);
   const at = (file: string) => block.findIndex((task: Task) => task["ansible.builtin.include_role"]?.tasks_from === file);
   const reboot = block.findIndex(isReboot);
