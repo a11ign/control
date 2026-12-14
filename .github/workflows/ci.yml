@@ -147,7 +147,7 @@ jobs:
         working-directory: ansible
         run: python3 check-modules.py
       # What the collection's PowerShell modules DO is covered by Pester alone (A11-592): the rstest suites read the playbooks and never run a `.ps1`. 5.7.1 is pinned
-      # because 6.x aborts these files (the collection's `tests/unit/plugins/modules/README.md`); the runner image ships it, so the gallery is asked only if it stops.
+      # because 6.x aborts these files (the collection's `tests/unit/plugins/modules/README.md`); it is installed only when the runner does not already carry it.
       - name: The collection's PowerShell modules do what their tests say
         shell: pwsh
         run: |
