@@ -16,8 +16,8 @@ importers:
         version: 0.13.13
     devDependencies:
       '@a11ign/toolchain':
-        specifier: ^0.15.0
-        version: 0.15.0(@rstest/core@0.12.6)(typescript@7.0.2)
+        specifier: ^0.17.0
+        version: 0.17.0(@rstest/core@0.12.6)(typescript@7.0.2)
       '@changesets/cli':
         specifier: 3.1.0
         version: 3.1.0
@@ -76,8 +76,8 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  '@a11ign/toolchain@0.15.0':
-    resolution: {integrity: sha512-la5ncdKjJZuDGyK1yWnSpoSfiM++F0d/VW/ZnQCZQ3H9cIBM5eyobOio8g8mMqGr/PtzPInd0n1QpsHzVPN5iQ==}
+  '@a11ign/toolchain@0.17.0':
+    resolution: {integrity: sha512-PtjaWqN/1RJ920KiKgVIiEacZIY/0RLVh1daBUiN+G6r56jB7+t5yFNeQ4QFui+LfieztvkM/CC09DY6UH7ozA==}
     engines: {node: '>=22.15.0'}
     hasBin: true
     peerDependencies:
@@ -773,7 +773,7 @@ snapshots:
     dependencies:
       '@guidepup/guidepup': 0.31.0
 
-  '@a11ign/toolchain@0.15.0(@rstest/core@0.12.6)(typescript@7.0.2)':
+  '@a11ign/toolchain@0.17.0(@rstest/core@0.12.6)(typescript@7.0.2)':
     dependencies:
       '@rstest/core': 0.12.6
     optionalDependencies:
