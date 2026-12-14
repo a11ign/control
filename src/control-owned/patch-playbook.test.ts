@@ -595,9 +595,10 @@ const roleFilesOf = (play: Play): string[] =>
     const include = task["ansible.builtin.include_role"];
     return include?.name === "worker" ? [String(include.tasks_from)] : [];
   });
-const UPGRADE_FILES = ["freeze.yml", "packages.yml", "nvda.yml", "edge-version.yml", "display.yml"];
+// `copilot.yml` installs nothing: it removes the Copilot apps again, which the Windows update or the Edge install above can bring back (A11-592).
+const UPGRADE_FILES = ["freeze.yml", "packages.yml", "nvda.yml", "edge-version.yml", "display.yml", "copilot.yml"];
 
-test("A11-205: each box's upgrade runs the role's Node, NVDA, Edge and display-driver installs after Windows, inside the lift", () => {
+test("A11-205: each box's upgrade runs the role's Node, NVDA, Edge and display-driver installs and the Copilot eviction after Windows, inside the lift", () => {
   assert.deepEqual(roleFilesOf(PATCH_PLAY), UPGRADE_FILES);
   const block = FEATURE_BLOCK(PATCH_PLAY);
   const at = (file: string) => block.findIndex((task: Task) => task["ansible.builtin.include_role"]?.tasks_from === file);
