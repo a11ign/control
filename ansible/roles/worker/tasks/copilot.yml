@@ -37,7 +37,7 @@
     copilot_user_policies:
       - { path: 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot', name: TurnOffWindowsCopilot, value: 1 }
   block:
-    # `win_regedit` reads before it writes and fails on a value it could not write, which is the read-back these few values need.
+    # `win_regedit` fails on a value it cannot write, and reads before it writes: a later run reports `ok` only for a value that is there.
     - name: Copilot is turned off by machine policy
       become: true
       ansible.windows.win_regedit:
