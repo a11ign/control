@@ -19,7 +19,9 @@
 #   nvda      needs the repo and npm; caches per-USER, so it must not be becomed
 #   tasks     names the account and the node it will launch, so it comes after both exist
 #   bespoke   power and NIC state; no module, no dependency either way
-#   verify    last, because it is the only step that can prove any of the others took
+#   verify    after all of those, because it is the only step that can prove any of them took
+#   copilot   removes the apps whose windows take the foreground, and reads that back itself; after freeze, so the Edge updater cannot put one back,
+#             and last, so that a box which fails it has had every other step
 #
 # ## What is deliberately NOT here
 #
@@ -82,3 +84,7 @@
 - name: Start it and prove it serves
   ansible.builtin.import_tasks: verify.yml
   tags: [verify]
+
+- name: No Copilot app, last
+  ansible.builtin.import_tasks: copilot.yml
+  tags: [copilot]

@@ -466,6 +466,15 @@
             name: worker
             tasks_from: display.yml
 
+        # A Windows update or the Edge install above can put a Copilot app back, and the next capture would read its window (A11-592).
+        - name: No Copilot app, whatever the upgrade brought back
+          ansible.builtin.include_role:
+            name: worker
+            tasks_from: copilot.yml
+          vars:
+            # Reported, not fought: a run stopped here leaves the fleet on two builds, which is worse than one box with the app until its next provision.
+            worker_copilot_report_only: true
+
       always:
         - name: Freeze the box again, the lifted levers included, and read it back
           # In `always:`, so a run that died in the install or the reboot still leaves the box frozen. A box whose freeze does not read back FAILS HERE, by name,

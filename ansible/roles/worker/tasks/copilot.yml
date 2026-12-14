@@ -1,0 +1,77 @@
+---
+# NO COPILOT APP ON A CAPTURE WORKER (A11-592). A "Copilot" or "Microsoft 365 Copilot" window that holds the foreground is what NVDA reads instead of the page.
+#
+# Every lever is here, VALUES INCLUDED, and deliberately NOT in `defaults/main.yml`: `stamp-provision-revision.ps1` hashes that file into `provisionRevision`, a
+# capture cache key, and none of these changes how NVDA reads the browser: a Copilot window is a separate top-level window. A capture that read one is wrong
+# evidence whatever the stamp says, and refusing it is the worker's job (`foreign-window`, A11-589, from screenreader-worker 0.14.0; an older pinned worker
+# accepts it). The shape `freeze.yml` set. `copilot-levers.test.ts` holds it.
+#
+# ## Removed, not only switched off
+#
+# The policies stop the legacy Windows Copilot and ask Windows to remove the Copilot app; neither covers Microsoft 365 Copilot, and a policy read back clean
+# says nothing about a window. `a11y_copilot` removes the apps and fails unless they read back absent.
+#
+# ## Imported last
+#
+# After `freeze.yml`: the Win32 Copilot app is installed by the Edge updater, which runs until the freeze stops it (the Edge install lifts that lever to run).
+# After `verify.yml` too: a box that fails its eviction has had every other step, and fails by name.
+#
+# ## An upgrade reports a failed eviction instead of stopping
+#
+# `patch.yml` sets `worker_copilot_report_only`: stopping there would leave the fleet on two builds, which stops every capture. The next provision fails it.
+#
+# ## The HKLM / HKCU split
+#
+# As `policy.yml` says: `become: true` is SYSTEM, so the HKCU value is written WITHOUT it, into `witness`'s own hive. Never put `become` on the block.
+- name: No Copilot app on a worker
+  vars:
+    copilot_appx_packages:
+      - Microsoft.Copilot
+      - Microsoft.MicrosoftOfficeHub
+    # A Win32 install, named by its key under the Windows Uninstall registry key. No AppX cmdlet sees it.
+    copilot_desktop_apps:
+      - Microsoft Copilot
+    copilot_machine_policies:
+      - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot', name: TurnOffWindowsCopilot, value: 1 }
+      - { path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI', name: RemoveMicrosoftCopilotApp, value: 1 }
+    copilot_user_policies:
+      - { path: 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot', name: TurnOffWindowsCopilot, value: 1 }
+  block:
+    # `win_regedit` fails on a value it cannot write, and reads before it writes: a later run reports `ok` only for a value that is there.
+    - name: Copilot is turned off by machine policy
+      become: true
+      ansible.windows.win_regedit:
+        path: "{{ item.path }}"
+        name: "{{ item.name }}"
+        data: "{{ item.value }}"
+        type: dword
+      loop: "{{ copilot_machine_policies }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Copilot is turned off for the worker's own account
+      ansible.windows.win_regedit:
+        path: "{{ item.path }}"
+        name: "{{ item.name }}"
+        data: "{{ item.value }}"
+        type: dword
+      loop: "{{ copilot_user_policies }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Evict the Copilot apps, and read back that they are gone
+      become: true
+      a11y.worker.a11y_copilot:
+        packages: "{{ copilot_appx_packages }}"
+        desktop_apps: "{{ copilot_desktop_apps }}"
+      register: copilot_evicted
+      ignore_errors: "{{ worker_copilot_report_only | default(false) | bool }}"
+
+    - name: Say what was found and removed
+      ansible.builtin.debug:
+        msg: >-
+          Copilot eviction: {{ ('NOT EVICTED, ' ~ copilot_evicted.msg) if copilot_evicted is failed else 'ok' }}
+          changed={{ copilot_evicted.changed | default(false) }}
+          found={{ copilot_evicted.found | default([]) }}
+          processes_stopped={{ copilot_evicted.processes_stopped | default([]) }}
+          notes={{ copilot_evicted.notes | default([]) }}

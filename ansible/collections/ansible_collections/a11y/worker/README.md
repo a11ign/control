@@ -1,6 +1,6 @@
 # `a11y.worker`
 
-Six Ansible modules for an NVDA capture worker.
+Ansible modules for an NVDA capture worker.
 
 ## Why these exist
 
@@ -33,6 +33,7 @@ code, it is our code inside Ansible's guarantees.
 | `a11y_nic_power` | NIC selective suspend | the second mechanism; fixing only the timers leaves the fault intermittent. Falls back to `PnPCapabilities = 24` where the cmdlet is absent |
 | `a11y_defender` | real-time monitoring | Tamper Protection SILENTLY REVERTS `Set-MpPreference`, so it is reported rather than fought — and never failed, because the box is still a usable worker |
 | `a11y_onedrive` | OneDrive absent | policy stops it starting; it does not remove the Run entry or dismiss a toast already over the desktop |
+| `a11y_copilot` | the Copilot apps absent, both AppX packages and the Win32 install | the "Copilot" window is a Win32 app the Edge updater installs, which `Get-AppxPackage` does not see; "Microsoft 365 Copilot" is `Microsoft.MicrosoftOfficeHub`. It FAILS unless both read back absent |
 
 Every one reads current state, compares, and changes only the difference. Several **fail rather than
 report ok on nothing**: `a11y_speech_viewer` on zero `nvda.ini` files, `a11y_nic_power` on no adapter Up.

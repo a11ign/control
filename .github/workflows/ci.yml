@@ -146,6 +146,17 @@ jobs:
       - name: Every module invocation matches what the module actually documents
         working-directory: ansible
         run: python3 check-modules.py
+      # What the collection's PowerShell modules DO is covered by Pester alone (A11-592): the rstest suites read the playbooks and never run a `.ps1`. 5.7.1 is pinned
+      # because 6.x aborts these files (the collection's `tests/unit/plugins/modules/README.md`); it is installed only when the runner does not already carry it.
+      - name: The collection's PowerShell modules do what their tests say
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable Pester | Where-Object Version -EQ 5.7.1)) { Install-Module Pester -RequiredVersion 5.7.1 -Force -SkipPublisherCheck }
+          Import-Module Pester -RequiredVersion 5.7.1
+          $configuration = New-PesterConfiguration
+          $configuration.Run.Path = 'ansible/collections/ansible_collections/a11y/worker/tests'
+          $configuration.Run.Exit = $true
+          Invoke-Pester -Configuration $configuration
       # The fetch destination is RENDERED by ansible, not read as text (a11ign/a11ign#5521): the real set_fact task runs on localhost in a probe laid out like this checkout, and the path it
       # computes must land under the checkout. It needs ansible-core, which is why it is here and not in `checks`.
       - name: The fetch destination lands inside the checkout
