@@ -8,7 +8,7 @@
 # ## It runs three ways, and installs nothing in any of them
 #
 #   - as the role's `freeze` step, after Edge and the firewall, on every provision;
-#   - alone, as `ansible/freeze.yml`, which the daily timer runs on every reachable box (a box that was off is frozen when it is back);
+#   - from `ansible/freeze.yml`, ahead of `copilot.yml`, which the daily timer runs on every reachable box (a box that was off is frozen when it is back);
 #   - in `always:` of `patch.yml` and of `edge-version.yml`'s install, so a run that dies half way still leaves the box frozen.
 # It restarts nothing and never touches `msedge.exe`, so it may run on a box that is capturing.
 #

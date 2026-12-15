@@ -18,7 +18,13 @@
 #
 # ## An upgrade reports a failed eviction instead of stopping
 #
-# `patch.yml` sets `worker_copilot_report_only`: stopping there would leave the fleet on two builds, which stops every capture. The next provision fails it.
+# `patch.yml` sets `worker_copilot_report_only`: stopping there would leave the fleet on two builds, which stops every capture. The next daily freeze, or
+# provision, fails it.
+#
+# ## The daily freeze runs it too (A11-604)
+#
+# `ansible/freeze.yml` includes this file after the freeze, so a box that was off when it was provisioned loses the apps the first day it is awake. No lever here
+# moves `provisionRevision`, so nothing else would bring it here.
 #
 # ## The HKLM / HKCU split
 #
@@ -48,6 +54,7 @@
       loop: "{{ copilot_machine_policies }}"
       loop_control:
         label: "{{ item.name }}"
+      register: copilot_machine_policy
 
     - name: Copilot is turned off for the worker's own account
       ansible.windows.win_regedit:
@@ -58,6 +65,7 @@
       loop: "{{ copilot_user_policies }}"
       loop_control:
         label: "{{ item.name }}"
+      register: copilot_user_policy
 
     - name: Evict the Copilot apps, and read back that they are gone
       become: true

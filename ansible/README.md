@@ -61,7 +61,7 @@ The UTM VMs keep their own lifecycle through `worker-ctl.sh` and are **not** man
 | `policy.yml` | Edge, notifications, OneDrive, screensaver (Windows Update is `freeze.yml`'s, A11-205) |
 | `firewall.yml` | the worker port, and the allow-app alert that would block the whole desktop |
 | `edge-version.yml` | the pinned Edge (from `deploy-pins.json`), installed in a block whose `always:` freezes, and the detector that reports when the updater is not frozen |
-| `freeze.yml` | **every lever that stops a self-updater**, values included: Windows Update, Medic, the Store, Defender's signatures, the Edge updater. Run on every provision, daily by `ansible/freeze.yml`, and in `always:` of `patch.yml`. Installs nothing (A11-205) |
+| `freeze.yml` | **every lever that stops a self-updater**, values included: Windows Update, Medic, the Store, Defender's signatures, the Edge updater. Run on every provision, daily by `ansible/freeze.yml` (which then runs `copilot.yml`), and in `always:` of `patch.yml`. Installs nothing (A11-205) |
 | `nvda.yml` | pnpm install, guidepup, NVDA (refused unless it is the manifest's), the Speech Viewer, and NVDA's update checks off |
 | `tasks.yml` | `a11ycheck`, the display-mode logon task, and removing `a11ybootstrap`; imports `worker-task.yml` first |
 | `worker-task.yml` | `a11ysrv` on the published launcher. `deploy.yml` runs this same file before it restarts the task, then reads the action back (A11-204) |
@@ -140,7 +140,7 @@ a manifest field and not part of the closing read.
 | timer | runs | what it does |
 |---|---|---|
 | `a11y-fleet-drift.timer` | hourly | `src/fleet-drift.ts --record`: reads every box's Windows build, Edge, NVDA and worker code against the manifest and writes `runs/fleet-drift.json`. **Read-only.** A box that is asleep is unread, not a difference. `fleet:watch` mirrors the record for the chairman's announcement channel. |
-| `a11y-fleet-freeze-daily.timer` | daily | `freeze.yml` on every reachable box: the freeze levers only, idempotent, no installs. Names the boxes it could not reach, so a box that was off is frozen the next day it is awake; `runs/fleet-freeze-last-run.json` is the record. |
+| `a11y-fleet-freeze-daily.timer` | daily | `freeze.yml` on every reachable box: the freeze levers, then the Copilot eviction (`copilot.yml`), idempotent, no installs. Names the boxes it could not reach, so a box that was off is frozen, and loses the apps, the next day it is awake; an app it had to remove is recorded as a put-back and fails that run; `runs/fleet-freeze-last-run.json` is the record. |
 
 `pnpm run fleet:status` and `pnpm run fleet:drift` exit 3 on any difference from the manifest, and a box that differs is out of capture: `lab:job` reads the workers it needs just before it dispatches and leaves a
 drifting one out of a whole-fleet pool (a job that names one is refused). The idle-off timer powers workers off and the drift check never wakes one, so a box seen off the manifest that then sleeps keeps its last

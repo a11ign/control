@@ -5,8 +5,8 @@
 #
 # ## What this ships
 #
-# `a11y-fleet-freeze-daily.timer` fires `freeze.yml` once a day: the role's freeze on every reachable box, idempotent, no installs, and the boxes it could not
-# reach named.
+# `a11y-fleet-freeze-daily.timer` fires `freeze.yml` once a day: the role's freeze and its Copilot eviction on every reachable box, idempotent, no installs, and
+# the boxes it could not reach named.
 #
 # `a11y-fleet-drift.timer` fires `src/fleet-drift.ts` every hour: it READS every box's Windows build, Edge, NVDA and worker code, compares them with
 # `deploy-pins.json` and writes `runs/fleet-drift.json`, which `fleet-watch` mirrors and agent-org announces. It installs, wakes and restarts nothing.
@@ -129,6 +129,15 @@
         daemon_reload: true
       when: patch_window_deleted.results | selectattr('changed') | list | length > 0
 
+    # A unit that had failed stays listed by `systemctl --failed`, as not-found, after its file is gone, and that list is where a failed freeze is looked for.
+    - name: Clear the removed units' failed state
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, "{{ item }}"]
+      loop: "{{ removed_patch_window_units }}"
+      changed_when: false
+      # A unit with nothing to clear answers "not loaded", which is the state wanted.
+      failed_when: false
+
     - name: Read the timers back
       ansible.builtin.command:
         argv: [systemctl, list-timers, --all, --no-legend, --no-pager]
@@ -141,6 +150,9 @@
         argv: [systemctl, list-unit-files, --no-legend, --no-pager, "a11y-fleet-patch-window*"]
       register: patch_window_files
       changed_when: false
+      # Exit 1 with nothing printed is systemd's answer for "no unit file matches" (measured on the control plane, systemd 252), which is the state wanted. A read
+      # that failed says why on stderr.
+      failed_when: patch_window_files.rc not in [0, 1] or patch_window_files.stderr | trim | length > 0
       check_mode: false
 
     - name: No patch window is left

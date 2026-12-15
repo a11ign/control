@@ -5,7 +5,9 @@
  *   - BEHAVIOUR, through the real `ansible-playbook` over a SYNTHETIC inventory of local hosts carrying invented readings (it reaches no box): the closing play's
  *     record and verdict, and the guard that refuses while `fleet:patch` is running (a stand-in `systemctl` answers). It needs Ansible, which the control plane always
  *     has; where it is absent the tests say so by name rather than pass.
- *   - STRUCTURE, read off the parsed playbook: the freeze task ignores its own failure so the closing play ALWAYS runs and writes the record.
+ *   - THE WHOLE PLAY, with the real `freeze.yml` and the real role `copilot.yml` and only the three Windows modules faked (A11-604): what a box that fails, or
+ *     comes back with the Copilot apps, does to the record.
+ *   - STRUCTURE, read off the parsed playbook.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -35,17 +37,55 @@ function scratch(): { dir: string; play: string; record: string } {
   return { dir, play: join(dir, "ansible", "freeze.yml"), record: join(dir, "runs", "fleet-freeze-last-run.json") };
 }
 
-function run(options: { hosts: Record<string, Record<string, unknown>>; tags: string; systemctl?: string }): { status: number | null; out: string; record: Yaml | null } {
+/** An action plugin answering in place of a Windows module, from the host's own `fake_*` variables. */
+function fakeModule(dir: string, collection: string, name: string, answer: string): void {
+  const plugins = join(dir, "collections", "ansible_collections", ...collection.split("."), "plugins");
+  for (const kind of ["action", "modules"]) mkdirSync(join(plugins, kind), { recursive: true });
+  writeFileSync(join(plugins, "modules", `${name}.py`), "");
+  writeFileSync(join(plugins, "action", `${name}.py`), [
+    "from ansible.plugins.action import ActionBase",
+    "",
+    "class ActionModule(ActionBase):",
+    "    def run(self, tmp=None, task_vars=None):",
+    `        return ${answer}`,
+    "",
+  ].join("\n"));
+}
+
+/** The role the play includes: the REAL `copilot.yml`, and a stand-in freeze that fails on a box told to. Every Windows module is faked. */
+function layRole(dir: string): void {
+  const tasks = join(dir, "ansible", "roles", "worker", "tasks");
+  mkdirSync(tasks, { recursive: true });
+  cpSync(join(ANSIBLE, "roles", "worker", "tasks", "copilot.yml"), join(tasks, "copilot.yml"));
+  writeFileSync(join(tasks, "freeze.yml"), JSON.stringify([
+    { name: "A lever is refused", "ansible.builtin.fail": { msg: "freeze did not hold" }, when: "fake_freeze_fails | default(false)" },
+    { name: "Frozen", "ansible.builtin.set_fact": { worker_freeze_done: true, worker_freeze_put_back: [] } },
+  ]));
+  fakeModule(dir, "ansible.windows", "win_ping", "{'unreachable': True, 'msg': 'no route'} if task_vars.get('fake_off') else {'ping': 'pong'}");
+  fakeModule(dir, "ansible.windows", "win_regedit",
+    "{'unreachable': True, 'msg': 'lost'} if self._task.args['path'].startswith(task_vars.get('fake_lost_write', '-')) else {'changed': False}");
+  fakeModule(dir, "a11y.worker", "a11y_copilot", "dict(task_vars.get('fake_eviction', {'changed': False, 'found': []}))");
+}
+
+/** The whole play on local hosts. `ansible_become: false` outranks the role's `become: true`, so nothing asks this machine for root. */
+function runWholePlay(hosts: Record<string, Record<string, unknown>>) {
+  const local = Object.fromEntries(Object.entries(hosts).map(([name, vars]) => [name, { ansible_become: false, ...vars }]));
+  return run({ hosts: local, systemctl: "dead", lay: layRole });
+}
+
+function run(options: { hosts: Record<string, Record<string, unknown>>; tags?: string; systemctl?: string; lay?: (dir: string) => void }): { status: number | null; out: string; record: Yaml | null } {
   const { dir, play, record } = scratch();
+  options.lay?.(dir);
   const inventory = join(dir, "inventory.json");
   writeFileSync(inventory, JSON.stringify({ a11y_workers: { hosts: Object.fromEntries(Object.entries(options.hosts).map(([name, vars]) => [name, { ansible_connection: "local", ...vars }])) } }));
   if (options.systemctl !== undefined) {
     writeFileSync(join(dir, "bin", "systemctl"), `#!/bin/sh\necho ${options.systemctl}\n`);
     chmodSync(join(dir, "bin", "systemctl"), 0o755);
   }
-  const result = spawnSync("ansible-playbook", ["-i", inventory, play, "--tags", options.tags], {
+  const result = spawnSync("ansible-playbook", ["-i", inventory, play, ...(options.tags === undefined ? [] : ["--tags", options.tags])], {
     cwd: join(dir, "ansible"), encoding: "utf8",
-    env: { ...process.env, ANSIBLE_CONFIG: join(dir, "ansible", "ansible.cfg"), ANSIBLE_NOCOLOR: "1", PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+    env: { ...process.env, ANSIBLE_CONFIG: join(dir, "ansible", "ansible.cfg"), ANSIBLE_COLLECTIONS_PATH: join(dir, "collections"), ANSIBLE_NOCOLOR: "1",
+      PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
   return { status: result.status, out: `${result.stdout}\n${result.stderr}`, record: readRecord(record) };
 }
 
@@ -54,7 +94,7 @@ function readRecord(path: string): Yaml | null {
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
 }
 
-const FROZEN = { freeze_ping: { ping: "pong" }, worker_freeze_done: true, worker_freeze_put_back: [] };
+const FROZEN = { freeze_ping: { ping: "pong" }, worker_freeze_done: true, worker_freeze_put_back: [], worker_copilot_held: true, worker_copilot_removed: [] };
 
 test("the closing play passes and records a clean day: every box answered, froze, and had nothing to put back", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
   const { status, out, record } = run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": FROZEN, "a11y-worker-3": FROZEN } });
@@ -91,12 +131,67 @@ test("a box with no ping result at all was not asked, so it is not counted froze
   assert.deepEqual(record?.unreachable, ["a11y-worker-3"]);
 });
 
-test("the freeze task ignores its own failure, so the closing play still runs and writes the record when EVERY box fails", () => {
-  const freeze = PLAYS[1].tasks.find((task: Yaml) => task.name === "Freeze it");
-  assert.equal(freeze.ignore_errors, true);
-  assert.equal(PLAYS[1].ignore_unreachable, true, "a box that is off does not end the run for the rest");
-  assert.equal(freeze["ansible.builtin.include_role"].tasks_from, "freeze.yml");
-  // The closing play is a separate play: a play that ended with every host failed would never reach it, which is why the task above ignores errors.
+test("a removed Copilot app is a put-back that fails the day, and the box is still frozen", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const removed = run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": { ...FROZEN, worker_copilot_removed: ["appx:Microsoft.Copilot_x"] } } });
+  assert.notEqual(removed.status, 0, removed.out);
+  assert.deepEqual(removed.record?.putBack, { "a11y-worker-2": ["Copilot app removed: appx:Microsoft.Copilot_x"] });
+  assert.deepEqual(removed.record?.frozen, ["a11y-worker-2"]);
+});
+
+test("a box whose eviction did not hold is not frozen, and keeps what its freeze put back", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const kept = run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": { ...FROZEN, worker_freeze_put_back: ["wuauserv Start=4"], worker_copilot_held: false } } });
+  assert.notEqual(kept.status, 0, kept.out);
+  assert.deepEqual(kept.record?.failed, ["a11y-worker-2"]);
+  assert.deepEqual(kept.record?.frozen, []);
+  assert.deepEqual(kept.record?.putBack, { "a11y-worker-2": ["wuauserv Start=4"] });
+});
+
+const APP = "appx:Microsoft.Copilot_x";
+const CAME_BACK = { fake_eviction: { changed: true, found: [APP] } };
+
+test("the whole play: a box that comes back with the apps is evicted and named, a clean one is not, and an off one is only unreached", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const { status, out, record } = runWholePlay({ "a11y-worker-2": {}, "a11y-worker-3": CAME_BACK, "a11y-worker-4": { fake_off: true } });
+  assert.notEqual(status, 0, out);
+  assert.deepEqual(record?.putBack, { "a11y-worker-3": [`Copilot app removed: ${APP}`] }, out);
+  assert.deepEqual(record?.frozen, ["a11y-worker-2", "a11y-worker-3"]);
+  assert.deepEqual(record?.unreachable, ["a11y-worker-4"]);
+  assert.deepEqual(record?.failed, []);
+  const clean = runWholePlay({ "a11y-worker-2": {} });
+  assert.equal(clean.status, 0, clean.out);
+  assert.deepEqual(clean.record?.frozen, ["a11y-worker-2"]);
+});
+
+test("the whole play: an eviction that fails, or loses its box, on EVERY box still writes the record, and claims nothing removed", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const { status, out, record } = runWholePlay({
+    "a11y-worker-2": { fake_eviction: { failed: true, changed: true, found: [APP], msg: "still present after removal" } },
+    "a11y-worker-3": { fake_eviction: { unreachable: true, msg: "connection lost" } },
+  });
+  assert.notEqual(status, 0, out);
+  assert.deepEqual(record?.failed, ["a11y-worker-2", "a11y-worker-3"], out);
+  assert.deepEqual(record?.frozen, []);
+  assert.deepEqual(record?.putBack, {});
+});
+
+test("the whole play: a box whose freeze fails is still evicted and named, and EVERY box failing still writes the record", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const { status, out, record } = runWholePlay({
+    "a11y-worker-2": { fake_freeze_fails: true },
+    "a11y-worker-3": { fake_freeze_fails: true, ...CAME_BACK },
+  });
+  assert.notEqual(status, 0, out);
+  assert.deepEqual(record?.failed, ["a11y-worker-2", "a11y-worker-3"], out);
+  assert.deepEqual(record?.putBack, { "a11y-worker-3": [`Copilot app removed: ${APP}`] });
+  assert.deepEqual(record?.frozen, []);
+});
+
+test("the whole play: a box that loses its connection during a Copilot policy write is not counted frozen", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const { status, out, record } = runWholePlay({ "a11y-worker-2": { fake_lost_write: "HKLM:" }, "a11y-worker-3": { fake_lost_write: "HKCU:" } });
+  assert.notEqual(status, 0, out);
+  assert.deepEqual(record?.failed, ["a11y-worker-2", "a11y-worker-3"], out);
+  assert.deepEqual(record?.frozen, []);
+});
+
+test("a box that is off does not end the run for the rest, and the closing play is a play of its own", () => {
+  assert.equal(PLAYS[1].ignore_unreachable, true);
   assert.deepEqual(PLAYS[2].tags, ["freeze_verdict"]);
 });
 

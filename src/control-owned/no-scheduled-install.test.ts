@@ -9,7 +9,8 @@
  *   1. EVERY SYSTEMD UNIT control ships (`ansible/files/*.service`, and any `[Service]` text inside a playbook such as the old `patch-schedule.yml`) runs commands
  *      from an ALLOWLIST of read-only or freeze-only ones, each with the reason it is safe. A command the list does not name FAILS, so the next timer someone adds is
  *      classified by an argument, not by luck. The old patch window's `ExecStart` is a fixture below and is refused.
- *   2. NO FILE THAT THE FREEZE RUNS reaches an install module: `freeze.yml` (the play and the role's task file) and `freeze-proof.yml`.
+ *   2. NO FILE THAT THE FREEZE RUNS reaches an install module: `freeze.yml` (the play, the role's freeze and Copilot eviction files, and the eviction's module)
+ *      and `freeze-proof.yml`.
  *   3. NO SCHEDULED TASK ON A BOX runs an installer or an updater.
  *
  * The allowlist is a list of what each unit IS, restated here as literals: the file itself cannot be trusted to say it is safe. EACH CONTROL runs the same
@@ -28,9 +29,9 @@ const read = (relative: string) => readFileSync(`${ROOT}${relative}`, "utf8");
 /** A command a unit may run, and WHY it installs nothing. A reason, never a bare pattern. */
 const ALLOWED: Array<{ command: RegExp; why: string }> = [
   { command: /^\/usr\/bin\/env ansible-playbook freeze\.yml$/,
-    why: "The daily freeze: the role's freeze.yml only, which sets policy values, disables services and tasks, and renames and firewalls the Edge updater. No install module is reachable from it (reading 2)." },
+    why: "The daily freeze: the role's freeze.yml, which sets policy values, disables services and tasks, and renames and firewalls the Edge updater, then its copilot.yml, which removes the Copilot apps and installs nothing. No install module is reachable from either (reading 2)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-leases\/freeze-daily\.ts$/,
-    why: "The daily freeze, booked (A11-244): it takes a lease on each box, then runs `ansible-playbook freeze.yml --limit <boxes>` and nothing else. The test below reads its source and refuses any other program or playbook (reading 2 covers freeze.yml itself)." },
+    why: "The daily freeze, booked (A11-244): it takes a lease on each box, then runs `ansible-playbook freeze.yml --limit <boxes>` (the freeze, then the Copilot eviction, which installs nothing) and nothing else. The test below reads its source and refuses any other program or playbook (reading 2 covers freeze.yml itself)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-drift\.ts --record$/,
     why: "The hourly drift check: it asks each box's /health what it runs, compares that with deploy-pins.json and writes runs/fleet-drift.json. It reads; `fleet-drift.ts` starts no process and runs no play (the test below reads it)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-auto-off\.ts --apply$/,
@@ -184,9 +185,10 @@ test("control-unit-drift derives the freeze and drift pairs as shipped, and the 
 const INSTALLERS = /\b(win_updates|win_package|win_get_url|win_chocolatey|win_hotfix|win_feature|win_dsc|a11y_nvda(?!_updates)|msiexec(\.exe)?["']?\s+\/[a-z]|choco(latey)?\b|winget|Install-WindowsUpdate|Install-Package|Install-Module|Start-BitsTransfer|Invoke-WebRequest|wuauclt|UsoClient[^\n]*Start(Download|Install))\b/;
 const code = (text: string) => text.split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
 
-const FREEZE_FILES = ["ansible/freeze.yml", "ansible/freeze-proof.yml", "ansible/roles/worker/tasks/freeze.yml"];
+const FREEZE_FILES = ["ansible/freeze.yml", "ansible/freeze-proof.yml", "ansible/roles/worker/tasks/freeze.yml", "ansible/roles/worker/tasks/copilot.yml",
+  "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_copilot.ps1"];
 
-test("freeze.yml, freeze-proof.yml and the role's freeze task file use no install module", () => {
+test("freeze.yml, freeze-proof.yml and the role files and module the daily run reaches use no install module", () => {
   for (const file of FREEZE_FILES) {
     assert.doesNotMatch(code(read(file)), INSTALLERS, `${file} reaches an install module`);
   }
@@ -203,10 +205,10 @@ test("control: each install module, put into the freeze, is seen", () => {
   assert.doesNotMatch("UsoClient.exe StartScan", INSTALLERS, "negative control: a scan installs nothing");
 });
 
-test("the plays the freeze's units start import only the freeze: freeze.yml's role call is the freeze task file", () => {
+test("the plays the freeze's units start import only the freeze and the eviction: freeze.yml's role calls are those two task files", () => {
   const play = read("ansible/freeze.yml");
   const roleCalls = [...code(play).matchAll(/include_role:\n\s+name: (\S+)\n\s+tasks_from: (\S+)/g)].map((m) => `${m[1]}/${m[2]}`);
-  assert.deepEqual(roleCalls, ["worker/freeze.yml"], "the daily play runs the role's freeze task file and nothing else of the role");
+  assert.deepEqual(roleCalls, ["worker/freeze.yml", "worker/copilot.yml"], "the daily play runs these two of the role's task files and nothing else of it");
   assert.doesNotMatch(code(play), /import_role|import_playbook|include_tasks: (?!tasks\/require-inventory-group)/);
 });
 

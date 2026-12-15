@@ -3,7 +3,7 @@
  *
  * `tasks/copilot.yml` holds the levers as data: the app names and the policy values. This file holds an INDEPENDENT COPY of each as literals, so a name
  * changed or dropped is what fails here: the module's read-back only proves the box lacks what the role NAMED (the shape `freeze-levers.test.ts` uses).
- * It also holds where the role runs the eviction (`patch-playbook.test.ts` holds the upgrade's). What the module does with the names is
+ * It also holds where the role and the daily `ansible/freeze.yml` run the eviction (`patch-playbook.test.ts` holds the upgrade's). What the module does with the names is
  * `a11y_copilot.Tests.ps1`'s.
  *
  * The YAML is parsed by PyYAML in a subprocess because this package takes no npm dependency (ADR 0012), as `freeze-levers.test.ts` does.
@@ -28,6 +28,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const COPILOT: Yaml[] = parse("../../ansible/roles/worker/tasks/copilot.yml");
 const MAIN: Yaml[] = parse("../../ansible/roles/worker/tasks/main.yml");
 const DEFAULTS = readFileSync(path("../../ansible/roles/worker/defaults/main.yml"), "utf8");
+const DAILY: Yaml[] = parse("../../ansible/freeze.yml");
 
 // ---- the independent copy --------------------------------------------------------------------------------------------------------------------------
 
@@ -85,6 +86,16 @@ function importedLastAfterFreeze(main: Yaml[]): boolean {
   return files.includes("freeze.yml") && files.at(-1) === "copilot.yml";
 }
 
+/** The role files the daily play includes, in order: after the freeze for the role's own reason, and never report-only, so a failed read-back is a failure. */
+function dailyViolations(plays: Yaml[]): string[] {
+  const tasks = plays.flatMap((play) => play.tasks).flatMap((task: Yaml) => task.block ?? [task]);
+  const included = tasks.map((task: Yaml) => task["ansible.builtin.include_role"]?.tasks_from).filter(Boolean);
+  return [
+    same(included, ["freeze.yml", "copilot.yml"]) ? "" : `the daily play includes ${JSON.stringify(included)}`,
+    JSON.stringify(plays).includes("worker_copilot_report_only") ? "the daily play only reports a failed eviction" : "",
+  ].filter(Boolean);
+}
+
 // ---- the tests -------------------------------------------------------------------------------------------------------------------------------------
 
 test("copilot.yml names both AppX packages, the Win32 install and the policy values, and applies each under the right account", () => {
@@ -132,4 +143,14 @@ test("the role evicts last, after the freeze has stopped the Edge updater", () =
   assert.ok(!importedLastAfterFreeze(moved), "no import at all must be caught");
   moved.unshift(eviction);
   assert.ok(!importedLastAfterFreeze(moved), "an eviction ahead of the freeze must be caught");
+});
+
+test("the daily freeze evicts too, after the freeze, and a failed eviction is a failure", () => {
+  assert.deepEqual(dailyViolations(DAILY), []);
+  const reversed = clone(DAILY);
+  reversed[1].tasks.reverse();
+  assert.match(dailyViolations(reversed).join("|"), /includes \["copilot.yml","freeze.yml"\]/);
+  const reportOnly = clone(DAILY);
+  reportOnly[1].vars = { worker_copilot_report_only: true };
+  assert.match(dailyViolations(reportOnly).join("|"), /only reports/);
 });
