@@ -1,6 +1,6 @@
 A11-604 (https://linear.app/a11ign/issue/A11-604/control-a11y-worker-2-3-4-5-and-11-are-off-the-network-and-did-not): boxes that were off when the Copilot apps were evicted lose them the first day they are awake.
 
-What the change does: the daily `ansible/freeze.yml` runs the role's `copilot.yml` after the freeze on every box it reaches. An app it removed is a put-back in the run's record, a box whose eviction did not hold is not counted frozen, and a box that fails either step stays in the play so the record is written. `freeze-schedule.yml` no longer fails its read-back after removing the patch window.
+What the change does: the daily `ansible/freeze.yml` runs the role's `copilot.yml` after the freeze on every box it reaches. An app it removed is a put-back in the run's record, a box whose eviction did not hold is not counted frozen, and a box that fails either step stays in the play so the record is written. `freeze-schedule.yml` no longer fails its read-back after removing the patch window, and clears the removed units' failed state.
 
 Acceptance:
 
@@ -17,6 +17,6 @@ for play in freeze freeze-schedule; do (cd ansible && ANSIBLE_CONFIG=ansible.cfg
 (cd ansible && python3 check-modules.py)
 ```
 
-**What the block shows:** a box that comes back with an app is evicted and named; a failed or disconnected eviction, or a disconnected policy write, is `failed` and not `frozen`; the record is written when every box fails; an off box is only `unreachable`; the freeze's own put-backs survive a failed eviction; a patch-window removal that worked passes the read-back and one that did not fails it.
+**What the block shows:** a box that comes back with an app is evicted and named; a failed or disconnected eviction, or a disconnected policy write, is `failed` and not `frozen`; the record is written when every box fails; an off box is only `unreachable`; the freeze's own put-backs survive a failed eviction; a patch-window removal that worked passes the read-back and one that did not fails it, and each removed unit's failed state is cleared.
 
 **What it does not show:** what the real cmdlets do on a box. That is the live run, quoted in the pull request body.

@@ -129,6 +129,15 @@
         daemon_reload: true
       when: patch_window_deleted.results | selectattr('changed') | list | length > 0
 
+    # A unit that had failed stays listed by `systemctl --failed`, as not-found, after its file is gone, and that list is where a failed freeze is looked for.
+    - name: Clear the removed units' failed state
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, "{{ item }}"]
+      loop: "{{ removed_patch_window_units }}"
+      changed_when: false
+      # A unit with nothing to clear answers "not loaded", which is the state wanted.
+      failed_when: false
+
     - name: Read the timers back
       ansible.builtin.command:
         argv: [systemctl, list-timers, --all, --no-legend, --no-pager]
