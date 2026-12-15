@@ -42,7 +42,9 @@ const EXEMPT: Record<string, string> = {
   "wake.yml": "Wake-on-LAN to a machine that is OFF. A worker that answers /health is not its subject.",
   "freeze.yml":
     "The daily freeze (A11-205) restarts nothing, installs nothing and never touches `msedge.exe`: it writes registry values, disables services and tasks, "
-    + "and renames the Edge updater's files. It is MEANT to run on a box that is capturing, because a box that is always busy must still be frozen.",
+    + "and renames the Edge updater's files. It is MEANT to run on a box that is capturing, because a box that is always busy must still be frozen. Its Copilot "
+    + "eviction (A11-604) stops only processes under a Copilot app's own install folder (never one shallower than four path parts) and on a box with nothing "
+    + "to evict stops none; the booked daily run holds a `maintain` lease, so it does not run mid-capture.",
   "facts.yml":
     "The fleet facts read (A11-283) restarts nothing and changes nothing (`changed_when: false`, asserted by `facts-play.test.ts`): it only reads CIM, the TPM and Secure Boot. "
     + "The job service runs it under a `capture` lease it holds on the box, so no capture or deploy can start there while it reads.",

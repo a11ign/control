@@ -15,7 +15,7 @@
 #             The install is a block whose `always:` freezes, so a run that stops half way leaves the updater off
 #   firewall  the port must be open before anything can verify /health across the network
 #   freeze    nothing on the box upgrades by itself (A11-205); after edge, whose install lifts and re-lays its own lever, and after the firewall, whose
-#             rules it adds to. Idempotent and installs nothing, so `ansible/freeze.yml` runs this one file alone every day
+#             rules it adds to. Idempotent and installs nothing, so `ansible/freeze.yml` runs it every day, followed by `copilot`
 #   nvda      needs the repo and npm; caches per-USER, so it must not be becomed
 #   tasks     names the account and the node it will launch, so it comes after both exist
 #   bespoke   power and NIC state; no module, no dependency either way
