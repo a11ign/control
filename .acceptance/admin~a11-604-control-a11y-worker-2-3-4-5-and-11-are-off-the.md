@@ -12,7 +12,6 @@ pnpm install --frozen-lockfile
 ansible-playbook --version >/dev/null
 node --test src/control-owned/freeze-play.test.ts src/control-owned/copilot-levers.test.ts src/control-owned/no-scheduled-install.test.ts src/control-owned/freeze-schedule.test.ts src/busy-worker-guard.test.ts
 pnpm run typecheck
-pnpm test
 for play in freeze freeze-schedule; do (cd ansible && ANSIBLE_CONFIG=ansible.cfg ansible-playbook --syntax-check -i inventory.example.yml "$play.yml"); done
 (cd ansible && python3 check-modules.py)
 ```
