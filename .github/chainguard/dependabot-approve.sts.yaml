@@ -3,11 +3,13 @@
 # THE IDENTITY THAT APPROVES A DEPENDABOT PULL REQUEST (A11-254, under A11-251). Octo STS v0.11.2 syntax; every pattern is matched against the WHOLE
 # claim, so none is anchored here. `dependabot-config --check` reads this file and fails, naming the field, when any line below is not what it requires.
 #
-# WHO CAN HOLD THIS TOKEN: a run of `.github/workflows/dependabot-auto.yml` AS IT IS ON `main`, started by dependabot[bot], on `pull_request_target`.
-#   - `job_workflow_ref` pinned to `@refs/heads/main`: `pull_request` would run the BRANCH's copy and present the same `sub`, so `sub` alone cannot
-#     tell an edited copy from main's. `pull_request_target` runs main's.
-#   - `actor_id` is dependabot[bot]'s account id (49699333, the `user.id` of a11ign/a11ign#5709) and `actor` its login: a run started by anyone else,
-#     a person pushing to a Dependabot branch included, is refused. The id is the pin; the login is the label beside it.
+# WHO CAN HOLD THIS TOKEN: a run of `.github/workflows/dependabot-auto.yml` AS IT IS ON `main`, on `workflow_run` of a `ci` run dependabot[bot] started.
+#   - `workflow_run` and NOT `pull_request_target` (A11-534): since 2026-12-04 GitHub refuses to start `pull_request_target` on a public repository
+#     unless an Actions policy allows it. `workflow_run` always runs `main`'s copy and presents `sub` `...:ref:refs/heads/main`.
+#   - `job_workflow_ref` pinned to `@refs/heads/main`, so no other workflow and no branch's copy can mint it.
+#   - `actor_id` is dependabot[bot]'s account id (49699333, the `user.id` of a11ign/a11ign#5709) and `actor` its login. A `workflow_run` carries the
+#     `ci` run's actor (measured on a11ign/agent-org run 47400743809), so a `ci` run started by anyone else, a person pushing to a Dependabot branch
+#     included, is refused. The id is the pin; the login is the label beside it.
 #   - `sub` carries IMMUTABLE ids (`repo:<owner>@<id>/<repo>@<id>`), so a subject written with names never matches.
 #
 # WHAT IT HOLDS: `pull_requests: write` and nothing else, on this repository only (the server forces `repositories` to the one the file sits in).
@@ -17,10 +19,10 @@
 # IF THE APPROVAL READS REVIEW_REQUIRED AND NOT APPROVED, the App's review did not count under the ruleset. Measure before widening: approve a scratch
 # Dependabot pull request and read `reviewDecision`; then add `contents: read` here, in `--check`'s expected permissions, and measure again.
 issuer: https://token.actions.githubusercontent.com
-subject: repo:a11ign@320310787/control@1388789712:pull_request
+subject: repo:a11ign@320310787/control@1388789712:ref:refs/heads/main
 claim_pattern:
   job_workflow_ref: a11ign/control/\.github/workflows/dependabot-auto\.yml@refs/heads/main
-  event_name: pull_request_target
+  event_name: workflow_run
   actor_id: "49699333"
   actor: dependabot\[bot\]
 permissions:
