@@ -8,16 +8,16 @@
 # review is the approve policy's, and that one is pinned to dependabot[bot].
 #
 # WHAT BINDS IT: `job_workflow_ref` pinned to `@refs/heads/main` and `dependabot-auto.yml`, so a branch's copy of the workflow or any other workflow is
-# refused. It is not pinned to an actor, because `withdraw` runs when a PERSON pushes. The subject names the two `sub`s that file's triggers present:
-# `pull_request_target` presents `...:pull_request`, and `workflow_run` presents `...:ref:refs/heads/main`. `sub` carries IMMUTABLE ids.
+# refused. It is not pinned to an actor, because `withdraw` runs when a PERSON pushes. Every job runs on `workflow_run` (not `pull_request_target`, which
+# GitHub refuses to start on a public repository by default: A11-534), which presents `...:ref:refs/heads/main`. `sub` carries IMMUTABLE ids.
 #
-# UNMEASURED WHEN WRITTEN, STATED RATHER THAN ASSUMED: a Dependabot-triggered `workflow_run` mint (`docs-pin-write.sts.yaml` in a11ign/a11ign mints on
-# `workflow_run`, but not for Dependabot). If it is refused, `red`'s mint step is red on main's Actions page, never silent.
+# NOT MEASURED IN THIS REPOSITORY: a Dependabot-triggered `workflow_run` mint was measured under a11ign/agent-org's policy of this shape (`red`, run
+# 47400743809, 2026-12-04). If this one is refused, the mint step is red on main's Actions page, never silent.
 issuer: https://token.actions.githubusercontent.com
-subject_pattern: repo:a11ign@320310787/control@1388789712:(pull_request|ref:refs/heads/main)
+subject_pattern: repo:a11ign@320310787/control@1388789712:ref:refs/heads/main
 claim_pattern:
   job_workflow_ref: a11ign/control/\.github/workflows/dependabot-auto\.yml@refs/heads/main
-  event_name: pull_request_target|workflow_run
+  event_name: workflow_run
 permissions:
   pull_requests: write
   actions: write

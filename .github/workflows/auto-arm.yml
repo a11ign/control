@@ -36,9 +36,8 @@
 # leave GitHub's default on (2026-12-05). Arming before approval bought nothing: GitHub withholds the merge until the approving review is present, and that
 # review is itself a relay event. The sweep stays, for a pull request that was open before this file merged: it arms what is open on the next `push` to `main`
 # or manual kick. A pull request opened by Dependabot is armed by its approval (`dependabot-auto.yml`'s `approve` for a patch or minor update, a person's review
-# for any other), since its own pull-request event runs with a read-only token that cannot dispatch. THIS repository's `dependabot-auto.yml` is still the copy
-# whose `approve` job rides `pull_request_target`, so it does not start; A11-534 regenerates it, and until then a Dependabot pull request is armed by a person's
-# review or by the sweep on the next `push` to `main`. (`main`'s ruleset requires one approving review, so nothing merges unapproved either way.)
+# for any other), since its own pull-request event runs with a read-only token that cannot dispatch. `approve` rides `workflow_run` of `ci`, which GitHub does
+# start on a public repository. (`main`'s ruleset requires one approving review, so nothing merges unapproved either way.)
 #
 # `unlabeled` IS AN ARMING EVENT. A pull request approved while it held a `hold:` label was refused by `arm-approved` at its approval, and no other event came
 # when the hold was lifted (agent-org#2158 and #2105 sat approved and CLEAN, unarmed, on 2026-12-05). Lifting a `hold:` label relays.
