@@ -2,14 +2,14 @@
  * A11-643: THE SCALING THE FLEET PINS, WRITTEN, READ BACK, AND PROVEN AFTER A RESTART.
  *
  * Two halves, each the shipped file with only Windows faked:
- *   - THE ROLE'S BLOCK in `tasks/display.yml`, with the real `tasks/run-interactive.yml`, through the real `ansible-playbook` on a local host.
+ *   - THE ROLE'S `tasks/display-scale.yml`, with the real `tasks/run-interactive.yml`, through the real `ansible-playbook` on a local host.
  *   - THE SCRIPT `files/set-display-scale.ps1`, under `pwsh`, with its registry cmdlets and its Win32 calls replaced.
  * Where a tool is absent the tests say so by name rather than pass.
  */
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,20 +21,18 @@ const has = (tool: string) => spawnSync(tool, ["--version"], { encoding: "utf8" 
 const NO_ANSIBLE = has("ansible-playbook") ? false : "ansible-playbook is not installed on this machine, so the role's tasks cannot be run";
 const NO_PWSH = has("pwsh") ? false : "pwsh is not installed on this machine, so the script cannot be run";
 
+const scratch: string[] = [];
+const scratchDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "display-scale-"));
+  scratch.push(dir);
+  return dir;
+};
+after(() => { for (const dir of scratch) rmSync(dir, { recursive: true, force: true }); });
+
 /** The script's exit code for a screen that does not read the pinned DPI yet. */
 const RESTART_NEEDED = 75;
 
-// --- the role's block -------------------------------------------------------------------------------------------------
-
-/** The one block of `display.yml` that pins the scaling, as Ansible would read it. */
-function scalingBlock(): unknown {
-  const tasks = JSON.parse(execFileSync("python3", ["-I", "-c",
-    "import sys, json, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))", join(ROLE, "tasks", "display.yml")],
-    { encoding: "utf8" })) as { name: string }[];
-  const block = tasks.find((task) => task.name === "The display scaling the fleet pins");
-  assert.ok(block, "display.yml has no block that pins the display scaling");
-  return block;
-}
+// --- the role's tasks -------------------------------------------------------------------------------------------------
 
 /** An action plugin answering in place of a Windows module; every call is appended to the run's log. */
 function fakeModule(dir: string, collection: string, name: string, answer: string): void {
@@ -66,21 +64,22 @@ const SHELL_ANSWER = [
 
 type Call = { module: string; args: Record<string, unknown> };
 
-/** The block on one local host, whose runs of the script exit with `exits` in turn. */
-function runBlock(exits: number[]): { status: number | null; out: string; calls: Call[] } {
-  const dir = mkdtempSync(join(tmpdir(), "display-scale-"));
+/** The role's tasks on one local host, whose runs of the script exit with `exits` in turn. */
+function runTasks(exits: number[]): { status: number | null; out: string; calls: Call[] } {
+  const dir = scratchDir();
   const log = join(dir, "calls.jsonl");
   writeFileSync(log, "");
   cpSync(join(ANSIBLE, "tasks", "run-interactive.yml"), join(dir, "tasks", "run-interactive.yml"), { recursive: true });
   mkdirSync(join(dir, "files"));
   cpSync(SCRIPT, join(dir, "files", "set-display-scale.ps1"));
+  cpSync(join(ROLE, "tasks", "display-scale.yml"), join(dir, "display-scale.yml"));
   fakeModule(dir, "ansible.windows", "win_copy", "return {'changed': True}");
   fakeModule(dir, "ansible.windows", "win_file", "return {'changed': False}");
   fakeModule(dir, "ansible.windows", "win_shell", SHELL_ANSWER);
   fakeModule(dir, "ansible.windows", "win_reboot", "return {'changed': True, 'rebooted': True}");
   fakeModule(dir, "community.windows", "win_scheduled_task", "return {'changed': True}");
   writeFileSync(join(dir, "play.yml"), JSON.stringify([{
-    hosts: "all", gather_facts: false, vars_files: [join(ROLE, "defaults", "main.yml")], tasks: [scalingBlock()],
+    hosts: "all", gather_facts: false, vars_files: [join(ROLE, "defaults", "main.yml")], tasks: [{ "ansible.builtin.import_tasks": "display-scale.yml" }],
   }]));
   writeFileSync(join(dir, "inventory.json"), JSON.stringify({ all: { hosts: { "a11y-worker-2": {
     ansible_connection: "local", ansible_become: false, ansible_user: "witness", fake_exits: exits, fake_log: log,
@@ -101,7 +100,7 @@ const scriptRuns = (calls: Call[]) => calls.flatMap((call) =>
     ? (call.args.actions as { arguments: string }[]).map((action) => action.arguments) : []);
 
 test("a box that already reads the pinned DPI runs the script once, at the pinned percentage, and is not restarted", { skip: NO_ANSIBLE }, () => {
-  const { status, out, calls } = runBlock([0]);
+  const { status, out, calls } = runTasks([0]);
   assert.equal(status, 0, out);
   assert.equal(restarts(calls), 0);
   assert.equal(scriptRuns(calls).length, 1, out);
@@ -109,30 +108,33 @@ test("a box that already reads the pinned DPI runs the script once, at the pinne
 });
 
 test("a box that reads another DPI is restarted once and read again", { skip: NO_ANSIBLE }, () => {
-  const { status, out, calls } = runBlock([RESTART_NEEDED, 0]);
+  const { status, out, calls } = runTasks([RESTART_NEEDED, 0]);
   assert.equal(status, 0, out);
   assert.equal(restarts(calls), 1);
   assert.equal(scriptRuns(calls).length, 2, out);
 });
 
 test("a box that still reads another DPI after the restart FAILS by name, and is restarted no further", { skip: NO_ANSIBLE }, () => {
-  const { status, out, calls } = runBlock([RESTART_NEEDED, RESTART_NEEDED]);
+  const { status, out, calls } = runTasks([RESTART_NEEDED, RESTART_NEEDED]);
   assert.notEqual(status, 0, out);
   assert.match(out, /a11y-display-scale exited 75 on a11y-worker-2/);
   assert.equal(restarts(calls), 1);
 });
 
 test("a script that fails outright stops the box before any restart", { skip: NO_ANSIBLE }, () => {
-  const { status, out, calls } = runBlock([1]);
+  const { status, out, calls } = runTasks([1]);
   assert.notEqual(status, 0, out);
   assert.equal(restarts(calls), 0);
 });
 
-test("the scaling is pinned before the mode: its restart runs the previous provision's logon task, which holds the previous mode", () => {
+test("the scaling is pinned before the mode, and read again after the mode and its logon task", () => {
   const tasks = readFileSync(join(ROLE, "tasks", "display.yml"), "utf8");
-  const scaling = tasks.indexOf("\n- name: The display scaling the fleet pins");
-  assert.ok(scaling > 0, "display.yml has no block that pins the display scaling");
-  assert.ok(scaling < tasks.indexOf("\n- name: The display mode the fleet pins"));
+  const [before, second] = [...tasks.matchAll(/import_tasks: display-scale\.yml/g)].map((found) => found.index);
+  assert.ok(before !== undefined && second !== undefined, "display.yml must import display-scale.yml twice");
+  const mode = tasks.indexOf("\n- name: The display mode the fleet pins");
+  const logon = tasks.indexOf("\n- name: Register the display-mode logon task");
+  assert.ok(before < mode, "a restart before the mode is pinned cannot undo it");
+  assert.ok(second > logon && logon > mode, "a restart after the mode must find the logon task already holding it");
 });
 
 // --- the script -------------------------------------------------------------------------------------------------------
@@ -160,7 +162,7 @@ exit $LASTEXITCODE
 
 function runScript({ percent = 100, dpi = 96, awareness = 2, result = 0 }): { status: number | null; out: string } {
   assert.ok(existsSync(SCRIPT), "files/set-display-scale.ps1 is gone");
-  const harness = join(mkdtempSync(join(tmpdir(), "display-scale-ps-")), "harness.ps1");
+  const harness = join(scratchDir(), "harness.ps1");
   writeFileSync(harness, FAKE_WINDOWS);
   const run = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", harness], {
     encoding: "utf8",
@@ -201,7 +203,7 @@ test("the script FAILS, never passes, when it cannot be told the real DPI", { sk
 test("the script's Win32 declarations compile (the tests above replace Add-Type, so they never do)", { skip: NO_PWSH }, () => {
   const declared = /(Add-Type -Namespace A11y -Name Dpi -MemberDefinition @'\n[\s\S]*?\n'@)\n/.exec(readFileSync(SCRIPT, "utf8"))?.[1];
   assert.ok(declared, "the script no longer declares A11y.Dpi with Add-Type");
-  const file = join(mkdtempSync(join(tmpdir(), "display-scale-cs-")), "compile.ps1");
+  const file = join(scratchDir(), "compile.ps1");
   writeFileSync(file, `$ErrorActionPreference = 'Stop'\n${declared}\nif (-not [A11y.Dpi].GetMethod('GetDpiForMonitor')) { exit 1 }\n`);
   const run = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", file], { encoding: "utf8" });
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);

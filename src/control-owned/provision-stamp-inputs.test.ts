@@ -19,7 +19,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const ROLE = fileURLToPath(new URL("../../ansible/roles/worker/", import.meta.url));
@@ -82,6 +82,9 @@ const EXEMPT: Record<string, string> = {
     + "the file that is hashed. set-display-mode.ps1 itself is outside this test's discovery (it lives "
     + "in the fleet's src/provisioning/, not roles/worker/) and carries no environment value "
     + "of its own -- it only applies what worker_display_mode already hashes, same as this task did inline.",
+  "ansible/roles/worker/tasks/display-scale.yml":
+    "Writes the capture account's scaling values and restarts a box that does not read them (A11-643). The percentage it applies is "
+    + "worker_display_scale_percent, declared in the already-hashed defaults/main.yml, the same reasoning as display.yml above.",
   "ansible/roles/worker/tasks/edge-version.yml":
     "Installs and pins worker_edge_version (derived in the already-hashed defaults/main.yml from deploy-pins.json), but the effect — "
     + "which Edge build actually runs — is independently re-measured every capture via browserVersion, a "
@@ -234,4 +237,17 @@ test("no file is both HASHED and EXEMPT — the contradiction the last fix nearl
       `${exempt} is in $ENVIRONMENT_FILES AND in EXEMPT. One of them is wrong, and whichever a reader `
       + "happens to consult decides what they believe.");
   }
+});
+
+// A11-643: the stamp reads these files from the BOX, at `packages/control/`, which no checkout on a guest tracks. A hashed file nothing lays there is read stale.
+test("bespoke.yml lays every hashed control file where the stamp reads it, before it stamps", () => {
+  const bespoke = readFileSync(ROLE + "tasks/bespoke.yml", "utf8");
+  const stamp = bespoke.indexOf("- name: Stamp what this provisioning run actually applied");
+  const lay = bespoke.indexOf("- name: Lay the control files the stamp hashes");
+  assert.ok(lay > 0 && lay < stamp, "the files must be laid before the stamp reads them");
+  const task = bespoke.slice(lay, stamp);
+  assert.match(task, /src: "\{\{ playbook_dir \}\}\/\{\{ item \}\}"/);
+  assert.match(task, /dest: "\{\{ worker_repo_path \}\}\/packages\/control\/ansible\/\{\{ item \}\}"/);
+  const laid = [...task.matchAll(/^ {4}- (\S+)$/gm)].map((found) => `ansible/${found[1]}`);
+  assert.deepEqual(laid.sort(), [...HASHED_HERE].sort());
 });

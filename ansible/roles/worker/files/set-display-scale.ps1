@@ -36,14 +36,14 @@ $awareness = 0
 [void][A11y.Dpi]::GetProcessDpiAwareness([IntPtr]::Zero, [ref]$awareness)
 if ($awareness -eq 0) { throw 'this process is not DPI-aware, so the DPI it would be told is not the screen''s' }
 
-$primaryIfNoWindow = 1
-$effectiveDpi = 0
-$x = [uint32]0
-$y = [uint32]0
-$monitor = [A11y.Dpi]::MonitorFromWindow([IntPtr]::Zero, $primaryIfNoWindow)
-$result = [A11y.Dpi]::GetDpiForMonitor($monitor, $effectiveDpi, [ref]$x, [ref]$y)
+$defaultToPrimary = 1
+$effectiveDpiType = 0
+$dpiX = [uint32]0
+$dpiY = [uint32]0
+$monitor = [A11y.Dpi]::MonitorFromWindow([IntPtr]::Zero, $defaultToPrimary)
+$result = [A11y.Dpi]::GetDpiForMonitor($monitor, $effectiveDpiType, [ref]$dpiX, [ref]$dpiY)
 if ($result -ne 0) { throw "GetDpiForMonitor returned $result" }
 
-Write-Host "display scaling: the screen reads $x DPI, pinned $pinned ($Percent percent)"
-if ($x -eq $pinned) { exit 0 }
+Write-Host "display scaling: the screen reads $dpiX DPI, pinned $pinned ($Percent percent)"
+if ($dpiX -eq $pinned) { exit 0 }
 exit $restartNeeded

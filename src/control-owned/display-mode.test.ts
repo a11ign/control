@@ -17,6 +17,9 @@ const DEFAULTS = readFileSync(
 const DISPLAY_TASK = readFileSync(
   fileURLToPath(new URL("../../ansible/roles/worker/tasks/display.yml", import.meta.url)), "utf8");
 
+const SCALE_TASK = readFileSync(
+  fileURLToPath(new URL("../../ansible/roles/worker/tasks/display-scale.yml", import.meta.url)), "utf8");
+
 /** `worker_display_mode`'s own width/height, read from defaults -- never restated as a copy. */
 function displayMode(): { width: string; height: string } {
   const block = /^worker_display_mode:\n((?:[ \t]+\S.*\n?)+)/m.exec(DEFAULTS)?.[1];
@@ -32,10 +35,10 @@ test("worker_display_mode is 1920x1080, the most common desktop screen (A11-643)
   assert.deepEqual(displayMode(), { width: "1920", height: "1080" });
 });
 
-test("display.yml templates the scale from worker_display_scale_percent, which defaults pins at 100, and carries no literal DPI", () => {
+test("display-scale.yml templates the scale from worker_display_scale_percent, which defaults pins at 100, and carries no literal DPI", () => {
   assert.match(DEFAULTS, /^worker_display_scale_percent: 100$/m);
-  assert.match(DISPLAY_TASK, /set-display-scale\.ps1' -Percent \{\{\s*worker_display_scale_percent\s*\}\}/);
-  assert.doesNotMatch(DISPLAY_TASK, /LogPixels|-Percent \d/, "a DPI or a percentage typed here would move the environment with nothing hashing it");
+  assert.match(SCALE_TASK, /set-display-scale\.ps1' -Percent \{\{\s*worker_display_scale_percent\s*\}\}/);
+  assert.doesNotMatch(SCALE_TASK, /LogPixels|-Percent \d/, "a DPI or a percentage typed here would move the environment with nothing hashing it");
 });
 
 test("display.yml reads the mode from defaults; it does not carry its own width or height", () => {
@@ -276,8 +279,8 @@ const takesModeFromDefaults = (text: string): boolean =>
 const isInteractiveToken = (text: string): boolean => /logon_type:\s*interactive_token\b/.test(text);
 const surfacesTheExitCode = (text: string): boolean => /set-display-mode\.ps1'?;?\s+exit \$LASTEXITCODE/.test(text);
 
-test("tasks.yml registers a LOGON-triggered task that invokes set-display-mode.ps1", () => {
-  const real = logonRegistration(TASKS);
+test("display.yml registers a LOGON-triggered task that invokes set-display-mode.ps1", () => {
+  const real = logonRegistration(DISPLAY_TASK);
   assert.ok(real.includes(`name: ${LOGON_TASK}`), `the task must be named ${LOGON_TASK}`);
   assert.ok(hasLogonTrigger(real), "the task must carry a `type: logon` trigger -- without one it is the "
     + "provision-time one-shot over again, and a box that loses the mode stays off the pin");
@@ -290,7 +293,7 @@ test("tasks.yml registers a LOGON-triggered task that invokes set-display-mode.p
 });
 
 test("the logon task takes its width and height from worker_display_mode, never from literals", () => {
-  const real = logonRegistration(TASKS);
+  const real = logonRegistration(DISPLAY_TASK);
   assert.ok(takesModeFromDefaults(real), "both A11Y_DISPLAY_WIDTH and A11Y_DISPLAY_HEIGHT must be templated "
     + "from worker_display_mode -- a literal here would move the environment with nothing hashing it");
   const { width, height } = displayMode();
@@ -305,7 +308,7 @@ test("the logon task takes its width and height from worker_display_mode, never 
 test("the logon task is interactive_token, the logon type the display call needs", () => {
   // The display call fails outside the interactive window station (see this file's tests above and
   // display.yml's header), so any other logon type registers cleanly and fails at the first logon.
-  const real = logonRegistration(TASKS);
+  const real = logonRegistration(DISPLAY_TASK);
   assert.ok(isInteractiveToken(real), "the logon task must be logon_type: interactive_token");
   assert.ok(!isInteractiveToken(real.replace("interactive_token", "service_account")), "the check is vacuous");
   assert.ok(!isInteractiveToken(real.replace(/ {4}logon_type:.*\n/, "")), "an absent logon_type must fail it");
@@ -315,11 +318,19 @@ test("the logon task SURFACES a failing read-back as a non-zero exit, never swal
   // set-display-mode.ps1 reads the mode back after writing it and `exit 1`s on a disagreement (asserted
   // in screenreader-fleet's display-mode.test.ts, #5350). `powershell.exe -Command` ends 0 unless told otherwise, so without `exit $LASTEXITCODE` the
   // task would report success for a box still off the pin.
-  const real = logonRegistration(TASKS);
+  const real = logonRegistration(DISPLAY_TASK);
   assert.ok(surfacesTheExitCode(real), "the action must end with `exit $LASTEXITCODE` straight after the script");
   assert.ok(!surfacesTheExitCode(real.replace(/;\s+exit \$LASTEXITCODE/, "")), "the check is vacuous");
   assert.ok(!surfacesTheExitCode(real.replace(/exit \$LASTEXITCODE/, "exit 0")),
     "a hard-coded `exit 0` swallows the failure and must fail the check");
+});
+
+test("the logon task is registered by display.yml, which patch.yml runs too, so a patched box does not keep the previous mode (A11-643)", () => {
+  const patch = readFileSync(fileURLToPath(new URL("../../ansible/patch.yml", import.meta.url)), "utf8");
+  assert.match(patch, /tasks_from: display\.yml/, "patch.yml no longer runs display.yml -- this test examines nothing");
+  assert.doesNotMatch(patch, /tasks_from: tasks\.yml/);
+  assert.ok(DISPLAY_TASK.indexOf("- name: Register the display-mode logon task") > DISPLAY_TASK.indexOf("- name: The display mode the fleet pins"));
+  assert.doesNotMatch(TASKS, /name: a11y-display-mode-logon\n/, "registered twice, the two copies can drift");
 });
 
 test("display.yml's provision-time task is still present: the logon task is ADDED, not swapped", () => {
@@ -331,7 +342,7 @@ test("display.yml's provision-time task is still present: the logon task is ADDE
   assert.ok(!pinsAtProvision(oneShot.replace("interactive_name: a11y-display-mode", "interactive_name: gone")),
     "the one-shot check is vacuous");
   assert.notEqual(LOGON_TASK, "a11y-display-mode", "the two tasks must be different registrations");
-  assert.ok(logonRegistration(TASKS).includes(LOGON_TASK), "and the logon task must be present beside it");
+  assert.ok(logonRegistration(DISPLAY_TASK).includes(LOGON_TASK), "and the logon task must be present beside it");
 });
 
 test("fleet:provision's report names the logon task, so its registration is printed", () => {
