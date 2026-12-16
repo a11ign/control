@@ -27,12 +27,15 @@ function displayMode(): { width: string; height: string } {
   return { width: width!, height: height! };
 }
 
-test("worker_display_mode defaults to the mode the calibration corpus and workers 2-6 already sit at", () => {
-  // `ceo`'s #1561 ruling (b): this is not a preference picked here, it is what already runs and is
-  // measured to be safe -- a WIDER mode needs its own read showing it holds on every adapter first.
-  const { width, height } = displayMode();
-  assert.equal(width, "1024", "1024 is not chosen in this file -- it is read off what already runs");
-  assert.equal(height, "768", "768 is not chosen in this file -- it is read off what already runs");
+test("worker_display_mode is 1920x1080, the most common desktop screen (A11-643)", () => {
+  // The chairman's choice of 2026-12-16: a page is read at the size its users have. The worker's CAPTURE_WINDOW is the same size.
+  assert.deepEqual(displayMode(), { width: "1920", height: "1080" });
+});
+
+test("display.yml templates the scale from worker_display_scale_percent, which defaults pins at 100, and carries no literal DPI", () => {
+  assert.match(DEFAULTS, /^worker_display_scale_percent: 100$/m);
+  assert.match(DISPLAY_TASK, /set-display-scale\.ps1' -Percent \{\{\s*worker_display_scale_percent\s*\}\}/);
+  assert.doesNotMatch(DISPLAY_TASK, /LogPixels|-Percent \d/, "a DPI or a percentage typed here would move the environment with nothing hashing it");
 });
 
 test("display.yml reads the mode from defaults; it does not carry its own width or height", () => {
