@@ -97,8 +97,14 @@ const reasonOf = (reason: string | null | undefined, jobState: JobState, cancell
 
 const isoOrNull = (ms: number | null): string | null => ms === null ? null : new Date(ms).toISOString();
 
+/** The two self-agreement fields of a view: the report, or why there is none (a job that has not ended says so). */
+function selfAgreementOfView(manifest: { selfAgreement: SelfAgreement | null; selfAgreementReason?: string } | null | undefined, ended: boolean): Pick<JobView, "selfAgreement" | "selfAgreementReason"> {
+  if (manifest?.selfAgreement) return { selfAgreement: manifest.selfAgreement, selfAgreementReason: null };
+  return { selfAgreement: null, selfAgreementReason: manifest?.selfAgreementReason ?? (ended ? null : "the job has not ended") };
+}
+
 /** One job as `status` shows it. PURE given what the store held. */
-export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null, selfAgreement = null }: {
+export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null, selfAgreement }: {
   request: JobRequest; state: JobStateFile | null; cancelled: boolean; beat: ServiceBeat | null; now: number; storeDir?: string; queue?: QueueView | null;
   selfAgreement?: { selfAgreement: SelfAgreement | null; selfAgreementReason?: string } | null;
 }): JobView {
@@ -119,8 +125,7 @@ export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE
     queue: jobState === "queued" && !cancelled ? queue : null,
     results: { location: resultsLocation(request.id, storeDir), fetch: `fleet job fetch ${request.id} --to <dir>` },
     service: serviceOf(beat, now),
-    selfAgreement: selfAgreement?.selfAgreement ?? null,
-    selfAgreementReason: selfAgreement?.selfAgreement ? null : selfAgreement?.selfAgreementReason ?? (isTerminal(jobState) ? null : "the job has not ended"),
+    ...selfAgreementOfView(selfAgreement, isTerminal(jobState)),
   };
 }
 

@@ -52,8 +52,8 @@ test("status carries it and renderView prints overall, each channel and the top 
   const lines = renderView(viewOf(t, id));
   assert.match(lines.join("\n"), /self-agreement: \d+\.\d% overall \(\d+ of \d+ units\), 3 pages compared/);
   for (const channel of ["headings", "landmarks", "formFields", "graphics", "links", "lists", "focusOrder"]) assert.ok(lines.some((l) => l.startsWith(`  ${channel}:`)), channel);
-  assert.ok(lines.some((l) => /^  browser-ui in focusOrder: 1$/.test(l)));
-  assert.ok(lines.some((l) => /^  state-words \(visited\) in links: 1$/.test(l)));
+  assert.ok(lines.some((l) => /^ {2}browser-ui in focusOrder: 1$/.test(l)));
+  assert.ok(lines.some((l) => /^ {2}state-words \(visited\) in links: 1$/.test(l)));
   t.done();
 });
 

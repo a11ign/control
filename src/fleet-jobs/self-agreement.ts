@@ -195,6 +195,17 @@ function walkStopOf(capture: Record<string, unknown>): string | null {
   return typeof mark?.stop === "string" ? mark.stop : null;
 }
 
+/** The same cause in the same channel (and word), added across pages. */
+function mergeCauses(counts: CauseCount[]): Map<string, CauseCount> {
+  const merged = new Map<string, CauseCount>();
+  for (const count of counts) {
+    const key = `${count.cause}|${count.channel}|${count.word ?? ""}`;
+    const seen = merged.get(key);
+    if (seen) seen.units += count.units; else merged.set(key, { ...count });
+  }
+  return merged;
+}
+
 const sum = (rates: Rate[]): Rate => rateOf(rates.reduce((n, r) => n + r.agreed, 0), rates.reduce((n, r) => n + r.units, 0));
 
 /** The report for a job: each page given as the passes that could be compared, or the reason it could not be. PURE. */
@@ -210,12 +221,7 @@ export function selfAgreementOf(pages: { page: string; passes: (PassInput | stri
   }
   const rate = (channel: Channel): Rate => sum(compared.map(({ result }) => result[channel]));
   const channels = Object.fromEntries(CHANNELS.map((channel) => [channel, rate(channel)])) as Record<Channel, Rate>;
-  const merged = new Map<string, CauseCount>();
-  for (const { result } of compared) for (const channel of CHANNELS) for (const count of result[channel].causes) {
-    const key = `${count.cause}|${count.channel}|${count.word ?? ""}`;
-    const seen = merged.get(key);
-    if (seen) seen.units += count.units; else merged.set(key, { ...count });
-  }
+  const merged = mergeCauses(compared.flatMap(({ result }) => CHANNELS.flatMap((channel) => result[channel].causes)));
   return {
     overall: sum(Object.values(channels)),
     channels,
