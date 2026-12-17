@@ -319,3 +319,109 @@ test("a store that cannot write a record fails the job with the reason, after th
   assert.equal(t.state(id).captures.filter((c) => c.status === "done").length, 1, "the other box's capture in flight ended and is recorded before the job gave up");
   t.done();
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-673: a trial job may use a named box whose only difference from the manifest is the trial release's worker code.
+
+function gated() {
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  return { gate, open };
+}
+async function ticks(times: number): Promise<void> { for (let i = 0; i < times; i++) await tick(); }
+
+const TRIAL = { layer: "nvda-worker" as const, package: "@a11ign/screenreader-worker", version: "0.19.0", code: "trialcode0019" };
+const CODE_DRIFT = "off the manifest: Worker code is trialcode0019, the manifest wants manifestcode15";
+const onTrialCode = async () => ({ busy: false, code: TRIAL.code, environment: {}, policy: {} });
+
+test("A11-673: a trial job starts on and keeps a named box whose only difference is the trial's worker code, and its manifest says the trial", async () => {
+  const drift = { w2: CODE_DRIFT, w3: CODE_DRIFT };
+  const fields = { w2: ["Worker code"], w3: ["Worker code"] };
+  const t = harness({ drift: () => drift, driftFields: () => fields, health: onTrialCode });
+  const id = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial: TRIAL });
+  await t.drain();
+  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.deepEqual(t.state(id).boxes, ["w2", "w3"]);
+  assert.equal(t.state(id).dropped.length, 0, "the drift record is read again while the job runs and neither box is let go");
+  const manifest = JSON.parse(readFileSync(join(t.store.resultsDir(id), "manifest.json"), "utf8"));
+  assert.deepEqual(manifest.trial, TRIAL);
+  t.done();
+});
+
+test("A11-673: the same boxes fail a job without a trial, as before (a trial is not a second manifest)", async () => {
+  const drift = { w2: CODE_DRIFT, w3: CODE_DRIFT };
+  const t = harness({ drift: () => drift, driftFields: () => ({ w2: ["Worker code"], w3: ["Worker code"] }), health: onTrialCode });
+  const id = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2 });
+  await t.drain();
+  assert.equal(t.state(id).state, "failed");
+  assert.match(t.state(id).reason ?? "", /w2 is off the manifest: Worker code is trialcode0019.*a box that differs from the manifest is out of capture/);
+  t.done();
+});
+
+test("A11-673: a trial job's start leaves the drift record as it was, so a job without a trial submitted after it still fails on the same box", async () => {
+  const drift = { w2: CODE_DRIFT, w3: CODE_DRIFT };
+  const t = harness({ drift: () => drift, driftFields: () => ({ w2: ["Worker code"], w3: ["Worker code"] }), health: onTrialCode });
+  const trial = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial: TRIAL });
+  await t.drain();
+  assert.equal(t.state(trial).state, "done");
+  assert.deepEqual(Object.keys(drift), ["w2", "w3"], "the reader's own record is not edited");
+  const plain = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2 });
+  await t.drain();
+  assert.equal(t.state(plain).state, "failed");
+  t.done();
+});
+
+test("A11-673: a trial job does not start on a box with another difference, or one serving another code", async () => {
+  const drift = { w2: CODE_DRIFT, w3: `${CODE_DRIFT}; Edge is 155, the manifest wants 156` };
+  const t = harness({ drift: () => drift, driftFields: () => ({ w2: ["Worker code"], w3: ["Worker code", "Edge"] }), health: onTrialCode });
+  const other = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial: TRIAL });
+  await t.drain();
+  assert.equal(t.state(other).state, "failed");
+  assert.match(t.state(other).reason ?? "", /w3 differs from the manifest in more than the worker code \(Edge\)/);
+  const wrongCode = harness({ drift: () => ({}), driftFields: () => ({}), health: async () => ({ busy: false, code: "manifestcode15", environment: {}, policy: {} }) });
+  const id = wrongCode.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial: TRIAL });
+  await wrongCode.drain();
+  assert.equal(wrongCode.state(id).state, "failed");
+  assert.match(wrongCode.state(id).reason ?? "", /w2 serves worker code manifestcode15, not the trial's trialcode0019/);
+  t.done();
+  wrongCode.done();
+});
+
+test("A11-673: a trial job waits for a box that does not answer yet, instead of failing on a reading it could not make", async () => {
+  let answering = false;
+  const t = harness({ drift: () => ({}), driftFields: () => ({}), health: async () => answering ? { busy: false, code: TRIAL.code, environment: {}, policy: {} } : (null as never) });
+  const id = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial: TRIAL });
+  await t.drain();
+  assert.equal(t.store.readState(id), null, "no state yet: the job is still queued");
+  assert.deepEqual(t.ledger.held(), {}, "and holds no box");
+  answering = true;
+  await t.drain();
+  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  t.done();
+});
+
+test("A11-673: a trial job that names no boxes fails at start", async () => {
+  const t = harness({ health: onTrialCode });
+  const id = t.submit({ kind: "count", count: 2 }, { passes: 2, trial: TRIAL });
+  await t.drain();
+  assert.equal(t.state(id).state, "failed");
+  assert.match(t.state(id).reason ?? "", /a trial job names its boxes/);
+  t.done();
+});
+
+test("A11-673: a trial box that gains another difference while the job runs leaves it, and one that keeps only the worker code stays", async () => {
+  const drift: Record<string, string> = {};
+  const fields: Record<string, string[]> = {};
+  const g = gated();
+  const t = harness({ drift: () => drift, driftFields: () => fields, health: onTrialCode, capture: async () => { await g.gate; return { status: 200, json: {} }; } });
+  const id = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial: TRIAL });
+  await t.runner.tick();
+  await ticks(10);
+  drift.w2 = CODE_DRIFT; fields.w2 = ["Worker code"];
+  drift.w3 = `${CODE_DRIFT}; Windows is x`; fields.w3 = ["Worker code", "Windows"];
+  await ticks(10);
+  g.open();
+  await t.runner.settled();
+  assert.deepEqual(t.state(id).dropped.map((d) => d.box), ["w3"], "only the box with a second difference leaves");
+  t.done();
+});

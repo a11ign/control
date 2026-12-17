@@ -29,7 +29,7 @@ import { validRef, guestCommitVars, startPlaybookUnit, moveControlPlane, install
   fleetHoldUntil, fleetHoldWorkers, fleetHoldReachesTarget, activeFleetHolds, allowHoldNumbers, sequenceHoldGate,
   GH_TOKEN_FILE, ghEnvironment, fleetHoldReadRefusal, readFleetGatedIssues, readGateSnapshot, tokenSetOf,
   writeIdentityFor, overrideUnitParts, limitTouches, identityStepFailure, readLocalProtocol, guardProtocolChange,
-  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart }
+  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart, trialFlagsRefusal, trialAsked, trialExtraVars }
   from "./fleet-playbook.ts";
 import { FLEET_LOCK_PLAYBOOKS, FLEET_LOCK_PATH, LOCK_GRACE_MINUTES, LOCK_GRACE_MS, takeFleetLock, expireFleetLock } from "./fleet-lock.ts";
 import { installedLayersRead, layersFrom, manifestOf } from "./layer-checkouts.ts";
@@ -2312,4 +2312,71 @@ test("#5556 an unreadable plane stops the first write too", () => {
   const { asked, threw } = moveObserved({ reads: ["nvda-worker none none\nscreenreader-fleet none none\n"] });
   assert.equal(threw, true);
   assert.equal(asked.some(isMove), false);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-673: a trial puts a candidate worker release on one or two named boxes, with deploy-pins.json and the rest of the fleet as they are.
+
+const TRIAL_CORE = "c".repeat(40);
+const trialFlags = (over: Partial<Parameters<typeof trialFlagsRefusal>[0]> = {}) => trialFlagsRefusal({
+  chosen: "deploy.yml", trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE, limitFlag: "a11y-worker-6,a11y-worker-13", layerRefs: [], ...over });
+
+test("A11-673: a trial deploy is accepted on one or two named boxes, with its release and its core commit", () => {
+  assert.equal(trialFlags(), null);
+  assert.equal(trialFlags({ limitFlag: "a11y-worker-6" }), null);
+  assert.equal(trialFlagsRefusal({ chosen: "deploy.yml", trial: undefined, trialCore: undefined, limitFlag: undefined, layerRefs: [] }), null, "no trial is not a refusal");
+  assert.deepEqual(trialAsked({ trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE }), { version: "0.19.0", core: TRIAL_CORE });
+  assert.equal(trialAsked({ trial: undefined, trialCore: undefined }), null);
+});
+
+test("A11-673: a trial deploy is refused without --limit, on more than 2 boxes, or on the group", () => {
+  assert.match(trialFlags({ limitFlag: undefined }) ?? "", /without --limit/);
+  assert.match(trialFlags({ limitFlag: "a11y_workers" }) ?? "", /without --limit/);
+  assert.match(trialFlags({ limitFlag: "a11y-worker-6,a11y-worker-8,a11y-worker-13" }) ?? "", /at most 2/);
+});
+
+test("A11-673: a trial is refused on another play, with one flag of the pair, another layer, a short or non-hex core, or --layer-ref", () => {
+  assert.match(trialFlags({ chosen: "provision-role.yml" }) ?? "", /only deploy\.yml/);
+  assert.match(trialFlags({ trialCore: undefined }) ?? "", /--trial-core without --trial/);
+  assert.match(trialFlags({ trial: undefined }) ?? "", /--trial-core without --trial/);
+  assert.match(trialFlags({ trial: "screenreader-fleet@0.19.0" }) ?? "", /only the nvda-worker layer/);
+  assert.match(trialFlags({ trial: "nvda-worker@0.19" }) ?? "", /exact x\.y\.z/);
+  assert.match(trialFlags({ trialCore: "abc1234" }) ?? "", /a full commit/);
+  assert.match(trialFlags({ trialCore: "C".repeat(40) }) ?? "", /a full commit/);
+  assert.match(trialFlags({ layerRefs: ["nvda-worker=" + "a".repeat(40)] }) ?? "", /--layer-ref/);
+});
+
+test("A11-673: the trial's extra vars reach the play, its core commit stands in for the declared one, and a deploy without a trial carries none of it", () => {
+  const trial = { version: "0.19.0", code: "d1c98aa032198754", core: TRIAL_CORE };
+  const declared = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
+  const run = (withTrial: typeof trial | null) => {
+    const calls: string[] = [];
+    startPlaybookUnit({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "a11y-worker-6,a11y-worker-13", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
+      displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, trial: withTrial },
+    { ssh: (command) => { calls.push(command); return ""; }, takeLock: () => {}, declaredCore: () => declared });
+    return calls.find((call) => call.includes("ansible-playbook")) ?? "";
+  };
+  const trialed = run(trial);
+  assert.match(trialed, /-e a11y_trial_version=0\.19\.0 -e a11y_trial_code=d1c98aa032198754/);
+  assert.match(trialed, new RegExp(`-e a11y_expected_commit=${TRIAL_CORE}( |$)`), "the guests land on the trial's core commit");
+  assert.equal(trialed.includes(declared), false, "and never the declared one");
+  assert.match(trialed, / -l a11y-worker-6,a11y-worker-13/);
+  const plain = run(null);
+  assert.equal(plain.includes("a11y_trial"), false);
+  assert.match(plain, new RegExp(`-e a11y_expected_commit=${declared}( |$)`));
+});
+
+test("A11-673: a trial's version and code may not carry anything a shell reads", () => {
+  assert.equal(trialExtraVars(null), "");
+  assert.throws(() => trialExtraVars({ version: "0.19.0; id", code: "abc" }), /may reach a shell/);
+  assert.throws(() => trialExtraVars({ version: "0.19.0", code: "abc; id" }), /may reach a shell/);
+});
+
+test("A11-673: deploy.yml judges a trial box against the candidate's code and release, and the manifest's pin is only edited in the play's own copy", () => {
+  const play = readFileSync(new URL("../ansible/deploy.yml", import.meta.url), "utf8");
+  assert.match(play, /when: a11y_trial_code is not defined/, "the pinned release's code is not computed for a trial");
+  assert.match(play, /expected_code: "\{\{ \{ 'stdout': a11y_trial_code \} \}\}"/);
+  assert.match(play, /combine\(\{'version': a11y_trial_version\}\)[\s\S]*when: a11y_trial_version is defined/);
+  const flags = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8");
+  assert.match(flags, /"--trial=", "--trial-core="/, "the flags are known, so the wrapper does not ignore them");
 });

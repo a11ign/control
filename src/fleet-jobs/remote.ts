@@ -25,6 +25,9 @@ import { CHANNELS, diffOfPage, passesOfJob, selfAgreementOf } from "./self-agree
 import type { SelfAgreement } from "./self-agreement.ts";
 import { HEARTBEAT_STALE_MS, viewJob } from "./view.ts";
 import type { JobView, ServiceBeat } from "./view.ts";
+import { TRIAL_NEEDS_NAMED_BOXES, parseTrialSpec, trialOf } from "./trial.ts";
+import type { Trial } from "./trial.ts";
+import { trialOfRelease } from "./trial-release.ts";
 import { CASE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
 import type { BoxRequest, CaseSpec, Freeze, GroupSpec, JobRequest, JobState, JobStateFile } from "./types.ts";
 
@@ -47,6 +50,10 @@ export type SubmitPayload = {
   label: string; pages: string[]; boxes: BoxRequest; passes: number; body: Record<string, unknown>; freeze: Freeze | null; submittedBy: string;
   /** A job of cases has these and no pages, one pass and an empty body. */
   cases?: CaseSpec[]; groups?: Record<string, GroupSpec>;
+  /** What the CLI asks for: `nvda-worker@0.19.0`. `withResolvedTrial` replaces it by `trial` before `submit` reads the payload. */
+  trialSpec?: string;
+  /** The candidate release the named boxes carry for this job: the layer, package, version and the code that release's own `code-version` answers. */
+  trial?: Trial;
 };
 
 /** What `recapture` reads on stdin, from the CLI. */
@@ -102,10 +109,21 @@ function caseJobRefusal(p: SubmitPayload, known: (() => string[]) | null): strin
   return casesRefusal(p.cases, p.groups) ?? boxesRefusal(p, known);
 }
 
+/** The first thing wrong with the trial a submit asks for, or null: it is for page jobs on named boxes, and its release must have been resolved to a code. */
+function trialRefusal(p: SubmitPayload): string | null {
+  if (p.trial === undefined && p.trialSpec === undefined) return null;
+  if (p.cases !== undefined) return "a job of cases takes no --trial: it is a measurement of pages on the boxes that carry the release";
+  if (p.boxes.kind !== "named") return TRIAL_NEEDS_NAMED_BOXES;
+  if (p.trialSpec !== undefined) return "--trial was not resolved to a release's code, so the job was not accepted";
+  return trialOf(p.trial) === null ? "the trial in this submit is not a layer, package, exact version and worker code" : null;
+}
+
 /** The first thing wrong with a submit, in words, or null. */
 export function submitRefusal(p: SubmitPayload, { now, known }: { now: number; known: (() => string[]) | null }): string | null {
   const label = labelRefusal(p.label);
   if (label) return label;
+  const trial = trialRefusal(p);
+  if (trial) return trial;
   if (p.cases !== undefined) return caseJobRefusal(p, known) ?? freezeRefusal(p.freeze, now);
   if (!Array.isArray(p.pages) || !p.pages.length) return "no pages were given";
   if (!Number.isInteger(p.passes) || p.passes < 1 || p.passes > MAX_PASSES) return `--passes is a whole number from 1 to ${MAX_PASSES}`;
@@ -120,8 +138,9 @@ function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps):
   if (why) return refuse(why);
   const down = serviceRefusal(deps.store, now);
   if (down) return refuse(down, REMOTE_EXIT.SERVICE_DOWN);
+  const { trialSpec: _spec, ...accepted } = payload;
   const request: JobRequest = {
-    version: payload.cases ? CASE_STORE_VERSION : STORE_VERSION, id: newJobId(new Date(now)), ...payload, ...(payload.cases ? { groups: payload.groups ?? {} } : {}),
+    version: payload.cases ? CASE_STORE_VERSION : STORE_VERSION, id: newJobId(new Date(now)), ...accepted, ...(payload.cases ? { groups: payload.groups ?? {} } : {}),
     submittedAt: new Date(now).toISOString() };
   deps.store.writeRequest(request);
   return ok({ id: request.id });
@@ -331,6 +350,24 @@ function tarResults(store: JobStore, id: string): number {
   return run.status ?? 1;
 }
 
+/**
+ * The submit payload with its `--trial` asked of npm: a payload that names `trialSpec` leaves with `trial` (the release's own worker code) in its place,
+ * or with the spec still there when the release cannot be resolved, which `submit` refuses. A `trial` the CLI sent itself is dropped first, so the code is
+ * always the one this plane read from the release.
+ */
+export async function withResolvedTrial(text: string, resolve: (version: string) => Promise<Trial | { refusal: string }> = trialOfRelease): Promise<string> {
+  let payload: SubmitPayload;
+  try { payload = JSON.parse(text) as SubmitPayload; } catch { return text; }
+  if (typeof payload !== "object" || payload === null) return text;
+  const { trial: _sent, trialSpec, ...rest } = payload;
+  if (trialSpec === undefined) return "trial" in payload ? JSON.stringify(rest) : text;
+  const spec = parseTrialSpec(trialSpec);
+  if ("refusal" in spec) throw new Error(spec.refusal);
+  const resolved = await resolve(spec.version);
+  if ("refusal" in resolved) throw new Error(resolved.refusal);
+  return JSON.stringify({ ...rest, trial: resolved });
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   const store = new JobStore(storeDirFromEnv());
   const argv = process.argv.slice(2);
@@ -341,7 +378,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
     return workers.map((w) => w.name);
   };
   const ledger = new LeaseLedger(ledgerPathIn(ledgerDirFromEnv()));
-  const result = remote(argv, { store, known, ledger, stdin: () => readFileSync(0, "utf8") });
+  let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
+  if (argv[0] === "submit") {
+    try { input = await withResolvedTrial(input); } catch (error) {
+      process.stderr.write(`submit: ${(error as Error).message}\n`);
+      process.exit(REMOTE_EXIT.REFUSED);
+    }
+  }
+  const result = remote(argv, { store, known, ledger, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exit(result.code);

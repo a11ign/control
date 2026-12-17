@@ -18,7 +18,7 @@ import { readFleetPins } from "../fleet-pins.ts";
 import { sandboxGitEnv } from "../git-safe-env.ts";
 import { inventoryResolver } from "./boxes.ts";
 import { ledgerClaims } from "./claims.ts";
-import { driftReader } from "./drift.ts";
+import { driftFieldsReader, driftReader } from "./drift.ts";
 import { factsReader } from "../fleet-facts/read.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerDirFromEnv, ledgerPathIn } from "../fleet-leases/paths.ts";
@@ -57,6 +57,7 @@ export function realDeps(store: JobStore, log: (line: string) => void): RunnerDe
     store, log,
     claims: ledgerClaims(new LeaseLedger(ledgerPathIn(ledgerDirFromEnv()), { log })),
     drift: driftReader(),
+    driftFields: driftFieldsReader(),
     boxes: inventoryResolver({ log }),
     capture: (box, body) => captureTolerantly({ worker: box.url, body }),
     health: async (box) => (await requestJson(`${box.url}/health`, { timeoutMs: 12_000 })).json ?? null,

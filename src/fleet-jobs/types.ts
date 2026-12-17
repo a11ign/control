@@ -1,3 +1,5 @@
+import type { Trial } from "./trial.ts";
+
 /** What a fleet job is on disk. Every file carries `version`; a version this code does not know fails the job and is never guessed at. */
 export const STORE_VERSION = 1;
 /** A job of cases, or a re-capture, is written as version 2: a service that reads only version 1 fails it by name and never captures its URLs as plain pages. */
@@ -52,6 +54,8 @@ export type JobRequest = {
   recaptureOf?: string;
   /** `"facts"`: the job reads each box's hardware instead of capturing pages. It has named boxes or a count, no pages, one pass and an empty body. */
   kind?: "facts";
+  /** A candidate worker release the named boxes carry for this job (A11-673): the job may use boxes that differ from the manifest in that release's code, and no other job may. */
+  trial?: Trial;
 };
 
 export const isFactsJob = (request: Pick<JobRequest, "kind">): boolean => request.kind === "facts";

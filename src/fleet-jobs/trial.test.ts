@@ -1,0 +1,145 @@
+/** A11-673: a trial is a candidate worker release on named boxes, for one run. The decisions are pure, and the release is read through injected npm. */
+import { test } from "node:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { parseTrialSpec, trialBoxRefusal, trialBoxesRefusal, trialOf, TRIAL_MAX_BOXES } from "./trial.ts";
+import { candidatePins, trialFromStaged, trialOfRelease } from "./trial-release.ts";
+import { submitRefusal, withResolvedTrial } from "./remote.ts";
+import { renderView, viewJob } from "./view.ts";
+import { main as cliMain, realDeps } from "./cli.ts";
+import type { Transport } from "./cli.ts";
+import type { DeployPins } from "../layer-pins.ts";
+
+const TRIAL = { layer: "nvda-worker" as const, package: "@a11ign/screenreader-worker", version: "0.19.0", code: "trialcode0019" };
+
+test("a trial spec is the worker layer at an exact release, and nothing else", () => {
+  assert.deepEqual(parseTrialSpec("nvda-worker@0.19.0"), { layer: "nvda-worker", version: "0.19.0" });
+  for (const bad of ["screenreader-fleet@0.19.0", "nvda-worker", "nvda-worker@", "nvda-worker@0.19", "nvda-worker@^0.19.0", "nvda-worker@0.19.0; rm -rf /", "@0.19.0", undefined]) {
+    assert.ok("refusal" in parseTrialSpec(bad), String(bad));
+  }
+});
+
+test("a trial deploy names one or two boxes, all in the inventory", () => {
+  const inventory = ["a11y-worker-6", "a11y-worker-13", "a11y-worker-8"];
+  assert.equal(trialBoxesRefusal(["a11y-worker-6", "a11y-worker-13"], inventory), null);
+  assert.equal(trialBoxesRefusal(["a11y-worker-6"], inventory), null);
+  assert.match(trialBoxesRefusal(undefined, inventory) ?? "", /needs --limit/);
+  assert.match(trialBoxesRefusal([], inventory) ?? "", /needs --limit/);
+  assert.match(trialBoxesRefusal(inventory, inventory) ?? "", new RegExp(`at most ${TRIAL_MAX_BOXES} boxes`));
+  assert.match(trialBoxesRefusal(["a11y-worker-6", "a11y-worker-99"], inventory) ?? "", /not boxes in the inventory: a11y-worker-99/);
+});
+
+test("a box may take a trial job only when it serves the trial's code and differs in nothing but the worker code", () => {
+  const ok = (over: Partial<Parameters<typeof trialBoxRefusal>[0]> = {}) => trialBoxRefusal({ box: "w2", fields: ["Worker code"], code: TRIAL.code, trial: TRIAL, ...over });
+  assert.equal(ok(), null);
+  assert.equal(ok({ fields: [] }), null, "the hourly record may not know a box deployed a minute ago, and the box's own /health is the proof");
+  assert.match(ok({ fields: ["Worker code", "Edge"] }) ?? "", /more than the worker code \(Edge\)/);
+  assert.match(ok({ fields: ["Windows"] }) ?? "", /more than the worker code \(Windows\)/);
+  assert.match(ok({ code: "manifestcode15" }) ?? "", /serves worker code manifestcode15, not the trial's trialcode0019/);
+  assert.match(ok({ code: null }) ?? "", /serves worker code unread/);
+});
+
+test("a trial read from a request file is whole or it is none", () => {
+  assert.deepEqual(trialOf(TRIAL), TRIAL);
+  for (const bad of [null, undefined, "x", {}, { ...TRIAL, code: "" }, { ...TRIAL, version: "0.19" }, { ...TRIAL, layer: "screenreader-fleet" }, { ...TRIAL, package: 5 }]) assert.equal(trialOf(bad), null, JSON.stringify(bad));
+});
+
+const PINS: DeployPins = { layers: {
+  "nvda-worker": { package: "@a11ign/screenreader-worker", version: "0.15.0", integrity: "sha512-old", path: "packages/nvda-worker", remote: "https://example.test/worker" },
+  "screenreader-fleet": { package: "@a11ign/screenreader-fleet", version: "0.11.0", integrity: "sha512-fleet", path: "packages/fleet", remote: "https://example.test/fleet" },
+} };
+
+test("the candidate's pins swap the worker release and its integrity for the registry's, and touch no other layer", () => {
+  const view = (spec: string) => ({ integrity: `sha512-of-${spec}` });
+  const candidate = candidatePins({ version: "0.19.0", pins: PINS, view });
+  assert.ok(!("refusal" in candidate));
+  const { pins } = candidate as { pins: DeployPins };
+  assert.equal(pins.layers["nvda-worker"]!.version, "0.19.0");
+  assert.equal(pins.layers["nvda-worker"]!.integrity, "sha512-of-@a11ign/screenreader-worker@0.19.0");
+  assert.deepEqual(pins.layers["screenreader-fleet"], PINS.layers["screenreader-fleet"]);
+  assert.equal(PINS.layers["nvda-worker"]!.version, "0.15.0", "the manifest's own object is not edited");
+});
+
+test("a release npm does not publish is refused before anything is fetched", async () => {
+  let packed = 0;
+  const refusal = await trialOfRelease("9.9.9", { pins: PINS, view: () => ({ refusal: "npm does not publish it" }), pack: () => { packed += 1; return { failed: "no" }; } });
+  assert.deepEqual(refusal, { refusal: "npm does not publish it" });
+  assert.equal(packed, 0);
+});
+
+test("a tarball that is not the registry's digest is refused, and a good one answers with the code the release states", async () => {
+  const view = () => ({ integrity: "sha512-expected" });
+  const bad = await trialOfRelease("0.19.0", { pins: PINS, view, pack: () => ({ tarball: "/x.tgz" }), read: () => new TextEncoder().encode("not the release"), extract: () => null });
+  assert.match((bad as { refusal: string }).refusal, /is not the release deploy-pins\.json pins/);
+  const fromStaged = await trialFromStaged({ version: "0.19.0", pkg: "@a11ign/screenreader-worker", dir: "/x", codeOf: async () => "trialcode0019" });
+  assert.deepEqual(fromStaged, TRIAL);
+  const broken = await trialFromStaged({ version: "0.19.0", pkg: "@a11ign/screenreader-worker", dir: "/x", codeOf: async () => { throw new Error("no code-version.mjs"); } });
+  assert.match((broken as { refusal: string }).refusal, /could not say its worker code: no code-version.mjs/);
+});
+
+test("withResolvedTrial replaces the spec by the release's own code, drops a trial the CLI sent itself, and leaves a job without one alone", async () => {
+  const sent = JSON.stringify({ label: "A11-673", trialSpec: "nvda-worker@0.19.0", trial: { ...TRIAL, code: "forged" }, boxes: { kind: "named", names: ["w2", "w3"] } });
+  const out = JSON.parse(await withResolvedTrial(sent, async () => TRIAL));
+  assert.deepEqual(out.trial, TRIAL);
+  assert.equal(out.trialSpec, undefined);
+  const forged = JSON.stringify({ label: "A11-673", boxes: { kind: "named", names: ["w2", "w3"] }, trial: TRIAL });
+  assert.equal(JSON.parse(await withResolvedTrial(forged, async () => { throw new Error("must not be asked"); })).trial, undefined, "a trial with no spec to resolve is not the plane's reading, so it is dropped");
+  const plain = JSON.stringify({ label: "A11-673", boxes: { kind: "ready" } });
+  assert.equal(await withResolvedTrial(plain, async () => { throw new Error("must not be asked"); }), plain);
+  await assert.rejects(withResolvedTrial(sent, async () => ({ refusal: "npm does not publish it" })), /npm does not publish it/);
+  await assert.rejects(withResolvedTrial(JSON.stringify({ trialSpec: "nvda-worker@latest" }), async () => TRIAL), /exact x\.y\.z/);
+});
+
+const SUBMIT = { label: "A11-673", pages: ["https://x.test/a"], boxes: { kind: "named" as const, names: ["w2", "w3"] }, passes: 2, body: { steps: 600 }, freeze: null, submittedBy: "t@h" };
+const NOW = Date.parse("2026-12-17T12:00:00Z");
+
+test("a submit with a trial needs named boxes and a release that was resolved to a code", () => {
+  const check = (over: object) => submitRefusal({ ...SUBMIT, ...over }, { now: NOW, known: null });
+  assert.equal(check({ trial: TRIAL }), null);
+  assert.match(check({ trial: TRIAL, boxes: { kind: "ready" } }) ?? "", /--trial needs --boxes <name,name>/);
+  assert.match(check({ trial: TRIAL, boxes: { kind: "count", count: 2 } }) ?? "", /--trial needs --boxes <name,name>/);
+  assert.match(check({ trialSpec: "nvda-worker@0.19.0" }) ?? "", /was not resolved to a release's code/);
+  assert.match(check({ trial: { ...TRIAL, code: "" } }) ?? "", /not a layer, package, exact version and worker code/);
+  assert.match(check({ trial: TRIAL, cases: [], groups: {} }) ?? "", /a job of cases takes no --trial/);
+});
+
+test("fleet capture submit --trial sends the spec and the named boxes, and refuses a count or `ready` before it reaches the service", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "trial-cli-"));
+  const sentFile = join(dir, "sent.json");
+  const transport: Transport = () => ({ file: process.execPath, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(sentFile)}, require("fs").readFileSync(0, "utf8")); process.stdout.write('{"id":"fj-x"}')`] });
+  const run = async (args: string[]) => {
+    const err: string[] = [];
+    const code = await cliMain(["capture", "submit", "--pages", "https://x.test/a", "--label", "A11-673", "--passes", "2", ...args],
+      { ...realDeps(), transport, out: () => {}, err: (text: string) => { err.push(text); }, readFile: () => "https://x.test/a", submitter: () => "t@h" });
+    return { code, err: err.join("") };
+  };
+  try {
+    const ok = await run(["--boxes", "w2,w3", "--trial", "nvda-worker@0.19.0"]);
+    assert.equal(ok.code, 0, ok.err);
+    const sent = JSON.parse(readFileSync(sentFile, "utf8"));
+    assert.equal(sent.trialSpec, "nvda-worker@0.19.0");
+    assert.deepEqual(sent.boxes, { kind: "named", names: ["w2", "w3"] });
+    rmSync(sentFile);
+    for (const boxes of ["2", "ready"]) {
+      const refused = await run(["--boxes", boxes, "--trial", "nvda-worker@0.19.0"]);
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.err, /--trial needs --boxes <name,name>/);
+      assert.equal(existsSync(sentFile), false, "nothing was sent to the service");
+    }
+    assert.match((await run(["--boxes", "w2,w3", "--trial", "nvda-worker@next"])).err, /exact x\.y\.z/);
+    const plain = await run(["--boxes", "w2,w3"]);
+    assert.equal(plain.code, 0);
+    assert.equal(JSON.parse(readFileSync(sentFile, "utf8")).trialSpec, undefined, "a job without --trial carries none");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("fleet job status says the trial, in its JSON and in its lines, and says nothing for a job without one", () => {
+  const request = { version: 1 as const, id: "fj-20261217T120000Z-aaaaaa", ...SUBMIT, submittedAt: "2026-12-17T12:00:00.000Z" };
+  const view = (trial?: typeof TRIAL) => viewJob({ request: { ...request, ...(trial ? { trial } : {}) }, state: null, cancelled: false, beat: null, now: NOW });
+  assert.deepEqual(view(TRIAL).trial, TRIAL);
+  assert.ok(renderView(view(TRIAL)).includes("trial: @a11ign/screenreader-worker@0.19.0 (worker code trialcode0019)"));
+  assert.equal(view().trial, null);
+  assert.equal(renderView(view()).some((line) => line.startsWith("trial:")), false);
+});

@@ -20,30 +20,44 @@ export class DriftUnreadable extends Error {}
 
 type Entry = { box?: unknown; field?: unknown; has?: unknown; wants?: unknown; carried?: unknown };
 
-export function driftFrom(text: string): Record<string, string> {
+/** Box -> the fields it differs in (`Worker code`, `Edge`, ...): what a trial reads to see whether the worker code is a box's ONLY difference. */
+export type DriftFields = () => Record<string, string[]>;
+
+type Difference = { field: string; line: string };
+
+function differencesFrom(text: string): Record<string, Difference[]> {
   let parsed: { differences?: unknown; skipped?: unknown };
   try { parsed = JSON.parse(text) as { differences?: unknown; skipped?: unknown }; } catch (cause) { throw new DriftUnreadable(`the fleet drift record is not JSON: ${(cause as Error).message}`); }
   if (typeof parsed !== "object" || parsed === null || !Array.isArray(parsed.differences)) throw new DriftUnreadable("the fleet drift record has no list of differences");
   // A box the hourly check did not ask because a `maintain` lease held it (`skipped`) was REACHABLE; its last differences are carried only because they
   // could not be refreshed this hour, so they still count: otherwise a drifting box would be offered to a job the moment the lease ended.
   const skipped = typeof parsed.skipped === "object" && parsed.skipped !== null ? parsed.skipped : {};
-  const found: Record<string, string[]> = {};
+  const found: Record<string, Difference[]> = {};
   for (const entry of parsed.differences as Entry[]) {
     if (typeof entry?.box !== "string") throw new DriftUnreadable("the fleet drift record has a difference that names no box");
     if (entry.carried === true && !(entry.box in skipped)) continue;
-    (found[entry.box] ??= []).push(`${String(entry.field)} is ${String(entry.has ?? "unread")}, the manifest wants ${String(entry.wants)}`);
+    (found[entry.box] ??= []).push({ field: String(entry.field), line: `${String(entry.field)} is ${String(entry.has ?? "unread")}, the manifest wants ${String(entry.wants)}` });
   }
-  return Object.fromEntries(Object.entries(found).map(([box, lines]) => [box, `off the manifest: ${lines.join("; ")}`]));
+  return found;
+}
+
+export function driftFrom(text: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(differencesFrom(text)).map(([box, found]) => [box, `off the manifest: ${found.map(({ line }) => line).join("; ")}`]));
+}
+
+/** The same record by field, for a trial's decision: which boxes differ, and in what. */
+export function driftFieldsFrom(text: string): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(differencesFrom(text)).map(([box, found]) => [box, found.map(({ field }) => field)]));
 }
 
 /** Reads the record again only when its mtime has moved, so asking on every tick costs one `stat`. */
-export function driftReader(path: string = FLEET_DRIFT_PATH): DriftReader {
+function cachedReader<T>(parse: (text: string) => Record<string, T>, path: string): () => Record<string, T> {
   let seen = -1;
-  let last: Record<string, string> = {};
+  let last: Record<string, T> = {};
   return () => {
     try {
       const { mtimeMs } = statSync(path);
-      if (mtimeMs !== seen) { last = driftFrom(readFileSync(path, "utf8")); seen = mtimeMs; }
+      if (mtimeMs !== seen) { last = parse(readFileSync(path, "utf8")); seen = mtimeMs; }
     } catch (error) {
       seen = -1;
       last = {};
@@ -53,3 +67,6 @@ export function driftReader(path: string = FLEET_DRIFT_PATH): DriftReader {
     return last;
   };
 }
+
+export const driftReader = (path: string = FLEET_DRIFT_PATH): DriftReader => cachedReader(driftFrom, path);
+export const driftFieldsReader = (path: string = FLEET_DRIFT_PATH): DriftFields => cachedReader(driftFieldsFrom, path);

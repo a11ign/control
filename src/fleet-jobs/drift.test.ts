@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DriftUnreadable, driftFrom, driftReader } from "./drift.ts";
+import { DriftUnreadable, driftFieldsFrom, driftFrom, driftReader } from "./drift.ts";
 
 const RECORD = { differences: [
   { box: "a11y-worker-5", field: "edge", has: "155", wants: "156", carried: false },
@@ -70,4 +70,13 @@ test("a carried difference of a box the check SKIPPED under a lease still counts
   const record = { differences: RECORD.differences, skipped: { "a11y-worker-9": "under maintenance by fleet-freeze:run" } };
   assert.deepEqual(Object.keys(driftFrom(JSON.stringify(record))).sort(), ["a11y-worker-5", "a11y-worker-9"]);
   assert.deepEqual(Object.keys(driftFrom(JSON.stringify(RECORD))), ["a11y-worker-5"], "control: without `skipped` the same carried difference names nothing");
+});
+
+test("A11-673: the same record read by field says which boxes differ in the worker code alone", () => {
+  const text = JSON.stringify({ differences: [
+    { box: "w2", field: "Worker code", has: "a", wants: "b" },
+    { box: "w3", field: "Worker code", has: "a", wants: "b" }, { box: "w3", field: "Edge", has: "155", wants: "156" },
+    { box: "w4", field: "NVDA", has: "1", wants: "2", carried: true },
+  ] });
+  assert.deepEqual(driftFieldsFrom(text), { w2: ["Worker code"], w3: ["Worker code", "Edge"] });
 });

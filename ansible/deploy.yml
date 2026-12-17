@@ -74,6 +74,14 @@
       run_once: true
       changed_when: false
       register: expected_code
+      # A TRIAL (A11-673) is judged against the candidate release's code, which `fleet:deploy --trial` read from the release itself: this checkout
+      # holds the PINNED release, and its answer is the one thing a trial boxes must not be held to.
+      when: a11y_trial_code is not defined
+
+    - name: A trial is judged against the candidate's code
+      ansible.builtin.set_fact:
+        expected_code: "{{ { 'stdout': a11y_trial_code } }}"
+      when: a11y_trial_code is defined
 
     - name: Say which version is being deployed
       ansible.builtin.debug:
@@ -260,6 +268,14 @@
       # against is the one the operator's run already verified, and no second list of versions can drift from it.
       ansible.builtin.set_fact:
         a11y_layer_pins: "{{ (lookup('file', playbook_dir ~ '/../deploy-pins.json') | from_json).layers }}"
+
+    - name: A trial changes the worker release a box is judged against, and nothing else
+      # `fleet:deploy --trial=nvda-worker@<version>` (A11-673) puts a candidate on named boxes. The core commit it was given is the one whose lockfile
+      # resolves that release, so the install lays it, and this is where the box meets it: the release asserted below is the candidate. deploy-pins.json
+      # is not edited, so the manifest, the drift check and every other box still say what the fleet runs.
+      ansible.builtin.set_fact:
+        a11y_layer_pins: "{{ a11y_layer_pins | combine({'nvda-worker': a11y_layer_pins['nvda-worker'] | combine({'version': a11y_trial_version})}) }}"
+      when: a11y_trial_version is defined
 
     - name: Read each layer AFTER the install
       # THE CHECK `tasks/layer-checkouts.yml` CANNOT MAKE (#3819, #3826, #5546). A laid tree is not judged against its pin before
