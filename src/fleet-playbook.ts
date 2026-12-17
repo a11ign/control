@@ -126,8 +126,8 @@ export { inventorySources, inventoryReadScript, parseInventoryReads };
  */
 refuseUnknownFlags(
   ["--playbook=", "--ref=", "--limit=", "--serial=", "--allow-protocol-change", "--allow-edge-downgrade", "--apply", "--preflight",
-    "--allow-offline=", "--allow-hold=",
-    "--display-mode=", "--layer-ref=", "--trial=", "--trial-core="],
+    "--allow-offline=", "--allow-hold=", "--trial=", "--trial-core=",
+    "--display-mode=", "--layer-ref="],
   { entry: import.meta.url, command: "npm run fleet:deploy" });
 
 /** CT 120. Named here rather than parsed out of the inventory, which needs Ansible to read properly. */
