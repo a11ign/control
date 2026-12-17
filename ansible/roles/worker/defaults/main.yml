@@ -40,8 +40,7 @@ worker_port: 8765
 #
 # ## Why v24.20.0 and not the newest LTS
 #
-# The value is not chosen here, it is READ OFF WHAT ALREADY EXISTS, which is `worker_display_mode`'s own
-# reasoning three screens down: five of the ten guests are already on it, so converging costs one
+# The value is not chosen here, it is READ OFF WHAT ALREADY EXISTS: five of the ten guests are already on it, so converging costs one
 # install on five boxes instead of ten. Node's current LTS on 2026-09-23 is v24.21.0 (2026-09-08) and
 # NEITHER it nor v24.20.0 is a security release -- the most recent of those is v24.18.1 -- so nothing
 # argues for following forward today. When something does, it is an edit to `node` in `deploy-pins.json` (the version and its two
@@ -279,9 +278,9 @@ worker_quiet_policy:
 # display holds, so the display is what gets pinned -- the same reasoning `worker_edge_version` already
 # applies to the browser build, pointed at the screen instead.
 #
-# 1024x768 by default, because the calibration corpus and every capture on workers 2-6 already sit
-# there -- the value is not chosen here, it is read off what already exists. A wider mode needs a read
-# showing it holds on every adapter (#1567's done-when 5) before this changes.
+# A11-643 (chairman, 2026-12-16): 1920x1080, the most common desktop screen, so a page is read at the size its users have. It replaces 1024x768, which was
+# read off the old calibration corpus and which almost no user has: at that size NVDA read one site's consent banner `off screen`. #1567's done-when 5 (every
+# adapter holds the mode) is shown by the fleet reading. `screenreader-worker`'s CAPTURE_WINDOW is the same size, and Edge opens maximised in it.
 #
 # Declared here, in `defaults/main.yml`, rather than hardcoded in `tasks/display.yml`, for the same
 # reason `worker_edge_version` lives here and not in `edge-version.yml`: this file is already an
@@ -289,8 +288,12 @@ worker_quiet_policy:
 # for free, and a task file that only reads it needs no entry of its own (see
 # `provision-stamp-inputs.test.ts`'s EXEMPT reasoning for `display.yml`).
 worker_display_mode:
-  width: 1024
-  height: 768
+  width: 1920
+  height: 1080
+
+# A11-643: THE SCALING, PINNED. Windows picks a default scale for each display, so an unpinned one makes `devicePixelRatio`, and with it the CSS viewport a page
+# is laid out at, a property of the monitor: at 125% a 1920 px screen is a 1536 px page. Declared here, like the mode, so that it enters `provisionRevision`.
+worker_display_scale_percent: 100
 
 # #1567: THE DRIVER HALF. Workers 7-11's Intel UHD Graphics 630 runs Microsoft's Basic Display Adapter
 # with no Intel package staged; workers 2-6 already run 31.0.101.2115, but Intel does not archive that

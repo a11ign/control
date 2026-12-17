@@ -308,6 +308,30 @@
 # nothing on this path stamped anything.
 #
 # Both paths now call the same script, so a run through either produces the same value.
+# A11-643: THE STAMP HASHES THESE TWO CONTROL FILES WHERE THE BOX HOLDS THEM, `packages/control/`, AND NOTHING HAD LAID THEM THERE SINCE THE CORE STOPPED
+# TRACKING THAT DIRECTORY (a11ign#3506). Measured 2026-12-17 on a11y-worker-9: its `defaults/main.yml` was written 2026-10-11, so no change to it since had moved
+# `provisionRevision`. Laid from the checkout that is provisioning, the stamp describes what this run applied.
+- name: Lay the control files the stamp hashes
+  vars:
+    worker_stamp_control_files:
+      - roles/worker/defaults/main.yml
+      - collections/ansible_collections/a11y/worker/plugins/modules/a11y_speech_viewer.ps1
+  block:
+    # `win_copy` of one file does not create its parent, and a fresh clone has no `packages/control`.
+    - name: Make the folders for the control files the stamp hashes
+      become: false
+      ansible.windows.win_file:
+        path: "{{ worker_repo_path }}/packages/control/ansible/{{ item | dirname }}"
+        state: directory
+      loop: "{{ worker_stamp_control_files }}"
+
+    - name: Copy the control files the stamp hashes
+      become: false
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/{{ item }}"
+        dest: "{{ worker_repo_path }}/packages/control/ansible/{{ item }}"
+      loop: "{{ worker_stamp_control_files }}"
+
 - name: Stamp what this provisioning run actually applied
   become: false
   ansible.windows.win_shell: >-

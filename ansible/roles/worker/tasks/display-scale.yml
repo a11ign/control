@@ -1,0 +1,50 @@
+---
+# A11-643: pin the capture account's display scaling, read back the DPI, and restart the box once if it is not the pinned one. `display.yml` imports this twice.
+#
+# Windows applies a new scale only at a logon, hence the restart. The values are per user and the DPI belongs to the desktop, so the script runs through
+# `run-interactive.yml`, for the reason the mode task does. It exits 75 when the DPI it reads back is not the pinned one; a box that still reads 75 after the
+# restart fails here, and the transcript above says what it read.
+- name: The display scaling the fleet pins
+  # Both runs of the script, before and after a restart, are this one command.
+  vars:
+    interactive_name: a11y-display-scale
+    interactive_command: >-
+      & 'C:\ProgramData\a11y-witness\set-display-scale.ps1' -Percent {{ worker_display_scale_percent }}
+    interactive_timeout: 60
+  block:
+    - name: Lay the display-scaling script on the box
+      become: true
+      ansible.windows.win_copy:
+        src: set-display-scale.ps1
+        dest: C:\ProgramData\a11y-witness\set-display-scale.ps1
+
+    - name: Pin the display scaling and read back the DPI
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/run-interactive.yml"
+      vars:
+        interactive_success_codes: [75]
+
+    # A reused SSH connection that did not survive a restart is the suspect for `patch.yml`'s two-hour hang; the reset and the `timeout` are its guard.
+    - name: Drop the SSH connection before any restart
+      ansible.builtin.meta: reset_connection
+
+    - name: Restart a box that does not read the pinned DPI yet, and read it again
+      when: interactive_exit | int == 75
+      block:
+        - name: Restart, so the logon applies the scale
+          become: true
+          timeout: 900
+          ansible.windows.win_reboot:
+            reboot_timeout: 600
+
+        - name: Wait for the auto-logon session
+          # `win_reboot` returns once SSH answers, which is before the desktop an interactive task needs exists.
+          become: true
+          ansible.windows.win_shell: if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { exit 1 }
+          register: scale_desktop
+          changed_when: false
+          retries: 30
+          delay: 10
+          until: scale_desktop.rc == 0
+
+        - name: Read the DPI back after the restart
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/run-interactive.yml"

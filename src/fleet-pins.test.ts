@@ -107,7 +107,7 @@ const refusalOn = (root: string, checkout = false) => installedReleaseRefusal("n
 test("an installed worker release that is not the pinned one refuses the expectation, naming both and the install that fixes it", () => {
   const root = hostWith("0.13.12");
   try {
-    assert.match(refusalOn(root) ?? "", /^@a11ign\/screenreader-worker@0\.13\.12 is installed here and deploy-pins\.json pins 0\.13\.13, so the worker code a box should serve cannot be derived: run `pnpm install --frozen-lockfile`$/);
+    assert.equal(refusalOn(root), `@a11ign/screenreader-worker@0.13.12 is installed here and deploy-pins.json pins ${PINNED_WORKER}, so the worker code a box should serve cannot be derived: run \`pnpm install --frozen-lockfile\``);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
