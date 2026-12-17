@@ -3,6 +3,7 @@ import { formatDuration } from "./duration.ts";
 import { captureCount, isFactsJob, isTerminal } from "./types.ts";
 import { CHANNELS } from "./self-agreement.ts";
 import type { Rate, SelfAgreement } from "./self-agreement.ts";
+import type { Trial } from "./trial.ts";
 import type { CaptureEntry, JobRequest, JobState, JobStateFile } from "./types.ts";
 
 export type ServiceBeat = { pid: number; commit: string; startedAt: string; heartbeatAt: string };
@@ -30,6 +31,8 @@ export type JobView = {
   /** `"facts"` for a job that reads boxes' hardware: its entries are reads, not captures. */
   kind: "facts" | null;
   recaptureOf: string | null;
+  /** The candidate worker release this job tries on its boxes (A11-673), or null for a job on the manifest's release. */
+  trial: Trial | null;
   total: number;
   done: number;
   failed: number;
@@ -115,7 +118,7 @@ export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE
   return {
     id: request.id, label: request.label, state: jobState, reason: reasonOf(reason, jobState, cancelled),
     submittedAt: request.submittedAt, startedAt, finishedAt: finishedAt ?? null,
-    pages: request.pages.length, passes: request.passes, cases: request.cases?.length ?? null, kind: isFactsJob(request) ? "facts" : null, recaptureOf: request.recaptureOf ?? null,
+    pages: request.pages.length, passes: request.passes, cases: request.cases?.length ?? null, kind: isFactsJob(request) ? "facts" : null, recaptureOf: request.recaptureOf ?? null, trial: request.trial ?? null,
     total, done: ended, failed: captures.filter((c) => c.status === "failed").length, skipped: captures.filter((c) => c.status === "skipped").length, remaining: total - ended,
     boxes: boxProgress(captures),
     failedCaptures: failedCapturesOf(captures),
@@ -172,6 +175,7 @@ export function renderView(view: JobView): string[] {
     ...queueLines(view.queue),
     `${entryNoun(view)}: ${view.done} of ${view.total} done${view.failed ? `, ${view.failed} failed` : ""}${view.skipped ? `, ${view.skipped} skipped` : ""}, ${view.remaining} left  (${shapeOf(view)})`,
     ...(view.recaptureOf ? [`re-capture of: ${view.recaptureOf}`] : []),
+    ...(view.trial ? [`trial: ${view.trial.package}@${view.trial.version} (worker code ${view.trial.code})`] : []),
     ...view.boxes.map((b) => `  ${b.box}: ${b.done}/${b.total}${b.failed ? ` (${b.failed} failed)` : ""}`),
     ...view.dropped.map((d) => `  dropped ${d.box}: ${d.reason}`),
     `estimated finish: ${view.estimate}`,

@@ -4,7 +4,8 @@ import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
 import { passesRefusal, planCaptures, planCases, planFacts, reassign } from "./plan.ts";
 import type { Availability, BoxClaims } from "./claims.ts";
 import type { BoxResolver, Choose } from "./boxes.ts";
-import type { DriftReader } from "./drift.ts";
+import type { DriftFields, DriftReader } from "./drift.ts";
+import { trialBoxRefusal } from "./trial.ts";
 import type { JobStore } from "./store.ts";
 import type { Box, BoxReading, CaptureEntry, CaptureRecord, JobRequest, JobStateFile } from "./types.ts";
 import { FACTS_STORE_VERSION, isFactsJob, isTerminal } from "./types.ts";
@@ -39,6 +40,8 @@ export type RunnerDeps = {
   evictAfter?: number;
   /** The boxes the hourly drift check says are off the manifest, with what differs. A box in it leaves every running job and is not offered to a new one. */
   drift?: DriftReader;
+  /** The fields each drifting box differs in. A trial job reads it to see that the worker code is a box's only difference; without it no trial box is accepted. */
+  driftFields?: DriftFields;
   /** How often a running job renews its lease and a queued job its place. A holder that stops renewing frees its boxes at the lease's grace. */
   renewEveryMs?: number;
   /** One facts read of one box (A11-283): wake it, run the read-only play, and return what the play said. Rejects with the reason when the box cannot be read. */
@@ -114,7 +117,7 @@ export class Runner {
   constructor(deps: RunnerDeps) {
     this.d = {
       now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log: () => {},
-      retryQueuedMs: 15_000, busyWaitMs: 600_000, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), renewEveryMs: RENEW_EVERY_MS,
+      retryQueuedMs: 15_000, busyWaitMs: 600_000, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), driftFields: () => ({}), renewEveryMs: RENEW_EVERY_MS,
       readFacts: async () => { throw new Error("this service has no facts reader"); }, factsFile: factsFilePath(), ...deps,
     };
   }
@@ -206,36 +209,77 @@ export class Runner {
    * cannot be had yet), or `fail` with the reason (nothing holds a box that would free one, so waiting would be for ever).
    */
   private async boxesFor(request: JobRequest, standing: Availability): Promise<{ boxes: Box[]; notes: string[] } | { wait: true } | { fail: string }> {
-    // A facts job is not held to the manifest: hardware does not depend on it, so the drift record neither drops nor refuses a box.
-    const facts = isFactsJob(request);
-    let drifting: Record<string, string> = {};
-    if (!facts) {
-      try { drifting = this.d.drift(); } catch (error) {
-        // A record that cannot be read is not proof that no box differs, so a job that has not started does not start on it.
-        this.d.log(`${request.id}: the job stays queued: ${(error as Error).message}`);
-        return { wait: true };
-      }
-    }
+    const drifting = this.driftFor(request);
+    if (drifting === null) return { wait: true };
+    if (request.trial && request.boxes.kind !== "named") return { fail: "a trial job names its boxes: it is tried on the boxes that carry the release, never a count or `ready`" };
     const held = Object.keys(standing.excluded);
     const named = request.boxes.kind === "named" ? request.boxes.names.filter((name) => drifting[name]) : [];
     if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
     const waitOr = (reason: string) => held.length ? { wait: true as const } : { fail: reason };
 
-    let choice;
-    try {
-      // `choose` wakes the boxes it names and refuses the whole job when one does not come up; a facts job wakes each box as it reads it, so a box that does not answer is its own entry.
-      choice = facts && request.boxes.kind === "named" ? await this.locateNamed(request.boxes.names) : await this.d.boxes.choose(request.boxes, new Set([...held, ...Object.keys(drifting)]));
-    } catch (error) {
-      this.d.log(`${request.id}: the fleet could not be read, so the job stays queued: ${(error as Error).message}`);
-      return { wait: true };
-    }
+    const choice = await this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting)]));
+    if (choice === null) return { wait: true };
     if ("refusal" in choice) return waitOr(choice.refusal);
     const { boxes, short, notes } = choice.chosen;
     if (short && held.length) return { wait: true };
+    // The boxes `choose` woke are read now: a box that was asleep has no `/health` before it, and one that does not answer yet is waited for, not failed.
+    const trialJudged = await this.trialJudgement(request, boxes);
+    if (trialJudged) return trialJudged;
     const refusal = passesRefusal(boxes.length, request.passes);
     if (refusal) return { fail: refusal };
     if (!this.d.claims.take(request.id, boxes.map((b) => b.name)).claimed) return { wait: true };
     return { boxes, notes };
+  }
+
+  /**
+   * A trial job starts only on boxes that serve the trial release's own code and differ from the manifest in nothing else (`trialBoxRefusal`).
+   * `fail` with every reason, `wait` when a box does not answer `/health` yet, or null for a job without a trial and one whose boxes all qualify.
+   */
+  private async trialJudgement(request: JobRequest, boxes: Box[]): Promise<{ wait: true } | { fail: string } | null> {
+    const { trial } = request;
+    if (!trial) return null;
+    let fields: Record<string, string[]>;
+    try { fields = this.d.driftFields(); } catch (error) {
+      this.d.log(`${request.id}: the trial job stays queued: the drift record cannot be read: ${(error as Error).message}`);
+      return { wait: true };
+    }
+    const readings = await Promise.all(boxes.map(async (box) => [box, await this.read(box)] as const));
+    if (readings.some(([, reading]) => reading === null)) {
+      this.d.log(`${request.id}: the trial job stays queued: ${readings.filter(([, reading]) => reading === null).map(([box]) => box.name).join(", ")} did not answer /health`);
+      return { wait: true };
+    }
+    const why = readings.flatMap(([box, reading]) => trialBoxRefusal({ box: box.name, fields: fields[box.name] ?? [], code: reading?.code ?? null, trial }) ?? []);
+    return why.length ? { fail: `${why.join("; ")}: a trial job runs only on boxes that carry its release` } : null;
+  }
+
+  /**
+   * What the drift record says of each box, as a copy this job may edit, or null when it cannot be read (the job then stays queued). A facts job is not held
+   * to the manifest: hardware does not depend on it. A trial job's boxes are judged against the trial's own code once they are awake (`trialJudgement`), so
+   * what the manifest says of them is the difference it came to try.
+   */
+  private driftFor(request: JobRequest): Record<string, string> | null {
+    if (isFactsJob(request)) return {};
+    let drifting: Record<string, string>;
+    try { drifting = { ...this.d.drift() }; } catch (error) {
+      // A record that cannot be read is not proof that no box differs, so a job that has not started does not start on it.
+      this.d.log(`${request.id}: the job stays queued: ${(error as Error).message}`);
+      return null;
+    }
+    if (request.trial && request.boxes.kind === "named") for (const name of request.boxes.names) delete drifting[name];
+    return drifting;
+  }
+
+  /**
+   * `choose` wakes the boxes it names and refuses the whole job when one does not come up; a facts job wakes each box as it reads it, so a box that does
+   * not answer is its own entry. Null when the fleet cannot be read: the job stays queued.
+   */
+  private async chooseBoxes(request: JobRequest, excluded: ReadonlySet<string>): Promise<Choose | null> {
+    try {
+      return isFactsJob(request) && request.boxes.kind === "named" ? await this.locateNamed(request.boxes.names) : await this.d.boxes.choose(request.boxes, excluded);
+    } catch (error) {
+      this.d.log(`${request.id}: the fleet could not be read, so the job stays queued: ${(error as Error).message}`);
+      return null;
+    }
   }
 
   private async locateNamed(names: string[]): Promise<Choose> {
@@ -391,7 +435,22 @@ export class Runner {
       this.d.log(`${run.id}: no box is dropped on a drift record that cannot be read: ${(error as Error).message}`);
       return;
     }
-    for (const name of this.liveBoxes(run)) if (drifting[name] && !run.released.has(name)) this.leave(run, name, drifting[name]!);
+    const fields = run.request.trial ? this.driftFieldsOrNull(run) : null;
+    for (const name of this.liveBoxes(run)) {
+      if (!drifting[name] || run.released.has(name)) continue;
+      // A trial box keeps its job while the worker code is its only difference and it still serves the trial's code (the reading is the job's start).
+      const { trial } = run.request;
+      if (trial && fields && trialBoxRefusal({ box: name, fields: fields[name] ?? [], code: run.state.readings[name]?.code ?? null, trial }) === null) continue;
+      this.leave(run, name, drifting[name]!);
+    }
+  }
+
+  /** The fields the drift record gives each box, or null when it cannot be read: then no trial box is kept on a guess. */
+  private driftFieldsOrNull(run: Run): Record<string, string[]> | null {
+    try { return this.d.driftFields(); } catch (error) {
+      this.d.log(`${run.id}: no trial box is kept on a drift record that cannot be read: ${(error as Error).message}`);
+      return null;
+    }
   }
 
   /** A box with no capture left to send or to wait for is let go at once, so the next job in the queue can start on it. */

@@ -1,7 +1,7 @@
 /**
  * THE `fleet` COMMAND: submit fleet work, and follow it by job ID (A11-243, ADR `A11-243-adr-0001`).
  *
- *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--passes N] [--steps N]
+ *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--passes N] [--steps N] [--trial nvda-worker@<version>]
  *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>]
  *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>]
  *     fleet job recapture <id> --cases <case id,case id> --label <ticket key>
@@ -33,6 +33,7 @@ import type { Invocation } from "../control-plane-fleet.ts";
 import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { parseCasesFile } from "./cases.ts";
 import { parsePages } from "./pages.ts";
+import { TRIAL_NEEDS_NAMED_BOXES, parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
 import { CONTROL_TSX_LOADER, SERVICE_CHECKOUT } from "./paths.ts";
 import { REMOTE_EXIT } from "./remote.ts";
@@ -204,7 +205,7 @@ function jsonFiles(values: { "body-json"?: string; freeze?: string }, readFile: 
 const refused = <T extends object>(value: T | { refusal: string }): value is { refusal: string } => "refusal" in value;
 
 /** What a job of cases takes from its cases file, so each of these beside `--cases` would be a second place for a body to come from. */
-const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json"] as const;
+const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json", "trial"] as const;
 
 function casesPayload(values: Record<string, string | string[] | undefined>, positionals: string[], deps: Deps): SubmitPayload | { refusal: string } {
   const conflict = CASE_CONFLICTS.find((flag) => values[flag] !== undefined) ?? (positionals.length ? "a page URL" : undefined);
@@ -219,13 +220,25 @@ function casesPayload(values: Record<string, string | string[] | undefined>, pos
   return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups };
 }
 
+/** `--trial nvda-worker@0.19.0`: the spec as given, or the refusal; a trial job names its boxes, so a count or `ready` beside it is refused here and again by the service. */
+function trialSpecOf(trial: string | undefined, boxes: string): { spec: string } | { refusal: string } | null {
+  if (trial === undefined) return null;
+  const parsed = parseTrialSpec(trial);
+  if ("refusal" in parsed) return parsed;
+  const asked = parseBoxes(boxes);
+  if ("refusal" in asked) return asked;
+  return asked.kind === "named" ? { spec: trial } : { refusal: TRIAL_NEEDS_NAMED_BOXES };
+}
+
 function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: string } {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
     pages: { type: "string", multiple: true }, boxes: { type: "string" }, passes: { type: "string" }, steps: { type: "string" }, probe: { type: "string" },
-    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" } } });
+    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" } } });
   if (!values.label) return { refusal: "--label is required: the ticket key" };
   if (!values.boxes) return { refusal: "--boxes is required: a number of boxes, `ready`, or box names separated by commas" };
   if (values.cases !== undefined) return casesPayload(values, positionals, deps);
+  const trial = trialSpecOf(values.trial, values.boxes);
+  if (trial && "refusal" in trial) return trial;
   const boxes = parseBoxes(values.boxes);
   const pages = pagesOf([...(values.pages ?? []), ...positionals], deps.readFile);
   const numbers = numbersOf(values);
@@ -235,7 +248,7 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   const { passes, steps } = numbers as { passes: number; steps: number };
   const { extra, freeze } = files as { extra: Record<string, unknown>; freeze: Freeze | null };
   const body = { ...DEFAULT_BODY, steps, ...probes as Record<string, true>, ...extra };
-  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter() };
+  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...(trial ? { trialSpec: trial.spec } : {}) };
 }
 
 function submitJob(args: string[], deps: Deps): number {

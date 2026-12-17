@@ -14,7 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -29,7 +29,7 @@ import { validRef, guestCommitVars, startPlaybookUnit, moveControlPlane, install
   fleetHoldUntil, fleetHoldWorkers, fleetHoldReachesTarget, activeFleetHolds, allowHoldNumbers, sequenceHoldGate,
   GH_TOKEN_FILE, ghEnvironment, fleetHoldReadRefusal, readFleetGatedIssues, readGateSnapshot, tokenSetOf,
   writeIdentityFor, overrideUnitParts, limitTouches, identityStepFailure, readLocalProtocol, guardProtocolChange,
-  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart }
+  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart, trialFlagsRefusal, trialAsked, trialExtraVars }
   from "./fleet-playbook.ts";
 import { FLEET_LOCK_PLAYBOOKS, FLEET_LOCK_PATH, LOCK_GRACE_MINUTES, LOCK_GRACE_MS, takeFleetLock, expireFleetLock } from "./fleet-lock.ts";
 import { installedLayersRead, layersFrom, manifestOf } from "./layer-checkouts.ts";
@@ -2312,4 +2312,116 @@ test("#5556 an unreadable plane stops the first write too", () => {
   const { asked, threw } = moveObserved({ reads: ["nvda-worker none none\nscreenreader-fleet none none\n"] });
   assert.equal(threw, true);
   assert.equal(asked.some(isMove), false);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-673: a trial puts a candidate worker release on one or two named boxes, with deploy-pins.json and the rest of the fleet as they are.
+
+const TRIAL_CORE = "c".repeat(40);
+const trialFlags = (over: Partial<Parameters<typeof trialFlagsRefusal>[0]> = {}) => trialFlagsRefusal({
+  chosen: "deploy.yml", trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE, limitFlag: "a11y-worker-6,a11y-worker-13", layerRefs: [], ...over });
+
+test("A11-673: a trial deploy is accepted on one or two named boxes, with its release and its core commit", () => {
+  assert.equal(trialFlags(), null);
+  assert.equal(trialFlags({ limitFlag: "a11y-worker-6" }), null);
+  assert.equal(trialFlagsRefusal({ chosen: "deploy.yml", trial: undefined, trialCore: undefined, limitFlag: undefined, layerRefs: [] }), null, "no trial is not a refusal");
+  assert.deepEqual(trialAsked({ trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE }), { version: "0.19.0", core: TRIAL_CORE });
+  assert.equal(trialAsked({ trial: undefined, trialCore: undefined }), null);
+});
+
+test("A11-673: a trial deploy is refused without --limit, on more than 2 boxes, or on the group", () => {
+  assert.match(trialFlags({ limitFlag: undefined }) ?? "", /without --limit/);
+  assert.match(trialFlags({ limitFlag: "a11y_workers" }) ?? "", /without --limit/);
+  assert.match(trialFlags({ limitFlag: "a11y-worker-6,a11y-worker-8,a11y-worker-13" }) ?? "", /at most 2/);
+});
+
+test("A11-673: a trial is refused on another play, with one flag of the pair, another layer, a short or non-hex core, or --layer-ref", () => {
+  assert.match(trialFlags({ chosen: "provision-role.yml" }) ?? "", /only deploy\.yml/);
+  assert.match(trialFlags({ trialCore: undefined }) ?? "", /--trial-core without --trial/);
+  assert.match(trialFlags({ trial: undefined }) ?? "", /--trial-core without --trial/);
+  assert.match(trialFlags({ trial: "screenreader-fleet@0.19.0" }) ?? "", /only the nvda-worker layer/);
+  assert.match(trialFlags({ trial: "nvda-worker@0.19" }) ?? "", /exact x\.y\.z/);
+  assert.match(trialFlags({ trialCore: "abc1234" }) ?? "", /a full commit/);
+  assert.match(trialFlags({ trialCore: "C".repeat(40) }) ?? "", /a full commit/);
+  assert.match(trialFlags({ layerRefs: ["nvda-worker=" + "a".repeat(40)] }) ?? "", /--layer-ref/);
+});
+
+test("A11-673: the trial's extra vars reach the play, its core commit stands in for the declared one, and a deploy without a trial carries none of it", () => {
+  const trial = { version: "0.19.0", code: "d1c98aa032198754", core: TRIAL_CORE };
+  const declared = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
+  const run = (withTrial: typeof trial | null) => {
+    const calls: string[] = [];
+    startPlaybookUnit({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "a11y-worker-6,a11y-worker-13", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
+      displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, trial: withTrial },
+    { ssh: (command) => { calls.push(command); return ""; }, takeLock: () => {}, declaredCore: () => declared });
+    return calls.find((call) => call.includes("ansible-playbook")) ?? "";
+  };
+  const trialed = run(trial);
+  assert.match(trialed, /-e a11y_trial_version=0\.19\.0 -e a11y_trial_code=d1c98aa032198754/);
+  assert.match(trialed, new RegExp(`-e a11y_expected_commit=${TRIAL_CORE}( |$)`), "the guests land on the trial's core commit");
+  assert.equal(trialed.includes(declared), false, "and never the declared one");
+  assert.match(trialed, / -l a11y-worker-6,a11y-worker-13/);
+  const plain = run(null);
+  assert.equal(plain.includes("a11y_trial"), false);
+  assert.match(plain, new RegExp(`-e a11y_expected_commit=${declared}( |$)`));
+});
+
+test("A11-673: a trial's version and code may not carry anything a shell reads", () => {
+  assert.equal(trialExtraVars(null), "");
+  assert.throws(() => trialExtraVars({ version: "0.19.0; id", code: "abc" }), /may reach a shell/);
+  assert.throws(() => trialExtraVars({ version: "0.19.0", code: "abc; id" }), /may reach a shell/);
+});
+
+/**
+ * The trial tasks of the REAL deploy.yml, run by the real `ansible-playbook` on localhost (A11-673). The play's pre-tasks are lifted by name, in order, into a
+ * play of their own with `deploy-pins.json` beside it; the one task that asks this checkout for the pinned release's code is given a stand-in command (it needs
+ * the plane's node_modules) and keeps its `when`, `register` and `delegate_to`. What the play settled on is written to a file and read back.
+ */
+function deployFactsFor(extra: Record<string, string>): { code: string; versions: Record<string, string>; pinnedCodeRan: boolean } {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-trial-"));
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    mkdirSync(join(dir, "ansible"));
+    writeFileSync(join(dir, "ansible.cfg"), "[defaults]\n");
+    copyFileSync(join(here, "..", "deploy-pins.json"), join(dir, "deploy-pins.json"));
+    const lifted = spawnSync("python3", ["-I", "-c", `
+import json, sys, yaml
+play = yaml.safe_load(open(sys.argv[1]))[0]
+names = ["Work out the code version this checkout expects", "A trial is judged against the candidate's code",
+         "Which release deploy-pins.json names for each layer", "A trial changes the worker release a box is judged against, and nothing else"]
+tasks = {t["name"]: t for t in play.get("pre_tasks", []) + play.get("tasks", [])}
+missing = [n for n in names if n not in tasks]
+if missing: sys.exit("tasks not in deploy.yml: " + ", ".join(missing))
+picked = [tasks[n] for n in names]
+stand_in = picked[0]
+del stand_in["ansible.builtin.command"]
+stand_in["ansible.builtin.shell"] = "echo ran > " + sys.argv[4] + "; echo pinnedcode"
+stand_in.pop("args", None)
+picked.append({"name": "write what the play settled on", "delegate_to": "localhost", "ansible.builtin.copy": {"dest": sys.argv[2], "content":
+  "{{ {'code': expected_code.stdout, 'versions': {'nvda-worker': a11y_layer_pins['nvda-worker'].version, 'screenreader-fleet': a11y_layer_pins['screenreader-fleet'].version}} | to_json }}"}})
+json.dump([{"hosts": "localhost", "gather_facts": False, "connection": "local", "tasks": picked}], open(sys.argv[3], "w"))
+`, join(here, "..", "ansible", "deploy.yml"), join(dir, "out.json"), join(dir, "ansible", "lifted.yml"), join(dir, "pinned-code-ran")], { encoding: "utf8" });
+    assert.equal(lifted.status, 0, lifted.stderr);
+    const varArgs = Object.entries(extra).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
+    const ran = spawnSync("ansible-playbook", ["-i", "localhost,", join(dir, "ansible", "lifted.yml"), ...varArgs], { encoding: "utf8", cwd: dir,
+      env: { ...process.env, ANSIBLE_LOCALHOST_WARNING: "False", ANSIBLE_INVENTORY_UNPARSED_WARNING: "False", ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_CONFIG: join(dir, "ansible.cfg") } });
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    return { ...JSON.parse(readFileSync(join(dir, "out.json"), "utf8")), pinnedCodeRan: existsSync(join(dir, "pinned-code-ran")) };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test("A11-673: deploy.yml, run by ansible-playbook, judges a trial box against the candidate's code and release, and a deploy without a trial against the pins", () => {
+  const pins = readDeployPins();
+  const plain = deployFactsFor({});
+  assert.equal(plain.code, "pinnedcode", "without a trial the code is the pinned release's");
+  assert.equal(plain.pinnedCodeRan, true);
+  assert.equal(plain.versions["nvda-worker"], pins.layers["nvda-worker"]!.version);
+  const trial = deployFactsFor({ a11y_trial_version: "9.8.7", a11y_trial_code: "trialcode0019" });
+  assert.equal(trial.code, "trialcode0019", "a trial box is held to the candidate's own code");
+  assert.equal(trial.pinnedCodeRan, false, "and the pinned release's code is not asked for");
+  assert.equal(trial.versions["nvda-worker"], "9.8.7", "the release asserted after the install is the candidate");
+  assert.equal(trial.versions["screenreader-fleet"], pins.layers["screenreader-fleet"]!.version, "no other layer's pin moves");
+  assert.notEqual(trial.versions["nvda-worker"], pins.layers["nvda-worker"]!.version);
+  const flags = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8");
+  assert.match(flags, /"--trial=", "--trial-core="/, "the flags are known, so the wrapper does not ignore them");
 });

@@ -46,6 +46,7 @@ export function buildManifest({ request, state, pins, selfAgreement = { selfAgre
     ...(cases ? { cases: request.cases!.map(({ id, url, group, body, attempt }) => ({ id, url, group: group ?? id, body, attempt: attempt ?? 1 })), recaptureOf: request.recaptureOf ?? null } : {}),
     freeze: request.freeze ? { commit: request.freeze.commit, namedAt: request.freeze.namedAt } : null,
     pins,
+    ...(request.trial ? { trial: request.trial } : {}),
     boxes: state.boxes.map((name) => {
       const reading = state.readings[name];
       const environment = reading?.environment ?? {};
