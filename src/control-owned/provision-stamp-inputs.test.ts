@@ -248,6 +248,8 @@ test("bespoke.yml lays every hashed control file where the stamp reads it, befor
   const task = bespoke.slice(lay, stamp);
   assert.match(task, /src: "\{\{ playbook_dir \}\}\/\{\{ item \}\}"/);
   assert.match(task, /dest: "\{\{ worker_repo_path \}\}\/packages\/control\/ansible\/\{\{ item \}\}"/);
-  const laid = [...task.matchAll(/^ {4}- (\S+)$/gm)].map((found) => `ansible/${found[1]}`);
+  const folders = task.indexOf("path: \"{{ worker_repo_path }}/packages/control/ansible/{{ item | dirname }}\"");
+  assert.ok(folders > 0 && folders < task.indexOf("ansible.windows.win_copy:"), "`win_copy` fails on a box without the parent folders, so they are made first");
+  const laid = [...task.matchAll(/^ {6}- (\S+)$/gm)].map((found) => `ansible/${found[1]}`);
   assert.deepEqual(laid.sort(), [...HASHED_HERE].sort());
 });
