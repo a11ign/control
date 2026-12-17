@@ -69,7 +69,7 @@ test("a connection that fails is a record naming the worker and never its addres
   t.done();
 });
 
-test("a box that fails three captures in a row leaves the job: its unsent pages fail naming it, its lease is freed, and the others carry on", async () => {
+test("a box that fails three captures in a row leaves the job: its unsent pages move to the other box, its lease is freed, and the job is done", async () => {
   const t = harness({ capture: async (box) => box.name === "w2" ? { status: 500, json: { error: "worker wedged" } } : { status: 200, json: {} } });
   const id = t.submit({ kind: "count", count: 2 }, { pages: [...PAGES, "https://x.test/e", "https://x.test/f", "https://x.test/g", "https://x.test/h"] });
   await t.drain();
@@ -79,13 +79,9 @@ test("a box that fails three captures in a row leaves the job: its unsent pages 
   assert.equal(state.dropped[0]!.box, "w2");
   assert.match(state.dropped[0]!.reason, /3 captures in a row failed on it; the last: worker wedged/);
   const onW2 = state.captures.filter((c) => c.box === "w2");
-  assert.equal(onW2.length, 4, "the box keeps its own share of the pages; nothing moves to the other box");
-  assert.deepEqual(onW2.map((c) => c.status), ["failed", "failed", "failed", "failed"]);
-  assert.match(onW2[3]!.error ?? "", /^w2 left the fleet: 3 captures in a row failed on it/);
-  assert.ok(state.captures.filter((c) => c.box === "w3").every((c) => c.status === "done"), "w3 finished its whole share");
-  assert.equal(state.captures.filter((c) => c.box === "w3").length, 4);
-  const record = JSON.parse(readFileSync(join(t.store.resultsDir(id), onW2[3]!.file), "utf8"));
-  assert.match(record.capture.error, /^w2 left the fleet/, "the part that never ran is a record naming the box");
+  assert.deepEqual(onW2.map((c) => c.status), ["failed", "failed", "failed"], "only the three it tried failed");
+  assert.equal(state.captures.filter((c) => c.box === "w3").length, 5, "the fourth page of its share moved to w3");
+  assert.ok(state.captures.filter((c) => c.box === "w3").every((c) => c.status === "done"));
   assert.deepEqual(t.ledger.held(), {}, "both leases are gone");
   t.done();
 });

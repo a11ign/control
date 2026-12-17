@@ -316,7 +316,7 @@ test("a box whose health was not read never skips", async () => {
   t.done();
 });
 
-test("a box that leaves mid-job fails its unsent cases and the others carry on; nothing moves onto them", async () => {
+test("a box that leaves mid-job fails the cases of a group that had begun on it, and the others carry on", async () => {
   const t = harness({ evictAfter: 1, capture: async (box) => box.name === "w2" ? { status: 500, json: { error: "wedged" } } : { status: 200, json: {} } });
   const id = caseJob(t, [...pair("a"), ...pair("b")], {}, { kind: "count", count: 2 });
   await t.drain();
