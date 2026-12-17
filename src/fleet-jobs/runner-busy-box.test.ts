@@ -150,3 +150,29 @@ test("replay of fj-20261217T081434Z-331513: one box answers 429 to everything be
   assert.equal(records(t, id).length, 16, "no failed capture was recorded");
   t.done();
 });
+
+test("a refusal that comes back from a box the drift record already dropped moves the page on; it is never left pending", async () => {
+  const drift: Record<string, string> = {};
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let turn!: () => void;
+  const w3Gate = new Promise<void>((resolve) => { turn = resolve; });
+  const t = harness({ drift: () => drift, capture: async (box, body) => {
+    if (box.name === "w2" && body.url === PAGES[0]) { await gate; return busy; }
+    if (box.name === "w3" && body.url === PAGES[1]) await w3Gate;
+    return ok;
+  } });
+  const id = t.submit({ kind: "count", count: 2 });
+  await t.runner.tick();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  drift.w2 = "off the manifest";
+  turn();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(t.state(id).dropped.map((d) => d.box), ["w2"], "w2 was dropped while its capture was still in flight");
+  release();
+  await t.runner.settled();
+  const state = t.state(id);
+  assert.equal(state.state, "done", state.reason ?? "");
+  assert.ok(state.captures.every((c) => c.status === "done"), JSON.stringify(state.captures.map((c) => [c.page, c.box, c.status])));
+  t.done();
+});

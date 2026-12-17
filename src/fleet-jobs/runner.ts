@@ -445,7 +445,7 @@ export class Runner {
   private async captureOne(run: Run, name: string, entry: CaptureEntry): Promise<void> {
     if (isFactsJob(run.request)) return this.readOne(run, name, entry);
     const box = run.boxes.get(name)!;
-    if (entry.note === RE_CAPTURED && !(await this.waitIdle(box))) entry.note = `${RE_CAPTURED}; the box still reported busy after ${Math.round(this.d.busyWaitMs / 1000)}s, so the capture was sent anyway`;
+    if (entry.note === RE_CAPTURED && !(await this.waitIdle(box, run.id))) entry.note = `${RE_CAPTURED}; the box still reported busy after ${Math.round(this.d.busyWaitMs / 1000)}s, so the capture was sent anyway`;
     const hostname = new URL(box.url).hostname;
     let status = 0;
     let capture: unknown;
@@ -482,20 +482,48 @@ export class Runner {
     delete entry.startedAt;
     delete entry.httpStatus;
     delete entry.error;
+    // The restart note belongs to the box the page was re-captured on: it is not carried to another.
+    if (entry.note?.startsWith(RE_CAPTURED)) delete entry.note;
     entry.bounces = [...(entry.bounces ?? []), { box: name, at: this.iso(), reason: why }];
     const count = (run.refusals.get(name) ?? 0) + 1;
     run.refusals.set(name, count);
     run.streak.set(name, 0);
-    const leaving = count >= REFUSED_LIMIT && !run.state.dropped.some((d) => d.box === name);
-    if (!leaving && !run.request.cases) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
+    const dropped = run.state.dropped.find((d) => d.box === name);
+    const leaving = count >= REFUSED_LIMIT && !dropped;
+    if (dropped) this.rehome(run, name, entry, dropped.reason);
+    else if (!leaving && !run.request.cases) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
     this.persist(run);
-    if (outcome === "timed-out" && !(await this.waitIdle(run.boxes.get(name)!))) this.d.log(`${run.id}: ${name} still reported busy after a timeout`);
+    // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
+    if (!(await this.waitIdle(run.boxes.get(name)!, run.id))) this.d.log(`${run.id}: ${name} still reported busy after ${outcome === "refused" ? "a refusal" : "a timeout"}`);
     if (leaving) await this.leaveRefusing(run, name, count);
   }
 
-  /** The live boxes that can be given pages: not the box itself, and none already let go of. */
+  /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
+  private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
+    const live = this.handOnTo(run, name);
+    if (live.length && !run.request.cases) reassign(run.state.captures, name, live, entry);
+    else this.failUnsent(run.id, entry, leftTheFleet(name, why));
+  }
+
+  /**
+   * The live boxes that can be given pages: not the box itself. Boxes the job still holds come first; only when there are none, a box the job had let go of
+   * is taken again (with the boxes it still holds), and is given pages only if the ledger grants it, so a page is never sent to a box another job may hold.
+   */
   private handOnTo(run: Run, name: string): string[] {
-    return this.liveBoxes(run).filter((box) => box !== name && !run.released.has(box));
+    const others = this.liveBoxes(run).filter((box) => box !== name);
+    const held = others.filter((box) => !run.released.has(box));
+    if (held.length) return held;
+    const back = others.filter((box) => run.released.has(box));
+    if (!back.length) return [];
+    try {
+      const claim = this.d.claims.retake(run.request, [...run.state.boxes.filter((box) => !run.released.has(box)), ...back]);
+      if (!claim.claimed) return [];
+    } catch (error) {
+      this.d.log(`${run.id}: boxes not taken again, will not be handed pages: ${(error as Error).message}`);
+      return [];
+    }
+    for (const box of back) run.released.delete(box);
+    return back;
   }
 
   private async leaveRefusing(run: Run, name: string, count: number): Promise<void> {
@@ -588,12 +616,12 @@ export class Runner {
   }
 
   /** Wait until the box reports idle; false when it still reported busy after `busyWaitMs`. */
-  private async waitIdle(box: Box): Promise<boolean> {
+  private async waitIdle(box: Box, jobId: string): Promise<boolean> {
     const until = this.d.now() + this.d.busyWaitMs;
     for (;;) {
       const health = await this.d.health(box).catch(() => null);
       if (health && health.busy === false) return true;
-      if (this.d.now() >= until) return false;
+      if (this.d.now() >= until || this.stopping || this.d.store.isCancelled(jobId)) return false;
       await this.d.sleep(this.d.busyPollMs);
     }
   }
