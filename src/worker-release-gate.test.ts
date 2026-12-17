@@ -1,0 +1,39 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { gateRefusal } from "./worker-release-gate.ts";
+import type { AgreementReport } from "./worker-release-gate.ts";
+
+const good = (): AgreementReport => ({ workerVersion: "0.16.0", job: "fj-1", status: { state: "done", selfAgreement: { pagesCompared: 61, overall: { rate: 0.996 }, channels: { focusOrder: { rate: 0.985 } } } } });
+const refusal = (report: AgreementReport | null) => gateRefusal({ version: "0.16.0", report });
+
+test("the pin in deploy-pins.json passes the gate: grandfathered or reported", () => {
+  const pins = JSON.parse(readFileSync(new URL("../deploy-pins.json", import.meta.url), "utf8"));
+  const version: string = pins.layers["nvda-worker"].version;
+  const path = new URL(`../docs/worker-agreement/${version}.json`, import.meta.url);
+  const report = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as AgreementReport : null;
+  assert.equal(gateRefusal({ version, report }), null);
+});
+
+test("a complete report passes", () => assert.equal(refusal(good()), null));
+test("a pin with no report is refused", () => assert.match(refusal(null)!, /no self-agreement report/));
+test("a report for another version is refused", () => assert.match(refusal({ ...good(), workerVersion: "0.15.1" })!, /not the pinned 0\.16\.0/));
+test("a job that is not done is refused", () => assert.match(refusal({ ...good(), status: { ...good().status, state: "running" } })!, /not done/));
+test("fewer than 61 pages is refused", () => {
+  const r = good(); r.status!.selfAgreement!.pagesCompared = 60;
+  assert.match(refusal(r)!, /60 pages compared, at least 61/);
+});
+test("overall below 99.5% is refused", () => {
+  const r = good(); r.status!.selfAgreement!.overall!.rate = 0.994;
+  assert.match(refusal(r)!, /overall self-agreement 99\.40%/);
+});
+test("focusOrder below 98% is refused", () => {
+  const r = good(); r.status!.selfAgreement!.channels!.focusOrder!.rate = 0.979;
+  assert.match(refusal(r)!, /focusOrder self-agreement 97\.90%/);
+});
+test("a job with no self-agreement is refused, naming pages", () => assert.match(refusal({ ...good(), status: { state: "done", selfAgreement: null } })!, /0 pages compared/));
+test("the first failing condition is the one named", () => {
+  const r = good(); r.status!.state = "failed"; r.status!.selfAgreement!.pagesCompared = 3;
+  assert.match(refusal(r)!, /not done/);
+});
+test("a grandfathered version needs no report", () => assert.equal(gateRefusal({ version: "0.9.0", report: null, grandfathered: { "0.9.0": "A11-668" } }), null));

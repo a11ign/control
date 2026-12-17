@@ -1,4 +1,4 @@
-import { buildManifest } from "./manifest.ts";
+import { buildManifest, selfAgreementField } from "./manifest.ts";
 import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
 import { passesRefusal, planCaptures, planCases, planFacts, reassign } from "./plan.ts";
@@ -651,7 +651,8 @@ export class Runner {
     run.state.finishedAt = this.iso();
     if (reason) run.state.reason = reason;
     this.persist(run);
-    this.d.store.writeManifest(run.id, buildManifest({ request: run.request, state: run.state, pins: this.d.pins() }));
+    const selfAgreement = selfAgreementField({ request: run.request, state: run.state, readRecord: (file) => this.d.store.readRecord(run.id, file) });
+    this.d.store.writeManifest(run.id, buildManifest({ request: run.request, state: run.state, pins: this.d.pins(), selfAgreement }));
     this.d.log(`${run.id}: ${state}${reason ? `, ${reason}` : ""}`);
   }
 }

@@ -6,6 +6,7 @@
  *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>]
  *     fleet job recapture <id> --cases <case id,case id> --label <ticket key>
  *     fleet job status <id> [--json]
+ *     fleet job diff <id> [--page <url>] [--json]
  *     fleet job wait <id> --timeout <90s|30m|2h>
  *     fleet job cancel <id>
  *     fleet job list [--label <key>] [--state <s>] [--json]
@@ -39,6 +40,7 @@ import type { RecapturePayload, SubmitPayload } from "./remote.ts";
 import { JOB_ID } from "./store.ts";
 import { entryNoun, leftLines, renderView } from "./view.ts";
 import type { JobView } from "./view.ts";
+import type { DiffRow } from "./self-agreement.ts";
 import type { BoxRequest, Freeze } from "./types.ts";
 
 export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, CANCELLED: 3, TIMEOUT: 124 } as const;
@@ -272,7 +274,7 @@ const needId = (positionals: string[], deps: Deps, what: string): string | null 
   return id;
 };
 
-type JobOptions = { json?: boolean; timeout?: string; label?: string; state?: string; limit?: string; to?: string; cases?: string };
+type JobOptions = { json?: boolean; timeout?: string; label?: string; state?: string; limit?: string; to?: string; cases?: string; page?: string };
 
 /** A reply that did not come back whole: the words it carried, or what the control plane answered. */
 const failureOf = (reply: Call): string => reply.stderr.trim() || `the control plane answered ${reply.code}`;
@@ -301,6 +303,34 @@ function waitFor(id: string, options: JobOptions, deps: Deps): Promise<number> |
   const timeout = parseDuration(options.timeout);
   if ("refusal" in timeout) { deps.err(`${timeout.refusal}\n`); return EXIT.USAGE; }
   return waitForJob(deps, id, timeout.ms);
+}
+
+type PageDiff = { page: string; channels: Record<string, { agreed: number; units: number; rows: DiffRow[] }> };
+type DiffList = { pagesCompared: number; notCompared: { page: string; reason: string }[]; differing: { page: string; differing: number; channels: Record<string, number> }[] };
+
+const COLUMN = 48;
+const cell = (text: string | null): string => (text === null ? "(none)" : text).padEnd(COLUMN);
+
+/** `fleet job diff <id> [--page <url>]`: one page's differing items side by side, or the pages that differ, worst first. Read-only. */
+function diffJob(id: string, options: JobOptions, deps: Deps): number {
+  const reply = call(deps.transport, ["diff", id, ...(options.page !== undefined ? ["--page", options.page] : [])]);
+  if (!reply.reached || reply.code !== REMOTE_EXIT.OK) { deps.err(`${failureOf(reply)}\n`); return EXIT.USAGE; }
+  if (options.json) { deps.out(reply.stdout); return EXIT.OK; }
+  if (options.page === undefined) {
+    const list = JSON.parse(reply.stdout) as DiffList;
+    deps.out(`${list.pagesCompared} pages compared, ${list.differing.length} differ${list.notCompared.length ? `, ${list.notCompared.length} not compared` : ""}\n`);
+    for (const p of list.differing) deps.out(`  ${p.differing}  ${p.page}  (${Object.entries(p.channels).map(([c, n]) => `${c} ${n}`).join(", ")})\n`);
+    if (list.differing.length) deps.out(`fleet job diff ${id} --page <url> shows one page's items side by side\n`);
+    return EXIT.OK;
+  }
+  const page = JSON.parse(reply.stdout) as PageDiff;
+  deps.out(`${page.page}\n`);
+  for (const [channel, c] of Object.entries(page.channels)) {
+    if (!c.rows.length) continue;
+    deps.out(`${channel}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
+    for (const row of c.rows) deps.out(`  ${cell(row.pass1)} | ${cell(row.pass2)} | ${row.cause}\n`);
+  }
+  return EXIT.OK;
 }
 
 function cancelJob(id: string, deps: Deps): number {
@@ -351,17 +381,19 @@ function listLeases(args: string[], deps: Deps): number {
 
 async function job(sub: string | undefined, args: string[], deps: Deps): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
-    json: { type: "boolean" }, timeout: { type: "string" }, label: { type: "string" }, state: { type: "string" }, limit: { type: "string" }, to: { type: "string" }, cases: { type: "string" } } });
+    json: { type: "boolean" }, timeout: { type: "string" }, label: { type: "string" }, state: { type: "string" }, limit: { type: "string" }, to: { type: "string" }, cases: { type: "string" }, page: { type: "string" } } });
+  if (values.page !== undefined && sub !== "diff") { deps.err(`--page is for fleet job diff; fleet job ${sub} does not take it\n`); return EXIT.USAGE; }
   if (values.cases !== undefined && sub !== "recapture") { deps.err(`--cases is for fleet job recapture; fleet job ${sub} does not take it\n`); return EXIT.USAGE; }
   if (sub === "list") return listJobs(values, deps);
   const id = needId(positionals, deps, `fleet job ${sub}`);
   if (id === null) return EXIT.USAGE;
   if (sub === "status") return showStatus(id, values, deps);
+  if (sub === "diff") return diffJob(id, values, deps);
   if (sub === "wait") return waitFor(id, values, deps);
   if (sub === "cancel") return cancelJob(id, deps);
   if (sub === "recapture") return recaptureJob(id, values, deps);
   if (sub === "fetch") return fetchResults(id, values, deps);
-  deps.err("usage: fleet job status|wait|cancel|recapture|list|fetch ...\n");
+  deps.err("usage: fleet job status|diff|wait|cancel|recapture|list|fetch ...\n");
   return EXIT.USAGE;
 }
 

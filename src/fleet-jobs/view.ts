@@ -1,6 +1,8 @@
 import { SERVICE_CHECKOUT, STORE_DIR } from "./paths.ts";
 import { formatDuration } from "./duration.ts";
 import { captureCount, isFactsJob, isTerminal } from "./types.ts";
+import { CHANNELS } from "./self-agreement.ts";
+import type { Rate, SelfAgreement } from "./self-agreement.ts";
 import type { CaptureEntry, JobRequest, JobState, JobStateFile } from "./types.ts";
 
 export type ServiceBeat = { pid: number; commit: string; startedAt: string; heartbeatAt: string };
@@ -43,6 +45,9 @@ export type JobView = {
   queue: QueueView | null;
   results: { location: string; fetch: string };
   service: (ServiceBeat & { alive: boolean }) | null;
+  /** Whether two passes of each page agree, from the manifest once the job is done; null while it runs or when it has no passes to compare. */
+  selfAgreement: SelfAgreement | null;
+  selfAgreementReason: string | null;
 };
 
 const finished = (c: CaptureEntry): boolean => c.status === "done" || c.status === "failed" || c.status === "skipped";
@@ -93,8 +98,9 @@ const reasonOf = (reason: string | null | undefined, jobState: JobState, cancell
 const isoOrNull = (ms: number | null): string | null => ms === null ? null : new Date(ms).toISOString();
 
 /** One job as `status` shows it. PURE given what the store held. */
-export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null }: {
+export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null, selfAgreement = null }: {
   request: JobRequest; state: JobStateFile | null; cancelled: boolean; beat: ServiceBeat | null; now: number; storeDir?: string; queue?: QueueView | null;
+  selfAgreement?: { selfAgreement: SelfAgreement | null; selfAgreementReason?: string } | null;
 }): JobView {
   const { state: jobState, reason, captures, dropped, startedAt, finishedAt } = state ?? NOT_STARTED;
   const total = captures.length || captureCount(request);
@@ -113,6 +119,8 @@ export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE
     queue: jobState === "queued" && !cancelled ? queue : null,
     results: { location: resultsLocation(request.id, storeDir), fetch: `fleet job fetch ${request.id} --to <dir>` },
     service: serviceOf(beat, now),
+    selfAgreement: selfAgreement?.selfAgreement ?? null,
+    selfAgreementReason: selfAgreement?.selfAgreement ? null : selfAgreement?.selfAgreementReason ?? (isTerminal(jobState) ? null : "the job has not ended"),
   };
 }
 
@@ -136,6 +144,22 @@ const shapeOf = (view: JobView): string =>
 const failedWhat = (view: JobView, f: JobView["failedCaptures"][number]): string =>
   view.kind === "facts" ? "the read" : f.case !== null ? `case ${f.case} (${f.page})` : `${f.page} pass ${f.pass}`;
 
+const percent = ({ rate }: Rate): string => rate === null ? "n/a" : `${(rate * 100).toFixed(1)}%`;
+
+/** How many causes `status` names; `--json` carries them all. */
+const TOP_CAUSES = 5;
+
+/** The self-agreement lines of `status`: overall, each channel, the top causes. */
+export function selfAgreementLines(view: Pick<JobView, "selfAgreement" | "selfAgreementReason">): string[] {
+  const report = view.selfAgreement;
+  if (!report) return view.selfAgreementReason ? [`self-agreement: none (${view.selfAgreementReason})`] : [];
+  return [
+    `self-agreement: ${percent(report.overall)} overall (${report.overall.agreed} of ${report.overall.units} units), ${report.pagesCompared} pages compared${report.notCompared.length ? `, ${report.notCompared.length} not compared` : ""}`,
+    ...CHANNELS.map((c) => `  ${c}: ${percent(report.channels[c])} (${report.channels[c].agreed}/${report.channels[c].units})`),
+    ...(report.causes.length ? ["top causes of difference:", ...report.causes.slice(0, TOP_CAUSES).map((c) => `  ${c.cause}${c.word ? ` (${c.word})` : ""} in ${c.channel}: ${c.units}`)] : []),
+  ];
+}
+
 /** The lines `fleet job status` prints (and `wait` prints on a timeout). */
 export function renderView(view: JobView): string[] {
   const lines = [
@@ -147,6 +171,7 @@ export function renderView(view: JobView): string[] {
     ...view.dropped.map((d) => `  dropped ${d.box}: ${d.reason}`),
     `estimated finish: ${view.estimate}`,
     `results: ${view.results.location}  (${view.results.fetch})`,
+    ...selfAgreementLines(view),
   ];
   if (view.failedCaptures.length) {
     lines.push("failed captures:", ...view.failedCaptures.slice(0, 20).map((f) =>
