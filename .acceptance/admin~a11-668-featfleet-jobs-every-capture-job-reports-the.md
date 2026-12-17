@@ -1,6 +1,6 @@
 A11-668 (https://linear.app/a11ign/issue/A11-668/featfleet-jobs-every-capture-job-reports-the-fleets-self-agreement-and). Every page job with two or more passes reports the fleet's self-agreement per channel and overall with its causes (`fleet job status`, the manifest); `fleet job diff <id> [--page <url>]` prints the differing items side by side; a worker release proposed for the pins is gated on a report.
 
-What the change does: `src/fleet-jobs/self-agreement.ts` (pure), its wiring in `manifest.ts`, `runner.ts`, `store.ts`, `view.ts`, `remote.ts` and `cli.ts`, `src/worker-release-gate.ts` with its test, `docs/worker-agreement/` and a section of `docs/fleet-jobs.md`.
+What the change does: `src/fleet-jobs/self-agreement.ts` (pure), its wiring in `manifest.ts`, `runner.ts`, `store.ts`, `view.ts`, `remote.ts` and `cli.ts`, `src/worker-release-gate.ts` with its test, `docs/worker-agreement/README.md`, `src/worker-agreement/` and a section of `docs/fleet-jobs.md`.
 
 Acceptance:
 

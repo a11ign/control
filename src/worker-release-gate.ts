@@ -7,7 +7,7 @@ export const MIN_PAGES = 61;
 export const MIN_OVERALL = 0.995;
 export const MIN_FOCUS_ORDER = 0.98;
 
-/** `docs/worker-agreement/grandfathered.json`: the versions pinned before the gate existed, each with the ticket that let it through. Kept out of the code, which must not copy a pinned version. */
+/** `src/worker-agreement/grandfathered.json`: the versions pinned before the gate existed, each with the ticket that let it through. Kept out of the code, which must not copy a pinned version. */
 export type Grandfathered = Record<string, string>;
 
 type RateLike = { rate?: number | null };
@@ -36,7 +36,7 @@ const below = (what: string, rate: number | null | undefined, floor: number): st
 /** The first condition the pin fails, or null when it may move. */
 export function gateRefusal({ version, report, grandfathered = {} }: { version: string; report: AgreementReport | null; grandfathered?: Grandfathered }): string | null {
   if (Object.hasOwn(grandfathered, version)) return null;
-  const where = `docs/worker-agreement/${version}.json`;
+  const where = `src/worker-agreement/${version}.json`;
   if (!report) return `nvda-worker ${version} has no self-agreement report: write ${where} (see docs/worker-agreement/README.md)`;
   const failed = CONDITIONS.map((condition) => condition(report, version)).find((reason) => reason !== null);
   return failed ? `${where}: ${failed}` : null;
