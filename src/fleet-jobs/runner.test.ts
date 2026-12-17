@@ -340,7 +340,7 @@ test("A11-673: a trial job starts on and keeps a named box whose only difference
   const t = harness({ drift: () => drift, driftFields: () => fields, health: onTrialCode });
   const id = t.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial: TRIAL });
   await t.drain();
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.deepEqual(t.state(id).boxes, ["w2", "w3"]);
   assert.equal(t.state(id).dropped.length, 0, "the drift record is read again while the job runs and neither box is let go");
   const manifest = JSON.parse(readFileSync(join(t.store.resultsDir(id), "manifest.json"), "utf8"));
@@ -396,7 +396,7 @@ test("A11-673: a trial job waits for a box that does not answer yet, instead of 
   assert.deepEqual(t.ledger.held(), {}, "and holds no box");
   answering = true;
   await t.drain();
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   t.done();
 });
 

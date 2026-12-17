@@ -130,6 +130,13 @@ export function submitRefusal(p: SubmitPayload, { now, known }: { now: number; k
   return boxesRefusal(p, known) ?? bodyRefusal(p.body) ?? freezeRefusal(p.freeze, now);
 }
 
+/** The payload as the request keeps it: the CLI's `trialSpec` was resolved to `trial` before `submit`, so it is not stored. */
+function withoutTrialSpec(payload: SubmitPayload): Omit<SubmitPayload, "trialSpec"> {
+  const copy = { ...payload };
+  delete copy.trialSpec;
+  return copy;
+}
+
 function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps): RemoteResult {
   let payload: SubmitPayload;
   try { payload = JSON.parse(deps.stdin?.() ?? "") as SubmitPayload; } catch (cause) { return refuse(`submit reads a JSON request on stdin: ${(cause as Error).message}`); }
@@ -138,8 +145,7 @@ function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps):
   if (why) return refuse(why);
   const down = serviceRefusal(deps.store, now);
   if (down) return refuse(down, REMOTE_EXIT.SERVICE_DOWN);
-  const accepted: Partial<SubmitPayload> = { ...payload };
-  delete accepted.trialSpec;
+  const accepted = withoutTrialSpec(payload);
   const request: JobRequest = {
     version: payload.cases ? CASE_STORE_VERSION : STORE_VERSION, id: newJobId(new Date(now)), ...accepted, ...(payload.cases ? { groups: payload.groups ?? {} } : {}),
     submittedAt: new Date(now).toISOString() };
