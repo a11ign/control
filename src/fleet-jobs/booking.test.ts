@@ -256,7 +256,7 @@ test("each box is released as its own share ends, while the job goes on with the
   t.done();
 });
 
-test("a drift record that names a box in a running job takes that box out of the job: its unsent pages fail naming it, its lease is freed, and the others finish", async () => {
+test("a drift record that names a box in a running job takes that box out of the job: its unsent pages move to the others, its lease is freed, and the others finish", async () => {
   const drift: Record<string, string> = {};
   const first = gated();
   const hold = gated();
@@ -283,8 +283,9 @@ test("a drift record that names a box in a running job takes that box out of the
   assert.deepEqual(state.dropped, [{ box: "w2", reason: "off the manifest: edge is 155, the manifest wants 156" }]);
   const w2 = state.captures.filter((c) => c.box === "w2");
   assert.equal(w2[0]!.status, "done", "the capture that was on the box ended and is kept");
-  assert.ok(w2.slice(1).every((c) => c.status === "failed" && c.error === "w2 left the fleet: off the manifest: edge is 155, the manifest wants 156"));
-  assert.ok(state.captures.filter((c) => c.box === "w3").every((c) => c.status === "done"));
+  assert.equal(w2.length, 1, "only the capture that was on the box stays on it");
+  assert.equal(state.captures.filter((c) => c.box === "w3").length, 5, "the pages it had not sent moved to w3");
+  assert.ok(state.captures.every((c) => c.status === "done"), "no page is lost to a drift");
   t.done();
 });
 

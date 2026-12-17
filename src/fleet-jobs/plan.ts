@@ -23,13 +23,13 @@ export function planCaptures(pages: string[], boxes: string[], passes: number): 
 /**
  * Give a dropped box's unfinished captures to the boxes that are left. A capture goes to the box with the fewest unfinished captures that holds no
  * other pass of the same page; where no such box is left it goes to the least loaded one, because a finished job with two passes on one box is
- * better than a job that does not finish. PURE: returns the captures it moved.
+ * better than a job that does not finish. `only` moves that one capture and leaves the rest of the box's. PURE: returns the captures it moved.
  */
-export function reassign(captures: CaptureEntry[], from: string, live: string[]): CaptureEntry[] {
+export function reassign(captures: CaptureEntry[], from: string, live: string[], only?: CaptureEntry): CaptureEntry[] {
   const moved: CaptureEntry[] = [];
   if (!live.length) return moved;
   const unfinished = (box: string) => captures.filter((c) => c.box === box && (c.status === "pending" || c.status === "dispatched")).length;
-  for (const capture of captures.filter((c) => c.box === from && c.status === "pending")) {
+  for (const capture of captures.filter((c) => c.box === from && c.status === "pending" && (only === undefined || c === only))) {
     const rivals = new Set(captures.filter((c) => c.page === capture.page && c !== capture).map((c) => c.box));
     const apart = live.filter((box) => !rivals.has(box));
     const pool = apart.length ? apart : live;

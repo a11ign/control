@@ -52,8 +52,8 @@ export function buildManifest({ request, state, pins }: { request: JobRequest; s
     dropped: state.dropped,
     agreement: { consistent: agreement.consistent, mismatches: describeMismatches(agreement.mismatches), reportedOnly: describeReportedOnly(agreement.reportedOnly), compared: agreement.compared },
     notes: state.notes,
-    captures: state.captures.map(({ page, pass, file, box, status, startedAt, finishedAt, httpStatus, error, note, case: caseId, group, attempt }) =>
+    captures: state.captures.map(({ page, pass, file, box, status, startedAt, finishedAt, httpStatus, error, note, bounces, case: caseId, group, attempt }) =>
       ({ page, pass, ...(cases ? { case: caseId ?? null, group: group ?? null, attempt: attempt ?? 1 } : {}),
-        file, box, status, startedAt: startedAt ?? null, finishedAt: finishedAt ?? null, httpStatus: httpStatus ?? null, error: error ?? null, note: note ?? null })),
+        file, box, status, startedAt: startedAt ?? null, finishedAt: finishedAt ?? null, httpStatus: httpStatus ?? null, error: error ?? null, note: note ?? null, ...(bounces?.length ? { bounces } : {}) })),
   };
 }

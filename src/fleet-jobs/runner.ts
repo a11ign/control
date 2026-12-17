@@ -17,7 +17,7 @@ import { estimateFinish } from "./view.ts";
 import { RENEW_EVERY_MS } from "../fleet-leases/types.ts";
 
 export type CaptureResult = { status: number; json?: unknown; text?: string };
-export type Health = { busy?: boolean; code?: unknown; environment?: Record<string, unknown> | null; policy?: Record<string, unknown> | null };
+export type Health = { busy?: boolean; reason?: unknown; code?: unknown; environment?: Record<string, unknown> | null; policy?: Record<string, unknown> | null };
 
 export type RunnerDeps = {
   store: JobStore;
@@ -50,10 +50,35 @@ export type RunnerDeps = {
 export const RE_CAPTURED = "re-captured after a service restart";
 export { SKIPPED };
 
-/** A box fault is the box's, not the page's: no answer, `429` (busy with something else) or a `5xx`. A page that errors is a record and a box streak of zero. */
-const isBoxFault = (status: number): boolean => status === 0 || status === 429 || status >= 500;
+/**
+ * What a capture came to, as the box's own doing or the page's. `refused` (HTTP 429: the worker answers it only for "a capture is already in progress") and
+ * `timed-out` (a client rejection before the hard deadline) say the box is busy or slow: the page is not lost. `box-failed` is a 5xx or no answer.
+ */
+export type Outcome = "done" | "page-failed" | "refused" | "timed-out" | "box-failed";
 
-type Run = { id: string; request: JobRequest; state: JobStateFile; boxes: Map<string, Box>; streak: Map<string, number>; released: Set<string> };
+const TIMEOUT_CODES: readonly string[] = ["ETIMEDOUT", "CAPTURE_LOST", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"];
+/** The capture client's own hard deadline: the one rejection that abandons a capture. */
+const HARD_DEADLINE = /did not finish within/;
+
+/** Classify one capture: the worker's status, or the rejection when it had none. PURE. */
+export function outcomeOf(status: number, error?: { code?: unknown; message?: unknown }): Outcome {
+  if (error) {
+    const timedOut = typeof error.code === "string" && TIMEOUT_CODES.includes(error.code) && !HARD_DEADLINE.test(String(error.message ?? ""));
+    return timedOut ? "timed-out" : "box-failed";
+  }
+  if (status >= 200 && status < 300) return "done";
+  if (status === 429) return "refused";
+  return status === 0 || status >= 500 ? "box-failed" : "page-failed";
+}
+
+/** Consecutive refusals or timeouts after which a box leaves its job. */
+const REFUSED_LIMIT = 2;
+
+type Run = {
+  id: string; request: JobRequest; state: JobStateFile; boxes: Map<string, Box>; streak: Map<string, number>; released: Set<string>;
+  /** Consecutive refusals and timeouts per box. */
+  refusals: Map<string, number>;
+};
 
 const leftTheFleet = (box: string, why: string): string => `${box} left the fleet: ${why}`;
 
@@ -163,7 +188,7 @@ export class Runner {
       captures: planOf(request, names), startedAt: this.iso(),
     };
     this.d.store.writeState(id, state);
-    this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), released: new Set() });
+    this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released: new Set() });
   }
 
   /** In the queue, and not out of it by a wipe or a lapse: a job with no place joins again, keeping its time. Every `renewEveryMs` the place is renewed. */
@@ -256,13 +281,13 @@ export class Runner {
     const needed = stillLive.filter((name) => !released.has(name));
     const claim = needed.length ? this.d.claims.retake(request, needed) : { claimed: true as const };
     if (!claim.claimed) {
-      this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), released },
+      this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), refusals: new Map(), released },
         `could not resume: ${Object.entries(claim.heldBy).map(([box, holders]) => `${box} is held by ${holders.join(", ")}`).join(", ")}`);
       this.letGo(id);
       return;
     }
     this.d.store.writeState(id, state);
-    this.launch({ id, request, state, boxes: new Map(found.map((b) => [b.name, b])), streak: new Map(), released });
+    this.launch({ id, request, state, boxes: new Map(found.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released });
   }
 
   /**
@@ -420,25 +445,91 @@ export class Runner {
   private async captureOne(run: Run, name: string, entry: CaptureEntry): Promise<void> {
     if (isFactsJob(run.request)) return this.readOne(run, name, entry);
     const box = run.boxes.get(name)!;
-    if (entry.note === RE_CAPTURED) await this.waitIdle(box, entry);
+    if (entry.note === RE_CAPTURED && !(await this.waitIdle(box, run.id))) entry.note = `${RE_CAPTURED}; the box still reported busy after ${Math.round(this.d.busyWaitMs / 1000)}s, so the capture was sent anyway`;
     const hostname = new URL(box.url).hostname;
     let status = 0;
     let capture: unknown;
+    let rejection: Error | undefined;
     try {
       const result = await this.d.capture(box, this.bodyFor(run, entry));
       status = result.status;
       capture = result.json ?? { error: (result.text ?? "").slice(0, 300) };
     } catch (error) {
+      rejection = error as Error;
       // A connection that fails is a record too, and it names the worker, never its address.
-      capture = { error: `${name}: ${String((error as Error).message).replaceAll(hostname, name)}` };
+      capture = { error: `${name}: ${String(rejection.message).replaceAll(hostname, name)}` };
     }
+    const outcome = outcomeOf(status, rejection);
+    if (outcome === "refused" || outcome === "timed-out") return this.bounce(run, name, entry, { outcome, reason: errorOf(capture, status) });
     const record: CaptureRecord = { capturedAt: this.iso(), worker: name, status, capture, ...(entry.note ? { note: entry.note } : {}) };
     this.d.store.writeRecord(run.id, entry.file, record);
     entry.finishedAt = record.capturedAt;
     entry.httpStatus = status;
     entry.status = status >= 200 && status < 300 ? "done" : "failed";
     if (entry.status === "failed") entry.error = errorOf(capture, status);
-    this.settleBox(run, name, status, entry);
+    this.settleBox(run, name, outcome, entry);
+    this.persist(run);
+  }
+
+  /**
+   * A refusal or a timeout before the deadline is not a capture: no record is written and the page goes back to `pending`, with the bounce kept on the
+   * entry. A page job hands it to another live box; a case job keeps it where it is, because a group is never split. A timeout first waits for the box to
+   * report idle, so the capture it may still be running is not answered with a second request.
+   */
+  private async bounce(run: Run, name: string, entry: CaptureEntry, { outcome, reason }: { outcome: "refused" | "timed-out"; reason: string }): Promise<void> {
+    const why = outcome === "refused" ? `refused: ${reason}` : `timed out before the deadline: ${reason}`;
+    entry.status = "pending";
+    delete entry.startedAt;
+    delete entry.httpStatus;
+    delete entry.error;
+    // The restart note belongs to the box the page was re-captured on: it is not carried to another.
+    if (entry.note?.startsWith(RE_CAPTURED)) delete entry.note;
+    entry.bounces = [...(entry.bounces ?? []), { box: name, at: this.iso(), reason: why }];
+    const count = (run.refusals.get(name) ?? 0) + 1;
+    run.refusals.set(name, count);
+    run.streak.set(name, 0);
+    const dropped = run.state.dropped.find((d) => d.box === name);
+    const leaving = count >= REFUSED_LIMIT && !dropped;
+    if (dropped) this.rehome(run, name, entry, dropped.reason);
+    else if (!leaving && !run.request.cases) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
+    this.persist(run);
+    // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
+    if (!(await this.waitIdle(run.boxes.get(name)!, run.id))) this.d.log(`${run.id}: ${name} still reported busy after ${outcome === "refused" ? "a refusal" : "a timeout"}`);
+    if (leaving) await this.leaveRefusing(run, name, count);
+  }
+
+  /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
+  private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
+    const live = this.handOnTo(run, name);
+    if (live.length && !run.request.cases) reassign(run.state.captures, name, live, entry);
+    else this.failUnsent(run.id, entry, leftTheFleet(name, why));
+  }
+
+  /**
+   * The live boxes that can be given pages: not the box itself. Boxes the job still holds come first; only when there are none, a box the job had let go of
+   * is taken again (with the boxes it still holds), and is given pages only if the ledger grants it, so a page is never sent to a box another job may hold.
+   */
+  private handOnTo(run: Run, name: string): string[] {
+    const others = this.liveBoxes(run).filter((box) => box !== name);
+    const held = others.filter((box) => !run.released.has(box));
+    if (held.length) return held;
+    const back = others.filter((box) => run.released.has(box));
+    if (!back.length) return [];
+    try {
+      const claim = this.d.claims.retake(run.request, [...run.state.boxes.filter((box) => !run.released.has(box)), ...back]);
+      if (!claim.claimed) return [];
+    } catch (error) {
+      this.d.log(`${run.id}: boxes not taken again, will not be handed pages: ${(error as Error).message}`);
+      return [];
+    }
+    for (const box of back) run.released.delete(box);
+    return back;
+  }
+
+  private async leaveRefusing(run: Run, name: string, count: number): Promise<void> {
+    const health = await this.d.health(run.boxes.get(name)!).catch(() => null);
+    const reason = typeof health?.reason === "string" && health.reason ? health.reason : "no answer";
+    this.leave(run, name, `${count} captures in a row were refused or timed out; health: ${reason}`);
     this.persist(run);
   }
 
@@ -489,22 +580,27 @@ export class Runner {
   }
 
   /** Three box faults in a row take the box out of its job. */
-  private settleBox(run: Run, name: string, status: number, entry: CaptureEntry): void {
-    const streak = isBoxFault(status) ? (run.streak.get(name) ?? 0) + 1 : 0;
+  private settleBox(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
+    run.refusals.set(name, 0);
+    const streak = outcome === "box-failed" ? (run.streak.get(name) ?? 0) + 1 : 0;
     run.streak.set(name, streak);
     if (streak < this.d.evictAfter || run.state.dropped.some((d) => d.box === name)) return;
-    this.leave(run, name, `${streak} captures in a row failed on it; the last: ${entry.error ?? `HTTP ${status}`}`);
+    this.leave(run, name, `${streak} captures in a row failed on it; the last: ${entry.error ?? `HTTP ${entry.httpStatus}`}`);
   }
 
   /**
-   * A BOX LEAVING THE FLEET MID-JOB (unreachable, or off the manifest) fails only its own part of the job, and names it: each capture it had not yet sent
-   * is a failed record that says `<box> left the fleet: <why>`, and the box is dropped. The other boxes carry on, and nothing is moved onto them. Its
-   * lease is let go (`releaseFinished`) once the capture it may still have in flight ends, never while a capture is running on it.
+   * A BOX LEAVING THE FLEET MID-JOB (refusing, failing, unreachable, or off the manifest) is dropped, and hands the captures it had not yet sent to the
+   * boxes that are left: a page job's pages by `reassign`, a case job's groups whole by `reassignGroups` (never a group that has begun on the box, nor one
+   * pinned to it). What cannot move, or has nowhere to go, is a failed record that says `<box> left the fleet: <why>`. Its lease is let go
+   * (`releaseFinished`) once the capture it may still have in flight ends, never while a capture is running on it.
    */
   private leave(run: Run, name: string, why: string): void {
     run.state.dropped.push({ box: name, reason: why });
     const error = leftTheFleet(name, why);
     this.skipMatching(run.id, run.request, run.state, name);
+    const live = this.handOnTo(run, name);
+    if (live.length && !run.request.cases) reassign(run.state.captures, name, live);
+    else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);
     this.persist(run);
     this.d.log(`${run.id}: ${error}`);
@@ -519,15 +615,15 @@ export class Runner {
     this.d.store.writeRecord(id, entry.file, { capturedAt: entry.finishedAt, worker: entry.box, status: 0, capture: { error } });
   }
 
-  private async waitIdle(box: Box, entry: CaptureEntry): Promise<void> {
+  /** Wait until the box reports idle; false when it still reported busy after `busyWaitMs`. */
+  private async waitIdle(box: Box, jobId: string): Promise<boolean> {
     const until = this.d.now() + this.d.busyWaitMs;
     for (;;) {
       const health = await this.d.health(box).catch(() => null);
-      if (health && health.busy === false) return;
-      if (this.d.now() >= until) break;
+      if (health && health.busy === false) return true;
+      if (this.d.now() >= until || this.stopping || this.d.store.isCancelled(jobId)) return false;
       await this.d.sleep(this.d.busyPollMs);
     }
-    entry.note = `${RE_CAPTURED}; the box still reported busy after ${Math.round(this.d.busyWaitMs / 1000)}s, so the capture was sent anyway`;
   }
 
   private conclude(run: Run): void {
