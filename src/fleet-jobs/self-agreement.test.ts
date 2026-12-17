@@ -70,6 +70,21 @@ test("a capture error or a missing structure is not comparable", () => {
   assert.equal(passOf(null), "no record");
 });
 
+test("a record whose channel is missing or malformed is not comparable, and the page is not compared", () => {
+  const good = record({ links: ["a"] });
+  const cases: [string, { status: number; capture: unknown }][] = [
+    ["unreadable links", { status: 200, capture: { ...good.capture, structure: { ...good.capture.structure, links: "a" } } }],
+    ["unreadable headings", { status: 200, capture: { ...good.capture, structure: { ...good.capture.structure, headings: [1] } } }],
+    ["unreadable focusOrder", { status: 200, capture: { ...good.capture, interaction: {} } }],
+  ];
+  for (const [reason, bad] of cases) {
+    assert.equal(passOf(bad), reason);
+    const report = selfAgreementOf([{ page: "p", passes: [passOf(good), passOf(bad)] }]);
+    assert.equal(report.pagesCompared, 0);
+    assert.match(report.notCompared[0]!.reason, new RegExp(`1 of 2 passes usable \\(${reason}\\)`));
+  }
+});
+
 test("the focusOrder mark's stop is read from the capture", () => {
   const p = passOf(record({ focusOrder: ["a"] }, { marks: [{ event: "focusOrder", stop: "cap" }] }));
   assert.equal(typeof p === "string" ? p : p.walkStop, "cap");

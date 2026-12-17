@@ -172,7 +172,7 @@ export function compareChannel(channel: Channel, a: PassInput, b: PassInput): Ch
 export const comparePage = (a: PassInput, b: PassInput): Record<Channel, ChannelComparison> =>
   Object.fromEntries(CHANNELS.map((channel) => [channel, compareChannel(channel, a, b)])) as Record<Channel, ChannelComparison>;
 
-const stringList = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
 const objectOf = (value: unknown): Record<string, unknown> | null => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
 /** What a record needs to be compared: it was served (200), has a structure, and carries no capture error. Otherwise the reason it is not. */
@@ -183,8 +183,10 @@ export function passOf(record: { status: number; capture: unknown } | null): Pas
   const structure = objectOf(capture?.structure);
   if (!capture || !structure) return "no structure";
   if (capture.error) return "capture error";
-  const lists = Object.fromEntries(CHANNELS.map((channel) =>
-    [channel, channel === "focusOrder" ? stringList(objectOf(capture.interaction)?.focusOrder) : stringList(structure[channel])])) as PassLists;
+  const channelValue = (channel: Channel): unknown => channel === "focusOrder" ? objectOf(capture.interaction)?.focusOrder : structure[channel];
+  const unreadable = CHANNELS.find((channel) => !isStringList(channelValue(channel)));
+  if (unreadable) return `unreadable ${unreadable}`;
+  const lists = Object.fromEntries(CHANNELS.map((channel) => [channel, channelValue(channel) as string[]])) as PassLists;
   return { lists, walkStop: walkStopOf(capture) };
 }
 
@@ -206,7 +208,7 @@ function mergeCauses(counts: CauseCount[]): Map<string, CauseCount> {
   return merged;
 }
 
-const sum = (rates: Rate[]): Rate => rateOf(rates.reduce((n, r) => n + r.agreed, 0), rates.reduce((n, r) => n + r.units, 0));
+const sum = (rates: { agreed: number; units: number }[]): Rate => rateOf(rates.reduce((n, r) => n + r.agreed, 0), rates.reduce((n, r) => n + r.units, 0));
 
 /** The report for a job: each page given as the passes that could be compared, or the reason it could not be. PURE. */
 export function selfAgreementOf(pages: { page: string; passes: (PassInput | string)[] }[]): SelfAgreement {
