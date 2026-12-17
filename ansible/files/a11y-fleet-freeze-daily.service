@@ -1,10 +1,10 @@
 [Unit]
-# THE DAILY FREEZE -- A11-205. Re-applies ONLY the freeze (`roles/worker/tasks/freeze.yml`) to every reachable box and names the ones it could not reach.
+# THE DAILY FREEZE -- A11-205, A11-604. Re-applies the freeze (`roles/worker/tasks/freeze.yml`), then the Copilot eviction (`roles/worker/tasks/copilot.yml`), to every reachable box and names the ones it could not reach.
 # Installed by `freeze-schedule.yml`. It installs nothing: `no-scheduled-install.test.ts` reads this file and refuses a command that is not on its allowlist.
 #
 # THE UNIT NAME IS NOT `a11y-fleet-freeze`: `fleet:freeze` dispatches `freeze.yml` as a transient unit of that name and stops and resets it before every run, so
 # a unit of the same name here would be stopped by the very command it fires (the patch window's unit had the same trap).
-Description=a11y: re-apply the freeze to every reachable box, once its capture lease is free, and name the ones that were not reached
+Description=a11y: re-apply the freeze and the Copilot eviction to every reachable box, once its capture lease is free, and name the ones that were not reached
 
 [Service]
 Type=oneshot
