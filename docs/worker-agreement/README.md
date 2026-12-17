@@ -11,4 +11,4 @@ the job `done`, at least 61 pages compared, overall self-agreement at least 99.5
 2. When it is done, write the report: `fleet job status <id> --json`, wrapped as above, into `docs/worker-agreement/<version>.json`.
 3. Commit it with the pin change. `fleet job diff <id>` names the pages that differ and `--page <url>` shows why.
 
-Versions pinned before the gate (listed in `src/worker-release-gate.ts`, with their ticket) need no report.
+Versions pinned before the gate (listed in `grandfathered.json`, with their ticket) need no report.

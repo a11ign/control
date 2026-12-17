@@ -2,17 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { gateRefusal } from "./worker-release-gate.ts";
-import type { AgreementReport } from "./worker-release-gate.ts";
+import type { AgreementReport, Grandfathered } from "./worker-release-gate.ts";
 
+const grandfathered = JSON.parse(readFileSync(new URL("../docs/worker-agreement/grandfathered.json", import.meta.url), "utf8")) as Grandfathered;
 const good = (): AgreementReport => ({ workerVersion: "0.16.0", job: "fj-1", status: { state: "done", selfAgreement: { pagesCompared: 61, overall: { rate: 0.996 }, channels: { focusOrder: { rate: 0.985 } } } } });
-const refusal = (report: AgreementReport | null) => gateRefusal({ version: "0.16.0", report });
+const refusal = (report: AgreementReport | null) => gateRefusal({ version: "0.16.0", report, grandfathered });
 
 test("the pin in deploy-pins.json passes the gate: grandfathered or reported", () => {
   const pins = JSON.parse(readFileSync(new URL("../deploy-pins.json", import.meta.url), "utf8"));
   const version: string = pins.layers["nvda-worker"].version;
   const path = new URL(`../docs/worker-agreement/${version}.json`, import.meta.url);
   const report = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as AgreementReport : null;
-  assert.equal(gateRefusal({ version, report }), null);
+  assert.equal(gateRefusal({ version, report, grandfathered }), null);
 });
 
 test("a complete report passes", () => assert.equal(refusal(good()), null));

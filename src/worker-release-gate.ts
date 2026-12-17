@@ -7,8 +7,8 @@ export const MIN_PAGES = 61;
 export const MIN_OVERALL = 0.995;
 export const MIN_FOCUS_ORDER = 0.98;
 
-/** Versions pinned before the gate existed, each with the ticket that let it through. They need no report. */
-export const GRANDFATHERED: Record<string, string> = { "0.15.0": "A11-668" };
+/** `docs/worker-agreement/grandfathered.json`: the versions pinned before the gate existed, each with the ticket that let it through. Kept out of the code, which must not copy a pinned version. */
+export type Grandfathered = Record<string, string>;
 
 type RateLike = { rate?: number | null };
 export type AgreementReport = {
@@ -34,7 +34,7 @@ const below = (what: string, rate: number | null | undefined, floor: number): st
   typeof rate === "number" && rate >= floor ? null : `${what} ${typeof rate === "number" ? pct(rate) : "unreadable"} is below ${pct(floor)}`;
 
 /** The first condition the pin fails, or null when it may move. */
-export function gateRefusal({ version, report, grandfathered = GRANDFATHERED }: { version: string; report: AgreementReport | null; grandfathered?: Record<string, string> }): string | null {
+export function gateRefusal({ version, report, grandfathered = {} }: { version: string; report: AgreementReport | null; grandfathered?: Grandfathered }): string | null {
   if (Object.hasOwn(grandfathered, version)) return null;
   const where = `docs/worker-agreement/${version}.json`;
   if (!report) return `nvda-worker ${version} has no self-agreement report: write ${where} (see docs/worker-agreement/README.md)`;
