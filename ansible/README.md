@@ -110,7 +110,7 @@ module and it builds an ISO rather than configuring a host.
 ## Deliberate fleet upgrade
 
 **Nothing on a box upgrades by itself** ([ADR 0001](../docs/adr/0001-the-fleet-is-frozen-between-deliberate-upgrades.md)). Every box stays on the versions in `deploy-pins.json` until a person edits that manifest and
-runs the upgrade, and then all boxes move together in one run. The manifest holds the Windows release, build and cumulative-update KB (`windows`), Edge (`edge`), NVDA (`nvda`), Node (`node`) and the
+runs the upgrade (the chairman, or the owner for the worker-code pins only, under the gate in the [2026-12-17 amendment](../docs/adr/0001-the-fleet-is-frozen-between-deliberate-upgrades.md#amendment-2026-12-17-a11-670-the-owner-moves-the-worker-code-pins)), and then all boxes move together in one run. The manifest holds the Windows release, build and cumulative-update KB (`windows`), Edge (`edge`), NVDA (`nvda`), Node (`node`) and the
 worker code (`layers.nvda-worker` and `core.commit`; the expected `/health.code` is derived from them, never written down). The Intel display driver is the one pin that stays in
 `roles/worker/defaults/main.yml`, because no box reports its version and that file's hash is what puts it in the capture cache key.
 
