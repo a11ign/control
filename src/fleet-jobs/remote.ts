@@ -138,7 +138,8 @@ function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps):
   if (why) return refuse(why);
   const down = serviceRefusal(deps.store, now);
   if (down) return refuse(down, REMOTE_EXIT.SERVICE_DOWN);
-  const { trialSpec: _spec, ...accepted } = payload;
+  const accepted: Partial<SubmitPayload> = { ...payload };
+  delete accepted.trialSpec;
   const request: JobRequest = {
     version: payload.cases ? CASE_STORE_VERSION : STORE_VERSION, id: newJobId(new Date(now)), ...accepted, ...(payload.cases ? { groups: payload.groups ?? {} } : {}),
     submittedAt: new Date(now).toISOString() };
@@ -359,7 +360,10 @@ export async function withResolvedTrial(text: string, resolve: (version: string)
   let payload: SubmitPayload;
   try { payload = JSON.parse(text) as SubmitPayload; } catch { return text; }
   if (typeof payload !== "object" || payload === null) return text;
-  const { trial: _sent, trialSpec, ...rest } = payload;
+  const { trialSpec } = payload;
+  const rest: Partial<SubmitPayload> = { ...payload };
+  delete rest.trial;
+  delete rest.trialSpec;
   if (trialSpec === undefined) return "trial" in payload ? JSON.stringify(rest) : text;
   const spec = parseTrialSpec(trialSpec);
   if ("refusal" in spec) throw new Error(spec.refusal);

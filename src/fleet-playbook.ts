@@ -1111,8 +1111,7 @@ export function startPlaybookUnit({ chosen, ref, limitFlag, serialFlag, allowEdg
     }, deps: StartPlaybookDeps = REAL_START_DEPS): string {
   // The guests' core commit, read HERE where it is used (#5515): no value travels from `main` to this call, so there is no
   // call site that can hand a guest control's own commit. `main` still reads it first, for the refusal, before the control plane moves.
-  // A trial names its own core commit: it is the one whose lockfile resolves the candidate release.
-  const core = trial?.core ?? deps.declaredCore();
+  const core = trial?.core ?? deps.declaredCore(); // a trial names its own: the one whose lockfile resolves the candidate release
   // SUPERVISED, NOT FOREGROUND — and this is the whole reason a deploy can no longer be half-done.
 //
 // It used to be one synchronous `ssh ... ansible-playbook`, so the ten-machine reboot was only as
@@ -1165,8 +1164,7 @@ try {
     // fetch silently not taking.
     + `ansible-playbook ${chosen}${guestCommitVars({ chosen, ref, core })}`
     // The pair's second half: each layer that lives in its own repository, pinned to ITS commit (#3395).
-    + layerCommitsExtraVars(layerCommits)
-    + trialExtraVars(trial)
+    + layerCommitsExtraVars(layerCommits) + trialExtraVars(trial)
     // The control-plane address ALREADY resolved above (env var or its installed file, #285), so
     // `control-host-install.yml` never has to read the environment itself -- it just records what got
     // used to reach this machine. Harmless for every other playbook, which does not read this var.

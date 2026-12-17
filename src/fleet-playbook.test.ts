@@ -14,7 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -2372,11 +2372,56 @@ test("A11-673: a trial's version and code may not carry anything a shell reads",
   assert.throws(() => trialExtraVars({ version: "0.19.0", code: "abc; id" }), /may reach a shell/);
 });
 
-test("A11-673: deploy.yml judges a trial box against the candidate's code and release, and the manifest's pin is only edited in the play's own copy", () => {
-  const play = readFileSync(new URL("../ansible/deploy.yml", import.meta.url), "utf8");
-  assert.match(play, /when: a11y_trial_code is not defined/, "the pinned release's code is not computed for a trial");
-  assert.match(play, /expected_code: "\{\{ \{ 'stdout': a11y_trial_code \} \}\}"/);
-  assert.match(play, /combine\(\{'version': a11y_trial_version\}\)[\s\S]*when: a11y_trial_version is defined/);
+/**
+ * The trial tasks of the REAL deploy.yml, run by the real `ansible-playbook` on localhost (A11-673). The play's pre-tasks are lifted by name, in order, into a
+ * play of their own with `deploy-pins.json` beside it; the one task that asks this checkout for the pinned release's code is given a stand-in command (it needs
+ * the plane's node_modules) and keeps its `when`, `register` and `delegate_to`. What the play settled on is written to a file and read back.
+ */
+function deployFactsFor(extra: Record<string, string>): { code: string; versions: Record<string, string>; pinnedCodeRan: boolean } {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-trial-"));
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    mkdirSync(join(dir, "ansible"));
+    writeFileSync(join(dir, "ansible.cfg"), "[defaults]\n");
+    copyFileSync(join(here, "..", "deploy-pins.json"), join(dir, "deploy-pins.json"));
+    const lifted = spawnSync("python3", ["-I", "-c", `
+import json, sys, yaml
+play = yaml.safe_load(open(sys.argv[1]))[0]
+names = ["Work out the code version this checkout expects", "A trial is judged against the candidate's code",
+         "Which release deploy-pins.json names for each layer", "A trial changes the worker release a box is judged against, and nothing else"]
+tasks = {t["name"]: t for t in play.get("pre_tasks", []) + play.get("tasks", [])}
+missing = [n for n in names if n not in tasks]
+if missing: sys.exit("tasks not in deploy.yml: " + ", ".join(missing))
+picked = [tasks[n] for n in names]
+stand_in = picked[0]
+del stand_in["ansible.builtin.command"]
+stand_in["ansible.builtin.shell"] = "echo ran > " + sys.argv[4] + "; echo pinnedcode"
+stand_in.pop("args", None)
+picked.append({"name": "write what the play settled on", "delegate_to": "localhost", "ansible.builtin.copy": {"dest": sys.argv[2], "content":
+  "{{ {'code': expected_code.stdout, 'versions': {'nvda-worker': a11y_layer_pins['nvda-worker'].version, 'screenreader-fleet': a11y_layer_pins['screenreader-fleet'].version}} | to_json }}"}})
+json.dump([{"hosts": "localhost", "gather_facts": False, "connection": "local", "tasks": picked}], open(sys.argv[3], "w"))
+`, join(here, "..", "ansible", "deploy.yml"), join(dir, "out.json"), join(dir, "ansible", "lifted.yml"), join(dir, "pinned-code-ran")], { encoding: "utf8" });
+    assert.equal(lifted.status, 0, lifted.stderr);
+    const varArgs = Object.entries(extra).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
+    const ran = spawnSync("ansible-playbook", ["-i", "localhost,", join(dir, "ansible", "lifted.yml"), ...varArgs], { encoding: "utf8", cwd: dir,
+      env: { ...process.env, ANSIBLE_LOCALHOST_WARNING: "False", ANSIBLE_INVENTORY_UNPARSED_WARNING: "False", ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_CONFIG: join(dir, "ansible.cfg") } });
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    return { ...JSON.parse(readFileSync(join(dir, "out.json"), "utf8")), pinnedCodeRan: existsSync(join(dir, "pinned-code-ran")) };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test("A11-673: deploy.yml, run by ansible-playbook, judges a trial box against the candidate's code and release, and a deploy without a trial against the pins", () => {
+  const pins = readDeployPins();
+  const plain = deployFactsFor({});
+  assert.equal(plain.code, "pinnedcode", "without a trial the code is the pinned release's");
+  assert.equal(plain.pinnedCodeRan, true);
+  assert.equal(plain.versions["nvda-worker"], pins.layers["nvda-worker"]!.version);
+  const trial = deployFactsFor({ a11y_trial_version: "9.8.7", a11y_trial_code: "trialcode0019" });
+  assert.equal(trial.code, "trialcode0019", "a trial box is held to the candidate's own code");
+  assert.equal(trial.pinnedCodeRan, false, "and the pinned release's code is not asked for");
+  assert.equal(trial.versions["nvda-worker"], "9.8.7", "the release asserted after the install is the candidate");
+  assert.equal(trial.versions["screenreader-fleet"], pins.layers["screenreader-fleet"]!.version, "no other layer's pin moves");
+  assert.notEqual(trial.versions["nvda-worker"], pins.layers["nvda-worker"]!.version);
   const flags = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8");
   assert.match(flags, /"--trial=", "--trial-core="/, "the flags are known, so the wrapper does not ignore them");
 });
