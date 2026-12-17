@@ -460,14 +460,14 @@ export class Runner {
       capture = { error: `${name}: ${String(rejection.message).replaceAll(hostname, name)}` };
     }
     const outcome = outcomeOf(status, rejection);
-    if (outcome === "refused" || outcome === "timed-out") return this.bounce(run, name, entry, outcome, errorOf(capture, status));
+    if (outcome === "refused" || outcome === "timed-out") return this.bounce(run, name, entry, { outcome, reason: errorOf(capture, status) });
     const record: CaptureRecord = { capturedAt: this.iso(), worker: name, status, capture, ...(entry.note ? { note: entry.note } : {}) };
     this.d.store.writeRecord(run.id, entry.file, record);
     entry.finishedAt = record.capturedAt;
     entry.httpStatus = status;
     entry.status = status >= 200 && status < 300 ? "done" : "failed";
     if (entry.status === "failed") entry.error = errorOf(capture, status);
-    this.settleBox(run, name, outcome, status, entry);
+    this.settleBox(run, name, outcome, entry);
     this.persist(run);
   }
 
@@ -476,7 +476,7 @@ export class Runner {
    * entry. A page job hands it to another live box; a case job keeps it where it is, because a group is never split. A timeout first waits for the box to
    * report idle, so the capture it may still be running is not answered with a second request.
    */
-  private async bounce(run: Run, name: string, entry: CaptureEntry, outcome: "refused" | "timed-out", reason: string): Promise<void> {
+  private async bounce(run: Run, name: string, entry: CaptureEntry, { outcome, reason }: { outcome: "refused" | "timed-out"; reason: string }): Promise<void> {
     const why = outcome === "refused" ? `refused: ${reason}` : `timed out before the deadline: ${reason}`;
     entry.status = "pending";
     delete entry.startedAt;
@@ -580,12 +580,12 @@ export class Runner {
   }
 
   /** Three box faults in a row take the box out of its job. */
-  private settleBox(run: Run, name: string, outcome: Outcome, status: number, entry: CaptureEntry): void {
+  private settleBox(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
     run.refusals.set(name, 0);
     const streak = outcome === "box-failed" ? (run.streak.get(name) ?? 0) + 1 : 0;
     run.streak.set(name, streak);
     if (streak < this.d.evictAfter || run.state.dropped.some((d) => d.box === name)) return;
-    this.leave(run, name, `${streak} captures in a row failed on it; the last: ${entry.error ?? `HTTP ${status}`}`);
+    this.leave(run, name, `${streak} captures in a row failed on it; the last: ${entry.error ?? `HTTP ${entry.httpStatus}`}`);
   }
 
   /**
