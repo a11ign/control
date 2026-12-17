@@ -21,6 +21,8 @@ import { passesRefusal } from "./plan.ts";
 import { LABEL_WORDS, validLabel } from "./label.ts";
 import { estimateFor, queueViewOf } from "./queue-view.ts";
 import { JOB_ID, JobStore, newJobId } from "./store.ts";
+import { CHANNELS, diffOfPage, passesOfJob, selfAgreementOf } from "./self-agreement.ts";
+import type { SelfAgreement } from "./self-agreement.ts";
 import { HEARTBEAT_STALE_MS, viewJob } from "./view.ts";
 import type { JobView, ServiceBeat } from "./view.ts";
 import { CASE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
@@ -196,7 +198,48 @@ function viewOf(deps: Pick<RemoteDeps, "store" | "ledger" | "known">, id: string
     state: state?.ok ? state.value : null,
     cancelled: store.isCancelled(id),
     beat: readBeat(store), now, storeDir: store.dir, queue,
+    selfAgreement: selfAgreementOfManifest(store.readManifest(id)),
   });
+}
+
+/** What the manifest of an ended job says of its self-agreement; null for a job with no manifest yet. */
+const selfAgreementOfManifest = (manifest: Record<string, unknown> | null): { selfAgreement: SelfAgreement | null; selfAgreementReason?: string } | null =>
+  manifest && "selfAgreement" in manifest
+    ? { selfAgreement: (manifest.selfAgreement as SelfAgreement | null) ?? null, ...(typeof manifest.selfAgreementReason === "string" ? { selfAgreementReason: manifest.selfAgreementReason } : {}) }
+    : null;
+
+/** `diff <id> [--page <url>]`: the differing items of one page side by side, or the pages that differ, worst first. Read-only. */
+function diff(rest: string[], deps: RemoteDeps, now: number): RemoteResult {
+  const { values, positionals } = parseArgs({ args: rest, options: { page: { type: "string" } }, allowPositionals: true, strict: true });
+  if (positionals.length !== 1) return refuse("diff takes one job ID and, optionally, --page <url>");
+  const id = positionals[0]!;
+  const view = viewOf(deps, id, now);
+  if (isResult(view)) return view;
+  const request = deps.store.readRequest(id);
+  const state = deps.store.readState(id);
+  if (!request?.ok || !state?.ok) return refuse(`${id} has no readable request and state to compare`);
+  const passes = passesOfJob(request.value, state.value.captures, (file) => deps.store.readRecord(id, file));
+  if (typeof passes === "string") return refuse(`${id}: ${passes}`);
+  return values.page !== undefined ? diffOnePage(id, values.page, passes) : diffPageList(id, passes);
+}
+
+type JobPasses = Exclude<ReturnType<typeof passesOfJob>, string>;
+
+function diffOnePage(id: string, url: string, passes: JobPasses): RemoteResult {
+  const page = passes.find((p) => p.page === url);
+  if (!page) return refuse(`${id} has no page ${JSON.stringify(url)}`);
+  const shown = diffOfPage(page.passes);
+  if (typeof shown === "string") return refuse(`${url}: ${shown}`);
+  return ok({ job: id, page: page.page, channels: Object.fromEntries(CHANNELS.map((c) => [c, { agreed: shown[c].agreed, units: shown[c].units, rows: shown[c].rows }])) });
+}
+
+/** The pages with any difference, worst first, each with its differing units per channel. */
+function diffPageList(id: string, passes: JobPasses): RemoteResult {
+  const report = selfAgreementOf(passes);
+  const differing = report.pages.filter((p) => p.overall.agreed < p.overall.units)
+    .sort((a, b) => (a.overall.rate ?? 1) - (b.overall.rate ?? 1))
+    .map((p) => ({ page: p.page, differing: p.overall.units - p.overall.agreed, channels: Object.fromEntries(CHANNELS.filter((c) => p.channels[c].agreed < p.channels[c].units).map((c) => [c, p.channels[c].units - p.channels[c].agreed])) }));
+  return ok({ job: id, pagesCompared: report.pagesCompared, notCompared: report.notCompared, differing });
 }
 
 const isResult = (value: JobView | RemoteResult): value is RemoteResult => "code" in value;
@@ -262,6 +305,7 @@ function listCommand(rest: string[], deps: RemoteDeps, now: number): RemoteResul
 const COMMANDS: Record<string, Handler> = {
   submit: (_rest, deps) => submit({ ...deps, now: deps.now ?? Date.now }),
   status: idCommand("status", (deps, id, now) => { const view = viewOf(deps, id, now); return isResult(view) ? view : ok(view); }),
+  diff,
   cancel: idCommand("cancel", cancel),
   recapture: (_rest, deps) => recapture({ ...deps, now: deps.now ?? Date.now }),
   list: listCommand,
@@ -272,7 +316,7 @@ const COMMANDS: Record<string, Handler> = {
 export function remote(argv: string[], deps: RemoteDeps): RemoteResult {
   const [command, ...rest] = argv;
   const handler = Object.hasOwn(COMMANDS, command ?? "") ? COMMANDS[command!]! : null;
-  if (!handler) return refuse("usage: remote.ts submit|recapture|status <id>|cancel <id>|list [--label k] [--state s] [--limit n]|lease-list|tar <id>");
+  if (!handler) return refuse("usage: remote.ts submit|recapture|status <id>|diff <id> [--page url]|cancel <id>|list [--label k] [--state s] [--limit n]|lease-list|tar <id>");
   try {
     return handler(rest, deps, (deps.now ?? Date.now)());
   } catch (error) {

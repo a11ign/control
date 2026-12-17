@@ -171,6 +171,16 @@ Run it from the agents host, which reaches both machines, after `fleet:jobs-inst
 
 The old `A11Y_WORKERS`, `A11Y_WORKER`, `--worker=` and positional addresses stay on these jobs while the lab on the lab host is older than the clients that read the new variables; a later change removes them.
 
+## Self-agreement (A11-668)
+
+Does the fleet agree with itself? Every page job with two or more passes answers it when it ends: `manifest.json` carries `selfAgreement`, and `fleet job status <id>` prints it (`--json` carries all of it). A job with one pass, and a case job, carry `selfAgreement: null` with `selfAgreementReason`.
+
+- **What is compared.** For each page, the first two passes whose record has status 200, a `structure` and no `error`. A page with fewer is listed under `notCompared` with why.
+- **Channels.** `headings`, `landmarks`, `formFields`, `graphics`, `links`, `lists` and `focusOrder`. The units of a channel are the longer of the two lists; the agreed units are the longest order-preserving matching of the two. A channel's rate is summed across pages; the overall rate is summed across the seven.
+- **Causes.** Each differing unit has one cause, tried in this order: `browser-ui` (Edge's own controls, the list of announcement-emulator's `measure.py`), `cap-walk` (the walk's mark says `cap`, or it has 150 stops), `empty-walk` (one pass has none), `state-words` (equal once `visited`, `off screen` or `selected` is removed; counted per word), `numbers` (equal once digits are masked), `order-only` (the same items in another order), `other`.
+- **`fleet job diff <id>`** lists the pages that differ, worst first. **`fleet job diff <id> --page <url>`** prints that page's differing items per channel, pass 1 beside pass 2, each row with its cause. Both are read-only.
+- **Release gate.** A worker release proposed for the pins needs a report, see [`worker-agreement/README.md`](worker-agreement/README.md): at least 61 pages, 99.5% overall, 98% `focusOrder`.
+
 ## Not here yet
 
 Leases for the person-run plays (`fleet:deploy`, `fleet:provision`, `fleet:patch`, `fleet:recover`: they keep the whole-fleet `fleet-lock.ts` and the freeze's own `patch`-running guard for now), the board waking an agent when a job ends, moving `capture_fleet.py` and `q3/fleet_capture.mjs` onto the service (A11-246) and lab's clients (A11-263 steps 3 and 4: the service side and the lab's route to it are above; the clients themselves follow), the recipe in the house notes (A11-247), and retention for the store. `README.md`, `CLAUDE.md` and `ansible/README.md` do not point here yet, because A11-205 holds those files.

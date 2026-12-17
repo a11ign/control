@@ -102,4 +102,14 @@ export class JobStore {
     mkdirSync(this.resultsDir(id), { recursive: true });
     writeJsonAtomic(join(this.resultsDir(id), "manifest.json"), manifest);
   }
+
+  /** One capture's record, or null when it is missing or unreadable (a self-agreement reading skips it and says why). */
+  readRecord(id: string, file: string): CaptureRecord | null {
+    try { return JSON.parse(readFileSync(join(this.resultsDir(id), file), "utf8")) as CaptureRecord; } catch { return null; }
+  }
+
+  /** `results/manifest.json` as the service wrote it, or null. */
+  readManifest(id: string): Record<string, unknown> | null {
+    try { return JSON.parse(readFileSync(join(this.resultsDir(id), "manifest.json"), "utf8")) as Record<string, unknown>; } catch { return null; }
+  }
 }
