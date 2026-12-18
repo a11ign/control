@@ -270,7 +270,7 @@ function diffPageList(id: string, passes: JobPasses): RemoteResult {
   return ok({ job: id, pagesCompared: report.pagesCompared, notCompared: report.notCompared, differing, ...(incomplete.length ? { incomplete } : {}) });
 }
 
-/** The channels left out of the figure for a page: incomplete in either of its first two usable passes (as `selfAgreementOf` reads them). */
+/** The incomplete channels of a page: incomplete in either of its first two usable passes (as `selfAgreementOf` reads them). */
 const incompleteChannelsOfPasses = (passes: JobPasses[number]["passes"]): Channel[] => {
   const [a, b] = passes.filter((pass): pass is PassInput => typeof pass !== "string");
   return a && b ? incompleteInEither(a, b) : [];

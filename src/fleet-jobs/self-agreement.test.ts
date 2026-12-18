@@ -127,24 +127,31 @@ test("passOf lists a channel as incomplete only for observed.<channel>.complete 
   assert.deepEqual(usable(passOf(record({}, { observed: { focusOrder: { asked: true }, links: { asked: false, why: "off" }, headings: { complete: true } } }))).incomplete, []);
 });
 
-test("a channel incomplete in one pass only is left out of the figure, the causes and the page, and reported by units", () => {
+test("an incomplete channel is compared over the rows both passes reached, and the rows one pass did not reach are reported as incomplete", () => {
   const a = pass({ links: ["a", "b", "c", "d"], headings: ["h"] });
   const b = pass({ links: ["a", "x"], headings: ["h"] }, null, ["links"]);
   const r = selfAgreementOf([{ page: "p", passes: [a, b] }]);
-  assert.deepEqual([r.channels.links.agreed, r.channels.links.units], [0, 0]);
-  assert.deepEqual([r.overall.agreed, r.overall.units], [1, 1]);
-  assert.equal(r.causes.length, 0);
-  assert.equal(r.incomplete.units, 4);
-  assert.deepEqual(r.incomplete.channels.links, { units: 4, pages: 1 });
+  assert.deepEqual([r.channels.links.agreed, r.channels.links.units], [1, 2]);
+  assert.deepEqual([r.overall.agreed, r.overall.units], [2, 3]);
+  assert.equal(r.causes.reduce((n, c) => n + c.units, 0), 1);
+  assert.equal(r.incomplete.units, 2);
+  assert.deepEqual(r.incomplete.channels.links, { units: 2, pages: 1 });
   assert.deepEqual(r.pages[0]!.incomplete, ["links"]);
-  assert.deepEqual(r.pages[0]!.overall, { agreed: 1, units: 1, rate: 1 });
-  assert.deepEqual(r.incomplete.pages, [{ page: "p", channels: ["links"], units: 4 }]);
+  assert.deepEqual(r.incomplete.pages, [{ page: "p", channels: ["links"], units: 2 }]);
 });
 
-test("the incomplete share is incomplete units over incomplete plus counted units, and null with no units", () => {
+test("two passes cut at different points over the same rows agree, and only the unreached rows are incomplete", () => {
+  const a = pass({ links: ["a", "b", "c", "d", "e"] }, null, ["links"]);
+  const b = pass({ links: ["a", "b", "c"] }, null, ["links"]);
+  const r = selfAgreementOf([{ page: "p", passes: [a, b] }]);
+  assert.deepEqual([r.channels.links.agreed, r.channels.links.units], [3, 3]);
+  assert.equal(r.incomplete.units, 2);
+});
+
+test("the incomplete share is unreached units over unreached plus counted units, and null with no units", () => {
   const a = pass({ links: ["a", "b", "c", "d"], headings: ["h", "i", "j", "k", "l", "m"] }, null, ["links"]);
   const r = selfAgreementOf([{ page: "p", passes: [a, pass({ links: ["a"], headings: ["h", "i", "j", "k", "l", "m"] })] }]);
-  assert.equal(r.incomplete.share, 4 / 10);
+  assert.equal(r.incomplete.share, 3 / 10);
   assert.equal(selfAgreementOf([]).incomplete.share, null);
 });
 

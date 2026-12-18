@@ -162,13 +162,13 @@ const incompleteSuffix = (report: SelfAgreement, channel: Channel): string => {
   return left?.pages ? `, ${left.units} incomplete on ${left.pages} pages` : "";
 };
 
-/** One line, only for a job with a channel-page left out: its share of all units, its units, and how many channels on how many pages. */
+/** One line, only for a job with an incomplete channel-page: the rows one pass did not reach, as a share of all units, in units, and how many channels on how many pages. */
 const incompleteLine = (report: SelfAgreement): string[] => {
   const { incomplete } = report;
   if (!incomplete?.pages.length) return [];
   const share = incomplete.share === null ? "n/a" : `${(incomplete.share * 100).toFixed(2)}%`;
   const channelPages = incomplete.pages.reduce((n, p) => n + p.channels.length, 0);
-  return [`incomplete (left out): ${share} of units (${incomplete.units.toLocaleString("en-US")} units, ${channelPages} channels on ${incomplete.pages.length} pages)`];
+  return [`incomplete (rows not reached): ${share} of units (${incomplete.units.toLocaleString("en-US")} units, ${channelPages} channels on ${incomplete.pages.length} pages)`];
 };
 
 /** The self-agreement lines of `status`: overall, each channel, the top causes. */

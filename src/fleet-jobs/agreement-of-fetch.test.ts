@@ -26,13 +26,13 @@ function fetched(): string {
   return dir;
 }
 
-test("a fetched job gives the figure: incomplete left out, U+FFFC normalised", () => {
+test("a fetched job gives the figure: incomplete channels compared over the rows both reached, U+FFFC normalised", () => {
   const dir = fetched();
   try {
     const r = agreementOfFetch({ dir });
-    assert.deepEqual([r.overall.agreed, r.overall.units], [3, 4]);
-    assert.deepEqual(r.incomplete.pages, [{ page: PAGES[0], channels: ["links"], units: 4 }]);
-    assert.equal(r.incomplete.share, 4 / 8);
+    assert.deepEqual([r.overall.agreed, r.overall.units], [4, 5]);
+    assert.deepEqual(r.incomplete.pages, [{ page: PAGES[0], channels: ["links"], units: 3 }]);
+    assert.equal(r.incomplete.share, 3 / 8);
   } finally { rmSync(dir, { recursive: true }); }
 });
 
@@ -40,7 +40,7 @@ test("--without-page drops the page before computing, and an unknown page is a u
   const dir = fetched();
   try {
     const r = agreementOfFetch({ dir, withoutPages: [PAGES[2]!] });
-    assert.deepEqual([r.overall.agreed, r.overall.units, r.pagesCompared], [2, 2, 2]);
+    assert.deepEqual([r.overall.agreed, r.overall.units, r.pagesCompared], [3, 3, 2]);
     assert.throws(() => agreementOfFetch({ dir, withoutPages: ["http://x/none"] }), AgreementUsageError);
   } finally { rmSync(dir, { recursive: true }); }
 });
@@ -53,8 +53,8 @@ test("fleet job agreement prints the status lines, or exits 2 for a directory wi
     const out: string[] = []; const err: string[] = [];
     const deps = { ...realDeps(), out: (s: string) => { out.push(s); }, err: (s: string) => { err.push(s); } };
     assert.equal(await main(["job", "agreement", "--dir", dir], deps), 0);
-    assert.match(out.join(""), /incomplete \(left out\): 50\.00% of units \(4 units, 1 channels on 1 pages\)/);
-    assert.match(out.join(""), /links: n\/a \(0\/0\), 4 incomplete on 1 pages/);
+    assert.match(out.join(""), /incomplete \(rows not reached\): 37\.50% of units \(3 units, 1 channels on 1 pages\)/);
+    assert.match(out.join(""), /links: 100\.0% \(1\/1\), 3 incomplete on 1 pages/);
     assert.equal(await main(["job", "agreement", "--dir", empty], deps), 2);
     assert.match(err.join(""), /manifest\.json cannot be read/);
     assert.equal(await main(["job", "agreement"], deps), 2);

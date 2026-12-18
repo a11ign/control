@@ -328,11 +328,11 @@ const cell = (text: string | null): string => (text === null ? "(none)" : text).
 
 const incompleteNote = (channels: string[] | undefined): string => channels?.length ? ` (incomplete: ${channels.join(", ")})` : "";
 
-/** The pages that differ, worst first, then the pages whose incomplete channels were left out and that do not differ otherwise. */
+/** The pages that differ, worst first, then the pages with an incomplete channel that do not differ otherwise. */
 function printDiffList(id: string, list: DiffList, deps: Deps): void {
   deps.out(`${list.pagesCompared} pages compared, ${list.differing.length} differ${list.notCompared.length ? `, ${list.notCompared.length} not compared` : ""}\n`);
   for (const p of list.differing) deps.out(`  ${p.differing}  ${p.page}  (${Object.entries(p.channels).map(([c, n]) => `${c} ${n}`).join(", ")})${incompleteNote(p.incomplete)}\n`);
-  for (const p of list.incomplete ?? []) if (!list.differing.some((d) => d.page === p.page)) deps.out(`  left out  ${p.page}${incompleteNote(p.channels)}\n`);
+  for (const p of list.incomplete ?? []) if (!list.differing.some((d) => d.page === p.page)) deps.out(`  incomplete  ${p.page}${incompleteNote(p.channels)}\n`);
   if (list.differing.length) deps.out(`fleet job diff ${id} --page <url> shows one page's items side by side\n`);
 }
 
@@ -341,7 +341,7 @@ function printPageDiff(page: PageDiff, deps: Deps): void {
   deps.out(`${page.page}\n`);
   for (const [channel, c] of Object.entries(page.channels)) {
     if (!c.rows.length) continue;
-    deps.out(`${channel}${c.incomplete ? " (incomplete, left out of the figure)" : ""}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
+    deps.out(`${channel}${c.incomplete ? " (incomplete: the figure compares only the rows both passes reached)" : ""}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
     for (const row of c.rows) deps.out(`  ${cell(row.pass1)} | ${cell(row.pass2)} | ${row.cause}\n`);
   }
 }

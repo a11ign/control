@@ -113,11 +113,11 @@ test("fleet job diff prints the differing pages, then one page side by side with
   t.done();
 });
 
-test("selfAgreementLines prints the incomplete line and per-channel counts only when a channel-page was left out", () => {
+test("selfAgreementLines prints the incomplete line and per-channel counts only when a channel-page is incomplete", () => {
   const none = selfAgreementOf([{ page: "p", passes: [pass({ links: ["a"] }), pass({ links: ["a"] })] }]);
   assert.equal(selfAgreementLines({ selfAgreement: none, selfAgreementReason: null }).some((l) => l.includes("incomplete")), false);
   const some = selfAgreementOf([{ page: "p", passes: [pass({ links: ["a", "b"], headings: ["h"] }, null, ["links"]), pass({ links: ["a"], headings: ["h"] })] }]);
   const lines = selfAgreementLines({ selfAgreement: some, selfAgreementReason: null });
-  assert.ok(lines.includes("incomplete (left out): 66.67% of units (2 units, 1 channels on 1 pages)"));
-  assert.ok(lines.some((l) => l.startsWith("  links:") && l.endsWith(", 2 incomplete on 1 pages")));
+  assert.ok(lines.includes("incomplete (rows not reached): 33.33% of units (1 units, 1 channels on 1 pages)"));
+  assert.ok(lines.some((l) => l.startsWith("  links:") && l.endsWith(", 1 incomplete on 1 pages")));
 });
