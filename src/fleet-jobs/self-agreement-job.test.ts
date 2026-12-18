@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { main, realDeps } from "./cli.ts";
 import { localTransport } from "./cli.fixture.ts";
 import { remote } from "./remote.ts";
-import { renderView, viewJob } from "./view.ts";
+import { renderView, selfAgreementLines, viewJob } from "./view.ts";
+import { selfAgreementOf } from "./self-agreement.ts";
+import { pass } from "./self-agreement.fixture.ts";
 import { harness, PAGES } from "./runner.fixture.ts";
 import type { CaptureResult } from "./runner.ts";
 import type { JobView } from "./view.ts";
@@ -109,4 +111,13 @@ test("fleet job diff prints the differing pages, then one page side by side with
   assert.match(page.out, /Address and search bar, search landmark, focused, edit.*\| browser-ui/);
   assert.equal((await cli(t, ["job", "diff", "fj-20200101T000000Z-000000"])).code, 2);
   t.done();
+});
+
+test("selfAgreementLines prints the incomplete line and per-channel counts only when a channel-page was left out", () => {
+  const none = selfAgreementOf([{ page: "p", passes: [pass({ links: ["a"] }), pass({ links: ["a"] })] }]);
+  assert.equal(selfAgreementLines({ selfAgreement: none, selfAgreementReason: null }).some((l) => l.includes("incomplete")), false);
+  const some = selfAgreementOf([{ page: "p", passes: [pass({ links: ["a", "b"], headings: ["h"] }, null, ["links"]), pass({ links: ["a"], headings: ["h"] })] }]);
+  const lines = selfAgreementLines({ selfAgreement: some, selfAgreementReason: null });
+  assert.ok(lines.includes("incomplete (left out): 66.67% of units (2 units, 1 channels on 1 pages)"));
+  assert.ok(lines.some((l) => l.startsWith("  links:") && l.endsWith(", 2 incomplete on 1 pages")));
 });

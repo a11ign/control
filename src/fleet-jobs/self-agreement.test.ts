@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BROWSER_UI, compareChannel, isBrowserUi, matching, passOf, selfAgreementOf } from "./self-agreement.ts";
-import { pass, record } from "./self-agreement.fixture.ts";
+import { BROWSER_UI, compareChannel, isBrowserUi, matching, normaliseItem, passOf, selfAgreementOf } from "./self-agreement.ts";
+import type { PassInput } from "./self-agreement.ts";
+import { observedIncomplete, pass, record } from "./self-agreement.fixture.ts";
 
 const focus = (a: string[], b: string[], stopA: string | null = null, stopB: string | null = null) =>
   compareChannel("focusOrder", pass({ focusOrder: a }, stopA), pass({ focusOrder: b }, stopB));
@@ -102,3 +103,56 @@ test("rates are per channel and overall, summed across pages", () => {
   assert.equal(r.causes.reduce((n, c) => n + c.units, 0), 2);
   assert.equal(r.causes[0]!.units >= r.causes.at(-1)!.units, true);
 });
+
+test("normaliseItem removes U+FFFC with one adjacent comma separator, and keeps an item that becomes empty", () => {
+  assert.equal(normaliseItem("Search Departments, edit, \uFFFC"), "Search Departments, edit");
+  assert.equal(normaliseItem("\uFFFC, Home"), "Home");
+  assert.equal(normaliseItem("a, \uFFFC, b"), "a, b");
+  assert.equal(normaliseItem("\uFFFC"), "");
+});
+
+const usable = (value: ReturnType<typeof passOf>): PassInput => { assert.equal(typeof value, "object"); return value as PassInput; };
+
+test("two passes that differ only by a trailing U+FFFC agree 100%", () => {
+  const a = usable(passOf(record({ formFields: ["Search Departments, edit, \uFFFC"] })));
+  const b = usable(passOf(record({ formFields: ["Search Departments, edit"] })));
+  const r = selfAgreementOf([{ page: "p", passes: [a, b] }]);
+  assert.deepEqual([r.channels.formFields.agreed, r.channels.formFields.units], [1, 1]);
+  assert.equal(r.causes.length, 0);
+});
+
+test("passOf lists a channel as incomplete only for observed.<channel>.complete === false", () => {
+  assert.deepEqual(usable(passOf(record({}, observedIncomplete("headings")))).incomplete, ["headings"]);
+  assert.deepEqual(usable(passOf(record())).incomplete, []);
+  assert.deepEqual(usable(passOf(record({}, { observed: { focusOrder: { asked: true }, links: { asked: false, why: "off" }, headings: { complete: true } } }))).incomplete, []);
+});
+
+test("a channel incomplete in one pass only is left out of the figure, the causes and the page, and reported by units", () => {
+  const a = pass({ links: ["a", "b", "c", "d"], headings: ["h"] });
+  const b = pass({ links: ["a", "x"], headings: ["h"] }, null, ["links"]);
+  const r = selfAgreementOf([{ page: "p", passes: [a, b] }]);
+  assert.deepEqual([r.channels.links.agreed, r.channels.links.units], [0, 0]);
+  assert.deepEqual([r.overall.agreed, r.overall.units], [1, 1]);
+  assert.equal(r.causes.length, 0);
+  assert.equal(r.incomplete.units, 4);
+  assert.deepEqual(r.incomplete.channels.links, { units: 4, pages: 1 });
+  assert.deepEqual(r.pages[0]!.incomplete, ["links"]);
+  assert.deepEqual(r.pages[0]!.overall, { agreed: 1, units: 1, rate: 1 });
+  assert.deepEqual(r.incomplete.pages, [{ page: "p", channels: ["links"], units: 4 }]);
+});
+
+test("the incomplete share is incomplete units over incomplete plus counted units, and null with no units", () => {
+  const a = pass({ links: ["a", "b", "c", "d"], headings: ["h", "i", "j", "k", "l", "m"] }, null, ["links"]);
+  const r = selfAgreementOf([{ page: "p", passes: [a, pass({ links: ["a"], headings: ["h", "i", "j", "k", "l", "m"] })] }]);
+  assert.equal(r.incomplete.share, 4 / 10);
+  assert.equal(selfAgreementOf([]).incomplete.share, null);
+});
+
+test("a Tab walk at the cap is still cap-walk inside the figure, not incomplete", () => {
+  const c = focus(["a", "b"], ["a", "c"], "cap", null);
+  assert.deepEqual(causes(c), ["cap-walk=1"]);
+  const r = selfAgreementOf([{ page: "p", passes: [pass({ focusOrder: ["a", "b"] }, "cap"), pass({ focusOrder: ["a", "c"] })] }]);
+  assert.deepEqual([r.channels.focusOrder.units, r.incomplete.units], [2, 0]);
+});
+
+test("normaliseItem leaves an item with no U+FFFC exactly as it is, whitespace included", () => assert.equal(normaliseItem(" Home, link "), " Home, link "));

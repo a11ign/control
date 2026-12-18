@@ -49,9 +49,16 @@ export type CauseCount = { cause: Cause; channel: Channel; units: number; word?:
 export type DiffRow = { pass1: string | null; pass2: string | null; cause: Cause };
 export type PassLists = Record<Channel, string[]>;
 /** What a pass says about its own Tab walk: `stop` is the focusOrder mark's reason for ending. */
-export type PassInput = { lists: PassLists; walkStop: string | null };
+export type PassInput = { lists: PassLists; walkStop: string | null; incomplete: Channel[] };
 
-export type PageAgreement = { page: string; overall: Rate; channels: Record<Channel, Rate> };
+export type PageAgreement = { page: string; overall: Rate; channels: Record<Channel, Rate>; incomplete: Channel[] };
+/** The channel-pages whose sweep did not finish in either pass: left out of the figure and counted here instead. */
+export type IncompleteReport = {
+  units: number;
+  share: number | null;
+  channels: Record<Channel, { units: number; pages: number }>;
+  pages: { page: string; channels: Channel[]; units: number }[];
+};
 export type SelfAgreement = {
   overall: Rate;
   channels: Record<Channel, Rate>;
@@ -59,6 +66,7 @@ export type SelfAgreement = {
   pagesCompared: number;
   notCompared: { page: string; reason: string }[];
   pages: PageAgreement[];
+  incomplete: IncompleteReport;
 };
 
 const rateOf = (agreed: number, units: number): Rate => ({ agreed, units, rate: units === 0 ? null : agreed / units });
@@ -168,9 +176,15 @@ export function compareChannel(channel: Channel, a: PassInput, b: PassInput): Ch
   return { agreed: pairs.length, units, causes: [...counts.values()], rows };
 }
 
+/** The channels left out of the figure for a page: incomplete in either of its two compared passes. */
+export const incompleteInEither = (a: PassInput, b: PassInput): Channel[] => CHANNELS.filter((channel) => a.incomplete.includes(channel) || b.incomplete.includes(channel));
+
 /** One page: every channel compared. */
 export const comparePage = (a: PassInput, b: PassInput): Record<Channel, ChannelComparison> =>
   Object.fromEntries(CHANNELS.map((channel) => [channel, compareChannel(channel, a, b)])) as Record<Channel, ChannelComparison>;
+
+/** Removes U+FFFC (the object replacement character) with one adjacent comma separator, so `x, edit, \uFFFC` reads `x, edit`. An item that is only U+FFFC becomes "" and stays an item. */
+export const normaliseItem = (item: string): string => item.includes("\uFFFC") ? item.replace(/\s*,\s*\uFFFC|\uFFFC\s*,\s*|\uFFFC/g, "").trim() : item;
 
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
 const objectOf = (value: unknown): Record<string, unknown> | null => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -186,8 +200,14 @@ export function passOf(record: { status: number; capture: unknown } | null): Pas
   const channelValue = (channel: Channel): unknown => channel === "focusOrder" ? objectOf(capture.interaction)?.focusOrder : structure[channel];
   const unreadable = CHANNELS.find((channel) => !isStringList(channelValue(channel)));
   if (unreadable) return `unreadable ${unreadable}`;
-  const lists = Object.fromEntries(CHANNELS.map((channel) => [channel, channelValue(channel) as string[]])) as PassLists;
-  return { lists, walkStop: walkStopOf(capture) };
+  const lists = Object.fromEntries(CHANNELS.map((channel) => [channel, (channelValue(channel) as string[]).map(normaliseItem)])) as PassLists;
+  return { lists, walkStop: walkStopOf(capture), incomplete: incompleteChannelsOf(capture) };
+}
+
+/** The channels whose sweep the worker says did not finish (`observed.<channel>.complete === false`); a missing `observed`, entry or `complete` reads as complete. */
+function incompleteChannelsOf(capture: Record<string, unknown>): Channel[] {
+  const observed = objectOf(capture.observed);
+  return CHANNELS.filter((channel) => objectOf(observed?.[channel])?.complete === false);
 }
 
 /** The focusOrder mark's `stop`, wherever the worker put its marks. */
@@ -212,29 +232,48 @@ const sum = (rates: { agreed: number; units: number }[]): Rate => rateOf(rates.r
 
 /** The report for a job: each page given as the passes that could be compared, or the reason it could not be. PURE. */
 export function selfAgreementOf(pages: { page: string; passes: (PassInput | string)[] }[]): SelfAgreement {
-  const compared: { page: string; result: Record<Channel, ChannelComparison> }[] = [];
+  const compared: { page: string; result: Record<Channel, ChannelComparison>; incomplete: Channel[] }[] = [];
   const notCompared: SelfAgreement["notCompared"] = [];
   for (const { page, passes } of pages) {
     const usable = passes.filter((pass): pass is PassInput => typeof pass !== "string");
     if (usable.length < 2) {
       const why = passes.filter((pass): pass is string => typeof pass === "string");
       notCompared.push({ page, reason: `${usable.length} of ${passes.length} passes usable${why.length ? ` (${[...new Set(why)].join(", ")})` : ""}` });
-    } else compared.push({ page, result: comparePage(usable[0]!, usable[1]!) });
+    } else {
+      const [a, b] = [usable[0]!, usable[1]!];
+      compared.push({ page, result: comparePage(a, b), incomplete: incompleteInEither(a, b) });
+    }
   }
-  const rate = (channel: Channel): Rate => sum(compared.map(({ result }) => result[channel]));
+  const counted = (channel: Channel) => compared.filter(({ incomplete }) => !incomplete.includes(channel)).map(({ result }) => result[channel]);
+  const rate = (channel: Channel): Rate => sum(counted(channel));
   const channels = Object.fromEntries(CHANNELS.map((channel) => [channel, rate(channel)])) as Record<Channel, Rate>;
-  const merged = mergeCauses(compared.flatMap(({ result }) => CHANNELS.flatMap((channel) => result[channel].causes)));
+  const merged = mergeCauses(compared.flatMap(({ result, incomplete }) => CHANNELS.filter((channel) => !incomplete.includes(channel)).flatMap((channel) => result[channel].causes)));
+  const overall = sum(Object.values(channels));
   return {
-    overall: sum(Object.values(channels)),
+    overall,
     channels,
     causes: [...merged.values()].sort((x, y) => y.units - x.units || CAUSES.indexOf(x.cause) - CAUSES.indexOf(y.cause) || x.channel.localeCompare(y.channel)),
     pagesCompared: compared.length,
     notCompared,
-    pages: compared.map(({ page, result }) => {
-      const perChannel = Object.fromEntries(CHANNELS.map((channel) => [channel, rateOf(result[channel].agreed, result[channel].units)])) as Record<Channel, Rate>;
-      return { page, overall: sum(Object.values(perChannel)), channels: perChannel };
+    pages: compared.map(({ page, result, incomplete }) => {
+      const perChannel = Object.fromEntries(CHANNELS.map((channel) => [channel, incomplete.includes(channel) ? rateOf(0, 0) : rateOf(result[channel].agreed, result[channel].units)])) as Record<Channel, Rate>;
+      return { page, overall: sum(Object.values(perChannel)), channels: perChannel, incomplete };
     }),
+    incomplete: incompleteReportOf(compared, overall.units),
   };
+}
+
+/** The left-out channel-pages: their units (the longer list, as everywhere), per channel, and per page, most first. */
+function incompleteReportOf(compared: { page: string; result: Record<Channel, ChannelComparison>; incomplete: Channel[] }[], countedUnits: number): IncompleteReport {
+  const channels = Object.fromEntries(CHANNELS.map((channel) => [channel, { units: 0, pages: 0 }])) as IncompleteReport["channels"];
+  const pages: IncompleteReport["pages"] = [];
+  for (const { page, result, incomplete } of compared) {
+    if (!incomplete.length) continue;
+    for (const channel of incomplete) { channels[channel].units += result[channel].units; channels[channel].pages += 1; }
+    pages.push({ page, channels: incomplete, units: incomplete.reduce((n, channel) => n + result[channel].units, 0) });
+  }
+  const units = pages.reduce((n, p) => n + p.units, 0);
+  return { units, share: units + countedUnits === 0 ? null : units / (units + countedUnits), channels, pages: pages.sort((x, y) => y.units - x.units) };
 }
 
 /** A page's passes in pass order, as `selfAgreementOf` takes them, read through `readRecord`. null for a job that has no pages to compare. */

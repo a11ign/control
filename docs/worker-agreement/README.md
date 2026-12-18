@@ -4,12 +4,12 @@ A `@a11ign/screenreader-worker` release proposed for `deploy-pins.json` `layers.
 pull request that moves the pin. `src/worker-release-gate.test.ts` refuses the pin without it, so the check is red before the chairman is asked.
 
 The report is `{ "workerVersion": "<version>", "job": "<fleet job id>", "status": <the output of fleet job status <id> --json> }`. It must show:
-the job `done`, at least 61 pages compared, overall self-agreement at least 99.5% and `focusOrder` at least 98%.
+the job `done`, at least 61 pages compared, overall self-agreement at least 99.5%, `focusOrder` at least 98%, and an incomplete share (`selfAgreement.incomplete.share`: channel-pages whose sweep hit its deadline, left out of the figure) of at most 2% of units, so a release cannot pass by cutting sweeps short. A report written before A11-694 has no `incomplete` and is refused: regenerate it.
 
 1. Put the proposed release on two named boxes, as a **trial** ([`docs/fleet-jobs.md`](../fleet-jobs.md#trial-a-candidate-worker-release-on-two-named-boxes-a11-673)): `pnpm run fleet:deploy -- --limit=<a>,<b> --trial=nvda-worker@<version> --trial-core=<full core sha> --allow-protocol-change` (a pass never shares a box, so two passes need two boxes, and `deploy-pins.json` stays as it is).
 2. Run a two-pass job over the dev set's 61 pages on them:
    `fleet capture submit --pages <dev set file> --boxes <a>,<b> --passes 2 --trial nvda-worker@<version> --label <ticket key>`. The report's `workerVersion` is the job's `trial.version`.
-3. When it is done, write the report: `fleet job status <id> --json`, wrapped as above, into `src/worker-agreement/<version>.json`.
+3. When it is done, write the report: `fleet job status <id> --json`, wrapped as above, into `src/worker-agreement/<version>.json`. For a job that finished before the report carried `incomplete`, fetch it (`fleet job fetch <id> --to <dir>`) and take `fleet job agreement --dir <dir>/<id> --json` as the `status.selfAgreement`, with `state` and the rest of `status` from `fleet job status <id> --json`.
 4. Commit it with the pin change. `fleet job diff <id>` names the pages that differ and `--page <url>` shows why.
 5. Put the boxes back if the gate does not hold: `pnpm run fleet:deploy -- --limit=<a>,<b> --allow-protocol-change`, with no `--trial`.
 
