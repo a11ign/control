@@ -254,7 +254,7 @@ export function selfAgreementOf(pages: { page: string; passes: (PassInput | stri
       const [a, b] = [usable[0]!, usable[1]!];
       const incomplete = incompleteInEither(a, b);
       const [reachedA, reachedB] = reachedPair(a, b, incomplete);
-      compared.push({ page, result: comparePage(reachedA, reachedB), incomplete, unreached: Object.fromEntries(incomplete.map((channel) => [channel, Math.abs(a.lists[channel].length - b.lists[channel].length)])) });
+      compared.push({ page, result: comparePage(reachedA, reachedB), incomplete, unreached: Object.fromEntries(incomplete.map((channel) => [channel, unreachedRows(a.lists[channel], b.lists[channel]).rows.length])) });
     }
   }
   const rate = (channel: Channel): Rate => sum(compared.map(({ result }) => result[channel]));
@@ -305,7 +305,15 @@ export function passesOfJob(
 }
 
 /** The first two passes ({@link passOf}) of one page, for `fleet job diff`: the page's rows per channel, or why it cannot be shown. */
-export function diffOfPage(passes: (PassInput | string)[]): Record<Channel, ChannelComparison> | string {
+export function diffOfPage(passes: (PassInput | string)[]): { channels: Record<Channel, ChannelComparison>; unreached: Partial<Record<Channel, UnreachedRows>> } | string {
   const usable = passes.filter((pass): pass is PassInput => typeof pass !== "string");
-  return usable.length < 2 ? `${usable.length} of ${passes.length} passes usable` : comparePage(usable[0]!, usable[1]!);
+  if (usable.length < 2) return `${usable.length} of ${passes.length} passes usable`;
+  const [a, b] = [usable[0]!, usable[1]!];
+  const incomplete = incompleteInEither(a, b);
+  const [reachedA, reachedB] = reachedPair(a, b, incomplete);
+  return { channels: comparePage(reachedA, reachedB), unreached: Object.fromEntries(incomplete.map((channel) => [channel, unreachedRows(a.lists[channel], b.lists[channel])])) };
 }
+
+/** The rows only the longer of two passes has, and which pass (1 or 2) that is. */
+export type UnreachedRows = { pass: 1 | 2; rows: string[] };
+const unreachedRows = (a: readonly string[], b: readonly string[]): UnreachedRows => a.length >= b.length ? { pass: 1, rows: a.slice(b.length) } : { pass: 2, rows: b.slice(a.length) };

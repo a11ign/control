@@ -320,7 +320,7 @@ function waitFor(id: string, options: JobOptions, deps: Deps): Promise<number> |
   return waitForJob(deps, id, timeout.ms);
 }
 
-type PageDiff = { page: string; channels: Record<string, { agreed: number; units: number; rows: DiffRow[]; incomplete?: boolean }> };
+type PageDiff = { page: string; channels: Record<string, { agreed: number; units: number; rows: DiffRow[]; incomplete?: boolean; unreached?: { pass: number; rows: string[] } }> };
 type DiffList = { pagesCompared: number; notCompared: { page: string; reason: string }[]; differing: { page: string; differing: number; incomplete?: string[]; channels: Record<string, number> }[]; incomplete?: { page: string; channels: string[] }[] };
 
 const COLUMN = 48;
@@ -340,8 +340,9 @@ function printDiffList(id: string, list: DiffList, deps: Deps): void {
 function printPageDiff(page: PageDiff, deps: Deps): void {
   deps.out(`${page.page}\n`);
   for (const [channel, c] of Object.entries(page.channels)) {
+    if (c.unreached?.rows.length) deps.out(`${channel} unreached (only pass ${c.unreached.pass} has them, not compared): ${c.unreached.rows.length}\n${c.unreached.rows.map((row) => `  ${row}\n`).join("")}`);
     if (!c.rows.length) continue;
-    deps.out(`${channel}${c.incomplete ? " (incomplete: the figure compares only the rows both passes reached)" : ""}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
+    deps.out(`${channel}${c.incomplete ? " (incomplete: compared over the rows both passes reached)" : ""}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
     for (const row of c.rows) deps.out(`  ${cell(row.pass1)} | ${cell(row.pass2)} | ${row.cause}\n`);
   }
 }

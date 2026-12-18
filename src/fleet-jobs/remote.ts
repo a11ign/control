@@ -21,8 +21,8 @@ import { passesRefusal } from "./plan.ts";
 import { LABEL_WORDS, validLabel } from "./label.ts";
 import { estimateFor, queueViewOf } from "./queue-view.ts";
 import { JOB_ID, JobStore, newJobId } from "./store.ts";
-import { CHANNELS, diffOfPage, incompleteInEither, passesOfJob, selfAgreementOf } from "./self-agreement.ts";
-import type { Channel, PassInput, SelfAgreement } from "./self-agreement.ts";
+import { CHANNELS, diffOfPage, passesOfJob, selfAgreementOf } from "./self-agreement.ts";
+import type { SelfAgreement } from "./self-agreement.ts";
 import { HEARTBEAT_STALE_MS, viewJob } from "./view.ts";
 import type { JobView, ServiceBeat } from "./view.ts";
 import { TRIAL_NEEDS_NAMED_BOXES, parseTrialSpec, trialOf } from "./trial.ts";
@@ -256,8 +256,8 @@ function diffOnePage(id: string, url: string, passes: JobPasses): RemoteResult {
   if (!page) return refuse(`${id} has no page ${JSON.stringify(url)}`);
   const shown = diffOfPage(page.passes);
   if (typeof shown === "string") return refuse(`${url}: ${shown}`);
-  const left = incompleteChannelsOfPasses(page.passes);
-  return ok({ job: id, page: page.page, channels: Object.fromEntries(CHANNELS.map((c) => [c, { agreed: shown[c].agreed, units: shown[c].units, rows: shown[c].rows, ...(left.includes(c) ? { incomplete: true } : {}) }])) });
+  const { channels, unreached } = shown;
+  return ok({ job: id, page: page.page, channels: Object.fromEntries(CHANNELS.map((c) => [c, { agreed: channels[c].agreed, units: channels[c].units, rows: channels[c].rows, ...(unreached[c] ? { incomplete: true, unreached: unreached[c] } : {}) }])) });
 }
 
 /** The pages with any difference, worst first, each with its differing units per channel. */
@@ -269,12 +269,6 @@ function diffPageList(id: string, passes: JobPasses): RemoteResult {
   const incomplete = report.pages.filter((p) => p.incomplete.length).map((p) => ({ page: p.page, channels: p.incomplete }));
   return ok({ job: id, pagesCompared: report.pagesCompared, notCompared: report.notCompared, differing, ...(incomplete.length ? { incomplete } : {}) });
 }
-
-/** The incomplete channels of a page: incomplete in either of its first two usable passes (as `selfAgreementOf` reads them). */
-const incompleteChannelsOfPasses = (passes: JobPasses[number]["passes"]): Channel[] => {
-  const [a, b] = passes.filter((pass): pass is PassInput => typeof pass !== "string");
-  return a && b ? incompleteInEither(a, b) : [];
-};
 
 const isResult = (value: JobView | RemoteResult): value is RemoteResult => "code" in value;
 
