@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { main, realDeps } from "./cli.ts";
 import { localTransport } from "./cli.fixture.ts";
 import { remote } from "./remote.ts";
-import { renderView, viewJob } from "./view.ts";
+import { renderView, selfAgreementLines, viewJob } from "./view.ts";
+import { selfAgreementOf } from "./self-agreement.ts";
+import { pass } from "./self-agreement.fixture.ts";
 import { harness, PAGES } from "./runner.fixture.ts";
 import type { CaptureResult } from "./runner.ts";
 import type { JobView } from "./view.ts";
@@ -108,5 +110,52 @@ test("fleet job diff prints the differing pages, then one page side by side with
   assert.match(page.out, /pass 1 +\| pass 2 +\| cause/);
   assert.match(page.out, /Address and search bar, search landmark, focused, edit.*\| browser-ui/);
   assert.equal((await cli(t, ["job", "diff", "fj-20200101T000000Z-000000"])).code, 2);
+  t.done();
+});
+
+test("selfAgreementLines prints the incomplete line and per-channel counts only when a channel-page is incomplete", () => {
+  const none = selfAgreementOf([{ page: "p", passes: [pass({ links: ["a"] }), pass({ links: ["a"] })] }]);
+  assert.equal(selfAgreementLines({ selfAgreement: none, selfAgreementReason: null }).some((l) => l.includes("incomplete")), false);
+  const some = selfAgreementOf([{ page: "p", passes: [pass({ links: ["a", "b"], headings: ["h"] }, null, ["links"]), pass({ links: ["a"], headings: ["h"] })] }]);
+  const lines = selfAgreementLines({ selfAgreement: some, selfAgreementReason: null });
+  assert.ok(lines.includes("incomplete (rows not reached): 33.33% of units (1 units, 1 channels on 1 pages)"));
+  assert.ok(lines.some((l) => l.startsWith("  links:") && l.endsWith(", 1 incomplete on 1 pages")));
+});
+
+/** Every page's pass 1 hears four links and pass 2 hears two, the sweep of pass 2 cut at its deadline; the two it did hear differ in the second. */
+const cutSweep = async (): Promise<{ t: ReturnType<typeof harness>; id: string }> => {
+  const seen = new Set<string>();
+  const t = harness({ capture: async (_box, body) => {
+    const url = body.url as string;
+    const first = !seen.has(url);
+    seen.add(url);
+    const links = first ? ["a", "b", "c", "d"] : ["a", "x"];
+    return { status: 200, json: { structure: { headings: [], landmarks: [], formFields: [], graphics: [], links, lists: [] }, interaction: { focusOrder: [] }, observed: { links: { complete: first } } } };
+  } });
+  const id = t.submit({ kind: "count", count: 2 }, { passes: 2, pages: PAGES.slice(0, 1) });
+  await t.drain();
+  return { t, id };
+};
+
+test("fleet job diff --page compares an incomplete channel over the rows both passes reached and lists the unreached rows apart", async () => {
+  const { t, id } = await cutSweep();
+  const reply = JSON.parse(remote(["diff", id, "--page", PAGES[0]!], { store: t.store, now: () => Date.now() }).stdout);
+  const links = reply.channels.links;
+  assert.deepEqual([links.agreed, links.units, links.incomplete], [1, 2, true]);
+  assert.deepEqual(links.rows.map((r: { pass1: string; pass2: string }) => [r.pass1, r.pass2]), [["b", "x"]]);
+  assert.deepEqual(links.unreached, { pass: 1, rows: ["c", "d"] });
+  const text = (await cli(t, ["job", "diff", id, "--page", PAGES[0]!])).out;
+  assert.match(text, /links \(incomplete: compared over the rows both passes reached\): 1 of 2 agree/);
+  assert.match(text, /links unreached \(only pass 1 has them, not compared\): 2\n {2}c\n {2}d\n/);
+  t.done();
+});
+
+test("fleet job diff lists the incomplete channels of a page apart from its differing units", async () => {
+  const { t, id } = await cutSweep();
+  const reply = JSON.parse(remote(["diff", id], { store: t.store, now: () => Date.now() }).stdout);
+  assert.deepEqual(reply.differing.map((p: { differing: number; incomplete: string[] }) => [p.differing, p.incomplete]), [[1, ["links"]]]);
+  assert.deepEqual(reply.incomplete, [{ page: PAGES[0], channels: ["links"] }]);
+  const text = (await cli(t, ["job", "diff", id])).out;
+  assert.match(text, /\(links 1\) \(incomplete: links\)/);
   t.done();
 });

@@ -256,7 +256,8 @@ function diffOnePage(id: string, url: string, passes: JobPasses): RemoteResult {
   if (!page) return refuse(`${id} has no page ${JSON.stringify(url)}`);
   const shown = diffOfPage(page.passes);
   if (typeof shown === "string") return refuse(`${url}: ${shown}`);
-  return ok({ job: id, page: page.page, channels: Object.fromEntries(CHANNELS.map((c) => [c, { agreed: shown[c].agreed, units: shown[c].units, rows: shown[c].rows }])) });
+  const { channels, unreached } = shown;
+  return ok({ job: id, page: page.page, channels: Object.fromEntries(CHANNELS.map((c) => [c, { agreed: channels[c].agreed, units: channels[c].units, rows: channels[c].rows, ...(unreached[c] ? { incomplete: true, unreached: unreached[c] } : {}) }])) });
 }
 
 /** The pages with any difference, worst first, each with its differing units per channel. */
@@ -264,8 +265,9 @@ function diffPageList(id: string, passes: JobPasses): RemoteResult {
   const report = selfAgreementOf(passes);
   const differing = report.pages.filter((p) => p.overall.agreed < p.overall.units)
     .sort((a, b) => (a.overall.rate ?? 1) - (b.overall.rate ?? 1))
-    .map((p) => ({ page: p.page, differing: p.overall.units - p.overall.agreed, channels: Object.fromEntries(CHANNELS.filter((c) => p.channels[c].agreed < p.channels[c].units).map((c) => [c, p.channels[c].units - p.channels[c].agreed])) }));
-  return ok({ job: id, pagesCompared: report.pagesCompared, notCompared: report.notCompared, differing });
+    .map((p) => ({ page: p.page, differing: p.overall.units - p.overall.agreed, ...(p.incomplete.length ? { incomplete: p.incomplete } : {}), channels: Object.fromEntries(CHANNELS.filter((c) => p.channels[c].agreed < p.channels[c].units).map((c) => [c, p.channels[c].units - p.channels[c].agreed])) }));
+  const incomplete = report.pages.filter((p) => p.incomplete.length).map((p) => ({ page: p.page, channels: p.incomplete }));
+  return ok({ job: id, pagesCompared: report.pagesCompared, notCompared: report.notCompared, differing, ...(incomplete.length ? { incomplete } : {}) });
 }
 
 const isResult = (value: JobView | RemoteResult): value is RemoteResult => "code" in value;

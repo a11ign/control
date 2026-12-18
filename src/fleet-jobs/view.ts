@@ -2,7 +2,7 @@ import { SERVICE_CHECKOUT, STORE_DIR } from "./paths.ts";
 import { formatDuration } from "./duration.ts";
 import { captureCount, isFactsJob, isTerminal } from "./types.ts";
 import { CHANNELS } from "./self-agreement.ts";
-import type { Rate, SelfAgreement } from "./self-agreement.ts";
+import type { Channel, Rate, SelfAgreement } from "./self-agreement.ts";
 import type { Trial } from "./trial.ts";
 import type { CaptureEntry, JobRequest, JobState, JobStateFile } from "./types.ts";
 
@@ -157,13 +157,28 @@ const percent = ({ rate }: Rate): string => rate === null ? "n/a" : `${(rate * 1
 /** How many causes `status` names; `--json` carries them all. */
 const TOP_CAUSES = 5;
 
+const incompleteSuffix = (report: SelfAgreement, channel: Channel): string => {
+  const left = report.incomplete?.channels[channel];
+  return left?.pages ? `, ${left.units} incomplete on ${left.pages} pages` : "";
+};
+
+/** One line, only for a job with an incomplete channel-page: the rows one pass did not reach, as a share of all units, in units, and how many channels on how many pages. */
+const incompleteLine = (report: SelfAgreement): string[] => {
+  const { incomplete } = report;
+  if (!incomplete?.pages.length) return [];
+  const share = incomplete.share === null ? "n/a" : `${(incomplete.share * 100).toFixed(2)}%`;
+  const channelPages = incomplete.pages.reduce((n, p) => n + p.channels.length, 0);
+  return [`incomplete (rows not reached): ${share} of units (${incomplete.units.toLocaleString("en-US")} units, ${channelPages} channels on ${incomplete.pages.length} pages)`];
+};
+
 /** The self-agreement lines of `status`: overall, each channel, the top causes. */
 export function selfAgreementLines(view: Pick<JobView, "selfAgreement" | "selfAgreementReason">): string[] {
   const report = view.selfAgreement;
   if (!report) return view.selfAgreementReason ? [`self-agreement: none (${view.selfAgreementReason})`] : [];
   return [
     `self-agreement: ${percent(report.overall)} overall (${report.overall.agreed} of ${report.overall.units} units), ${report.pagesCompared} pages compared${report.notCompared.length ? `, ${report.notCompared.length} not compared` : ""}`,
-    ...CHANNELS.map((c) => `  ${c}: ${percent(report.channels[c])} (${report.channels[c].agreed}/${report.channels[c].units})`),
+    ...incompleteLine(report),
+    ...CHANNELS.map((c) => `  ${c}: ${percent(report.channels[c])} (${report.channels[c].agreed}/${report.channels[c].units})${incompleteSuffix(report, c)}`),
     ...(report.causes.length ? ["top causes of difference:", ...report.causes.slice(0, TOP_CAUSES).map((c) => `  ${c.cause}${c.word ? ` (${c.word})` : ""} in ${c.channel}: ${c.units}`)] : []),
   ];
 }

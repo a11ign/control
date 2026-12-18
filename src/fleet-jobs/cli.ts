@@ -11,6 +11,7 @@
  *     fleet job cancel <id>
  *     fleet job list [--label <key>] [--state <s>] [--json]
  *     fleet job fetch <id> --to <dir>
+ *     fleet job agreement --dir <fetched job dir> [--without-page <url>]... [--json]    (local, read-only: recomputes the self-agreement report from a fetched job)
  *     fleet lease list [--json]
  *     fleet facts submit --boxes <N>|all|<name,name> --label <ticket key>
  *     fleet facts show [--json] [--boxes <name,name>]
@@ -26,6 +27,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join, resolve } from "node:path";
+import { AgreementUsageError, agreementLines, agreementOfFetch } from "./agreement-of-fetch.ts";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { controlPlaneInvocation } from "../control-plane-fleet.ts";
@@ -287,7 +289,7 @@ const needId = (positionals: string[], deps: Deps, what: string): string | null 
   return id;
 };
 
-type JobOptions = { json?: boolean; timeout?: string; label?: string; state?: string; limit?: string; to?: string; cases?: string; page?: string };
+type JobOptions = { json?: boolean; timeout?: string; label?: string; state?: string; limit?: string; to?: string; cases?: string; page?: string; dir?: string; "without-page"?: string[] };
 
 /** A reply that did not come back whole: the words it carried, or what the control plane answered. */
 const failureOf = (reply: Call): string => reply.stderr.trim() || `the control plane answered ${reply.code}`;
@@ -318,31 +320,40 @@ function waitFor(id: string, options: JobOptions, deps: Deps): Promise<number> |
   return waitForJob(deps, id, timeout.ms);
 }
 
-type PageDiff = { page: string; channels: Record<string, { agreed: number; units: number; rows: DiffRow[] }> };
-type DiffList = { pagesCompared: number; notCompared: { page: string; reason: string }[]; differing: { page: string; differing: number; channels: Record<string, number> }[] };
+type PageDiff = { page: string; channels: Record<string, { agreed: number; units: number; rows: DiffRow[]; incomplete?: boolean; unreached?: { pass: number; rows: string[] } }> };
+type DiffList = { pagesCompared: number; notCompared: { page: string; reason: string }[]; differing: { page: string; differing: number; incomplete?: string[]; channels: Record<string, number> }[]; incomplete?: { page: string; channels: string[] }[] };
 
 const COLUMN = 48;
 const cell = (text: string | null): string => (text === null ? "(none)" : text).padEnd(COLUMN);
+
+const incompleteNote = (channels: string[] | undefined): string => channels?.length ? ` (incomplete: ${channels.join(", ")})` : "";
+
+/** The pages that differ, worst first, then the pages with an incomplete channel that do not differ otherwise. */
+function printDiffList(id: string, list: DiffList, deps: Deps): void {
+  deps.out(`${list.pagesCompared} pages compared, ${list.differing.length} differ${list.notCompared.length ? `, ${list.notCompared.length} not compared` : ""}\n`);
+  for (const p of list.differing) deps.out(`  ${p.differing}  ${p.page}  (${Object.entries(p.channels).map(([c, n]) => `${c} ${n}`).join(", ")})${incompleteNote(p.incomplete)}\n`);
+  for (const p of list.incomplete ?? []) if (!list.differing.some((d) => d.page === p.page)) deps.out(`  incomplete  ${p.page}${incompleteNote(p.channels)}\n`);
+  if (list.differing.length) deps.out(`fleet job diff ${id} --page <url> shows one page's items side by side\n`);
+}
+
+/** One page's differing rows per channel, pass 1 beside pass 2. */
+function printPageDiff(page: PageDiff, deps: Deps): void {
+  deps.out(`${page.page}\n`);
+  for (const [channel, c] of Object.entries(page.channels)) {
+    if (c.unreached?.rows.length) deps.out(`${channel} unreached (only pass ${c.unreached.pass} has them, not compared): ${c.unreached.rows.length}\n${c.unreached.rows.map((row) => `  ${row}\n`).join("")}`);
+    if (!c.rows.length) continue;
+    deps.out(`${channel}${c.incomplete ? " (incomplete: compared over the rows both passes reached)" : ""}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
+    for (const row of c.rows) deps.out(`  ${cell(row.pass1)} | ${cell(row.pass2)} | ${row.cause}\n`);
+  }
+}
 
 /** `fleet job diff <id> [--page <url>]`: one page's differing items side by side, or the pages that differ, worst first. Read-only. */
 function diffJob(id: string, options: JobOptions, deps: Deps): number {
   const reply = call(deps.transport, ["diff", id, ...(options.page !== undefined ? ["--page", options.page] : [])]);
   if (!reply.reached || reply.code !== REMOTE_EXIT.OK) { deps.err(`${failureOf(reply)}\n`); return EXIT.USAGE; }
-  if (options.json) { deps.out(reply.stdout); return EXIT.OK; }
-  if (options.page === undefined) {
-    const list = JSON.parse(reply.stdout) as DiffList;
-    deps.out(`${list.pagesCompared} pages compared, ${list.differing.length} differ${list.notCompared.length ? `, ${list.notCompared.length} not compared` : ""}\n`);
-    for (const p of list.differing) deps.out(`  ${p.differing}  ${p.page}  (${Object.entries(p.channels).map(([c, n]) => `${c} ${n}`).join(", ")})\n`);
-    if (list.differing.length) deps.out(`fleet job diff ${id} --page <url> shows one page's items side by side\n`);
-    return EXIT.OK;
-  }
-  const page = JSON.parse(reply.stdout) as PageDiff;
-  deps.out(`${page.page}\n`);
-  for (const [channel, c] of Object.entries(page.channels)) {
-    if (!c.rows.length) continue;
-    deps.out(`${channel}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
-    for (const row of c.rows) deps.out(`  ${cell(row.pass1)} | ${cell(row.pass2)} | ${row.cause}\n`);
-  }
+  if (options.json) deps.out(reply.stdout);
+  else if (options.page === undefined) printDiffList(id, JSON.parse(reply.stdout) as DiffList, deps);
+  else printPageDiff(JSON.parse(reply.stdout) as PageDiff, deps);
   return EXIT.OK;
 }
 
@@ -364,6 +375,21 @@ async function fetchResults(id: string, options: JobOptions, deps: Deps): Promis
   if (code !== 0) { deps.err(`fetch failed (${code}): no results were copied for ${id}\n`); return EXIT.USAGE; }
   deps.out(`${dest}  (${readdirSync(dest).length} files)\n`);
   return EXIT.OK;
+}
+
+/** `fleet job agreement --dir <dir>`: the report recomputed from a fetched job. Reaches no service. */
+function agreementOf(options: JobOptions, deps: Deps): number {
+  if (options.page !== undefined || options.to !== undefined) { deps.err("fleet job agreement takes only --dir, --without-page and --json\n"); return EXIT.USAGE; }
+  if (options.dir === undefined) { deps.err("fleet job agreement needs --dir <fetched job dir> (fleet job fetch <id> --to <dir> writes <dir>/<id>)\n"); return EXIT.USAGE; }
+  try {
+    const report = agreementOfFetch({ dir: options.dir, withoutPages: options["without-page"] });
+    deps.out(options.json ? `${JSON.stringify(report, null, 2)}\n` : `${agreementLines(report).join("\n")}\n`);
+    return EXIT.OK;
+  } catch (error) {
+    if (!(error instanceof AgreementUsageError)) throw error;
+    deps.err(`${error.message}\n`);
+    return EXIT.USAGE;
+  }
 }
 
 type LeaseListing = {
@@ -392,11 +418,20 @@ function listLeases(args: string[], deps: Deps): number {
   return EXIT.OK;
 }
 
+/** The refusal for an option that belongs to another subcommand, or null. */
+function strayOption(sub: string | undefined, values: JobOptions): string | null {
+  if (values.dir !== undefined || values["without-page"] !== undefined) return `--dir and --without-page are for fleet job agreement; fleet job ${sub} does not take them`;
+  if (values.page !== undefined && sub !== "diff") return `--page is for fleet job diff; fleet job ${sub} does not take it`;
+  if (values.cases !== undefined && sub !== "recapture") return `--cases is for fleet job recapture; fleet job ${sub} does not take it`;
+  return null;
+}
+
 async function job(sub: string | undefined, args: string[], deps: Deps): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
-    json: { type: "boolean" }, timeout: { type: "string" }, label: { type: "string" }, state: { type: "string" }, limit: { type: "string" }, to: { type: "string" }, cases: { type: "string" }, page: { type: "string" } } });
-  if (values.page !== undefined && sub !== "diff") { deps.err(`--page is for fleet job diff; fleet job ${sub} does not take it\n`); return EXIT.USAGE; }
-  if (values.cases !== undefined && sub !== "recapture") { deps.err(`--cases is for fleet job recapture; fleet job ${sub} does not take it\n`); return EXIT.USAGE; }
+    json: { type: "boolean" }, timeout: { type: "string" }, label: { type: "string" }, state: { type: "string" }, limit: { type: "string" }, to: { type: "string" }, cases: { type: "string" }, page: { type: "string" }, dir: { type: "string" }, "without-page": { type: "string", multiple: true } } });
+  if (sub === "agreement") return agreementOf(values, deps);
+  const stray = strayOption(sub, values);
+  if (stray) { deps.err(`${stray}\n`); return EXIT.USAGE; }
   if (sub === "list") return listJobs(values, deps);
   const id = needId(positionals, deps, `fleet job ${sub}`);
   if (id === null) return EXIT.USAGE;
@@ -406,7 +441,7 @@ async function job(sub: string | undefined, args: string[], deps: Deps): Promise
   if (sub === "cancel") return cancelJob(id, deps);
   if (sub === "recapture") return recaptureJob(id, values, deps);
   if (sub === "fetch") return fetchResults(id, values, deps);
-  deps.err("usage: fleet job status|diff|wait|cancel|recapture|list|fetch ...\n");
+  deps.err("usage: fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ...\n");
   return EXIT.USAGE;
 }
 
