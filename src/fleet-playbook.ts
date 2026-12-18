@@ -2326,6 +2326,17 @@ async function enforcePatchGate({ chosen, limitFlag, apply, preflight }: { chose
   return { dryRun: outcome === "plan" || preflight, followBudgetMs: patchFollowBudgetMs({ boxes, limitFlag, target }) };
 }
 
+/**
+ * A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box. Prints the
+ * per-box report and exits 6 when the trial was partial; returns when the ordinary ending stands (every box took it, or none did).
+ */
+function reportTrialDeploy(trial: Pick<Trial, "package" | "version" | "code">, limitFlag: string | undefined, log: string): void {
+  if (!limitFlag) return;
+  const ending = trialEnding({ boxes: limitFlag.split(","), log, release: `${trial.package}@${trial.version}`, code: trial.code });
+  process.stdout.write(`\n${ending.report}\n`);
+  if (ending.exit !== null) process.exit(ending.exit);
+}
+
 async function main() {
   // Throws before anything else if neither A11Y_CONTROL_HOST nor its installed file exist -- see #83, #285.
   CONTROL_PLANE = requireControlPlaneHost();
@@ -2398,12 +2409,7 @@ async function main() {
   // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
   endFleetLock(chosen);
 
-  // A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box.
-  if (staged && limitFlag) {
-    const ending = trialEnding({ boxes: limitFlag.split(","), log: outcome.log, release: `${staged.trial.package}@${staged.trial.version}`, code: staged.trial.code });
-    process.stdout.write(`\n${ending.report}\n`);
-    if (ending.exit !== null) process.exit(ending.exit);
-  }
+  if (staged) reportTrialDeploy(staged.trial, limitFlag, outcome.log);
 
   if (outcome.status !== 0) {
     process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${outcome.status}). The PLAY RECAP above `
