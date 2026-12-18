@@ -23,6 +23,11 @@ test("a box that failed is dropped with its first fatal message, and the others 
   assert.deepEqual(outcome.dropped, [{ box: "a11y-worker-7", why: "failed: a11y-worker-7 is CAPTURING right now." }]);
 });
 
+test("a failure printed in the YAML result format (ansible.cfg) gives its msg from the indented line", () => {
+  const log = "fatal: [a11y-worker-7]: FAILED! => changed=false\n  msg: a11y-worker-7 is CAPTURING right now.\n\nPLAY RECAP ***\n" + FAILED("a11y-worker-7") + "\n";
+  assert.deepEqual(trialOutcome({ boxes: ["a11y-worker-7"], log }).dropped, [{ box: "a11y-worker-7", why: "failed: a11y-worker-7 is CAPTURING right now." }]);
+});
+
 test("a box that could not be reached is dropped as unreachable", () => {
   const log = `fatal: [a11y-worker-8]: UNREACHABLE! => {"changed": false, "msg": "Failed to connect to the host via ssh", "unreachable": true}\n`
     + recap(OK("a11y-worker-6"), OK("a11y-worker-7"), UNREACHABLE("a11y-worker-8"));

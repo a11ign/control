@@ -18,15 +18,27 @@ function recapLine(line: string): { box: string; ok: number; unreachable: number
   return m ? { box: m[1]!, ok: Number(m[2]), unreachable: Number(m[3]), failed: Number(m[4]) } : null;
 }
 
-/** The first `fatal: [box]: FAILED!` or `UNREACHABLE!` line of each box, shortened to what says why. */
+/** What a fatal line says about why, in either result format: JSON on the line, or (`callback_result_format = yaml`, as ansible.cfg sets) `msg:` or `stderr:` on the indented lines below it. */
+function reasonOf(inline: string, following: string[]): string {
+  const json = inline.match(/"(?:msg|stderr)":\s*"((?:[^"\\]|\\.)*)"/)?.[1];
+  if (json !== undefined) return json;
+  for (const line of following) {
+    if (!/^\s/.test(line)) break;
+    const yaml = line.match(/^\s+(?:msg|stderr):\s*(.*)$/)?.[1];
+    if (yaml) return yaml.replace(/^['"]|['"]$/g, "");
+  }
+  return inline;
+}
+
+/** The first `fatal: [box]: FAILED!` or `UNREACHABLE!` line of each box, with the reason it gives. */
 function firstFatalByBox(log: string): Map<string, string> {
   const first = new Map<string, string>();
-  for (const line of log.split("\n")) {
+  const lines = log.split("\n");
+  lines.forEach((line, index) => {
     const m = line.match(/^fatal: \[([^\]]+)\]: (FAILED|UNREACHABLE)!\s*=>\s*(.*)$/);
-    if (!m || first.has(m[1]!)) continue;
-    const detail = m[3]!.match(/"(?:msg|stderr)":\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? m[3]!;
-    first.set(m[1]!, `${m[2] === "UNREACHABLE" ? "unreachable" : "failed"}: ${detail}`.slice(0, MAX_WHY));
-  }
+    if (!m || first.has(m[1]!)) return;
+    first.set(m[1]!, `${m[2] === "UNREACHABLE" ? "unreachable" : "failed"}: ${reasonOf(m[3]!, lines.slice(index + 1))}`.slice(0, MAX_WHY));
+  });
   return first;
 }
 
