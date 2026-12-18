@@ -1,6 +1,6 @@
 name: release
 
-# A RELEASE IS A GIT TAG, AND NOTHING ELSE, CUT BY THE ONE WORKFLOW EVERY a11ign REPOSITORY SHARES (ADR 0043; a11ign/a11ign#3960; the shared workflow is a11ign/toolchain's
+# A RELEASE IS A GIT TAG, AND NOTHING ELSE, CUT BY THE ONE WORKFLOW EVERY a11ign REPOSITORY SHARES (ADR 0043; a11ign/a11ign#3960; the shared workflow is hey-proxie/toolchain's
 # `release-per-merge.yml`, a11ign/a11ign#3712 and its parity row #3964). This file is only the CALLER: what a push to `main` means for the release (the gate wait, the release commit on no
 # branch, the atomic never-forced tag push, the Release notes) is that workflow's, and its tests are there.
 #
@@ -18,7 +18,7 @@ name: release
 # makes the grant inert. If a registry is ever wanted that is a later decision under a name the chairman owns.
 #
 # THE CALLER PINS THE SHARED WORKFLOW BY FULL SHA, and Dependabot's `github-actions` entry moves the pin in a pull request reviewed here: a tag that followed `main` there would let a
-# push to a11ign/toolchain change what this repository releases with no pull request here.
+# push to hey-proxie/toolchain change what this repository releases with no pull request here.
 
 on:
   push:
