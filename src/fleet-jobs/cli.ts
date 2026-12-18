@@ -326,26 +326,33 @@ type DiffList = { pagesCompared: number; notCompared: { page: string; reason: st
 const COLUMN = 48;
 const cell = (text: string | null): string => (text === null ? "(none)" : text).padEnd(COLUMN);
 
-/** `fleet job diff <id> [--page <url>]`: one page's differing items side by side, or the pages that differ, worst first. Read-only. */
-function diffJob(id: string, options: JobOptions, deps: Deps): number {
-  const reply = call(deps.transport, ["diff", id, ...(options.page !== undefined ? ["--page", options.page] : [])]);
-  if (!reply.reached || reply.code !== REMOTE_EXIT.OK) { deps.err(`${failureOf(reply)}\n`); return EXIT.USAGE; }
-  if (options.json) { deps.out(reply.stdout); return EXIT.OK; }
-  if (options.page === undefined) {
-    const list = JSON.parse(reply.stdout) as DiffList;
-    deps.out(`${list.pagesCompared} pages compared, ${list.differing.length} differ${list.notCompared.length ? `, ${list.notCompared.length} not compared` : ""}\n`);
-    for (const p of list.differing) deps.out(`  ${p.differing}  ${p.page}  (${Object.entries(p.channels).map(([c, n]) => `${c} ${n}`).join(", ")})${p.incomplete?.length ? ` (incomplete: ${p.incomplete.join(", ")})` : ""}\n`);
-    for (const p of list.incomplete ?? []) if (!list.differing.some((d) => d.page === p.page)) deps.out(`  left out  ${p.page}  (incomplete: ${p.channels.join(", ")})\n`);
-    if (list.differing.length) deps.out(`fleet job diff ${id} --page <url> shows one page's items side by side\n`);
-    return EXIT.OK;
-  }
-  const page = JSON.parse(reply.stdout) as PageDiff;
+const incompleteNote = (channels: string[] | undefined): string => channels?.length ? ` (incomplete: ${channels.join(", ")})` : "";
+
+/** The pages that differ, worst first, then the pages whose incomplete channels were left out and that do not differ otherwise. */
+function printDiffList(id: string, list: DiffList, deps: Deps): void {
+  deps.out(`${list.pagesCompared} pages compared, ${list.differing.length} differ${list.notCompared.length ? `, ${list.notCompared.length} not compared` : ""}\n`);
+  for (const p of list.differing) deps.out(`  ${p.differing}  ${p.page}  (${Object.entries(p.channels).map(([c, n]) => `${c} ${n}`).join(", ")})${incompleteNote(p.incomplete)}\n`);
+  for (const p of list.incomplete ?? []) if (!list.differing.some((d) => d.page === p.page)) deps.out(`  left out  ${p.page}${incompleteNote(p.channels)}\n`);
+  if (list.differing.length) deps.out(`fleet job diff ${id} --page <url> shows one page's items side by side\n`);
+}
+
+/** One page's differing rows per channel, pass 1 beside pass 2. */
+function printPageDiff(page: PageDiff, deps: Deps): void {
   deps.out(`${page.page}\n`);
   for (const [channel, c] of Object.entries(page.channels)) {
     if (!c.rows.length) continue;
     deps.out(`${channel}${c.incomplete ? " (incomplete, left out of the figure)" : ""}: ${c.agreed} of ${c.units} agree\n  ${"pass 1".padEnd(COLUMN)} | ${"pass 2".padEnd(COLUMN)} | cause\n`);
     for (const row of c.rows) deps.out(`  ${cell(row.pass1)} | ${cell(row.pass2)} | ${row.cause}\n`);
   }
+}
+
+/** `fleet job diff <id> [--page <url>]`: one page's differing items side by side, or the pages that differ, worst first. Read-only. */
+function diffJob(id: string, options: JobOptions, deps: Deps): number {
+  const reply = call(deps.transport, ["diff", id, ...(options.page !== undefined ? ["--page", options.page] : [])]);
+  if (!reply.reached || reply.code !== REMOTE_EXIT.OK) { deps.err(`${failureOf(reply)}\n`); return EXIT.USAGE; }
+  if (options.json) deps.out(reply.stdout);
+  else if (options.page === undefined) printDiffList(id, JSON.parse(reply.stdout) as DiffList, deps);
+  else printPageDiff(JSON.parse(reply.stdout) as PageDiff, deps);
   return EXIT.OK;
 }
 
@@ -410,13 +417,20 @@ function listLeases(args: string[], deps: Deps): number {
   return EXIT.OK;
 }
 
+/** The refusal for an option that belongs to another subcommand, or null. */
+function strayOption(sub: string | undefined, values: JobOptions): string | null {
+  if (values.dir !== undefined || values["without-page"] !== undefined) return `--dir and --without-page are for fleet job agreement; fleet job ${sub} does not take them`;
+  if (values.page !== undefined && sub !== "diff") return `--page is for fleet job diff; fleet job ${sub} does not take it`;
+  if (values.cases !== undefined && sub !== "recapture") return `--cases is for fleet job recapture; fleet job ${sub} does not take it`;
+  return null;
+}
+
 async function job(sub: string | undefined, args: string[], deps: Deps): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
     json: { type: "boolean" }, timeout: { type: "string" }, label: { type: "string" }, state: { type: "string" }, limit: { type: "string" }, to: { type: "string" }, cases: { type: "string" }, page: { type: "string" }, dir: { type: "string" }, "without-page": { type: "string", multiple: true } } });
   if (sub === "agreement") return agreementOf(values, deps);
-  if (values.dir !== undefined || values["without-page"] !== undefined) { deps.err(`--dir and --without-page are for fleet job agreement; fleet job ${sub} does not take them\n`); return EXIT.USAGE; }
-  if (values.page !== undefined && sub !== "diff") { deps.err(`--page is for fleet job diff; fleet job ${sub} does not take it\n`); return EXIT.USAGE; }
-  if (values.cases !== undefined && sub !== "recapture") { deps.err(`--cases is for fleet job recapture; fleet job ${sub} does not take it\n`); return EXIT.USAGE; }
+  const stray = strayOption(sub, values);
+  if (stray) { deps.err(`${stray}\n`); return EXIT.USAGE; }
   if (sub === "list") return listJobs(values, deps);
   const id = needId(positionals, deps, `fleet job ${sub}`);
   if (id === null) return EXIT.USAGE;
