@@ -2332,7 +2332,12 @@ test("A11-673: a trial deploy is accepted on one or two named boxes, with its re
 test("A11-673: a trial deploy is refused without --limit, on more than 2 boxes, or on the group", () => {
   assert.match(trialFlags({ limitFlag: undefined }) ?? "", /without --limit/);
   assert.match(trialFlags({ limitFlag: "a11y_workers" }) ?? "", /without --limit/);
-  assert.match(trialFlags({ limitFlag: "a11y-worker-6,a11y-worker-8,a11y-worker-13" }) ?? "", /at most 2/);
+  const boxes = (n: number) => Array.from({ length: n }, (_, i) => `a11y-worker-${i + 2}`).join(",");
+  assert.match(trialFlags({ limitFlag: boxes(9) }) ?? "", /on 9 boxes: a trial is tried on at most 8/);
+});
+
+test("A11-699: a trial deploy is accepted on eight named boxes, the number a worker trial gate uses", () => {
+  assert.equal(trialFlags({ limitFlag: Array.from({ length: 8 }, (_, i) => `a11y-worker-${i + 2}`).join(",") }), null);
 });
 
 test("A11-673: a trial is refused on another play, with one flag of the pair, another layer, a short or non-hex core, or --layer-ref", () => {
@@ -2409,6 +2414,53 @@ json.dump([{"hosts": "localhost", "gather_facts": False, "connection": "local", 
     return { ...JSON.parse(readFileSync(join(dir, "out.json"), "utf8")), pinnedCodeRan: existsSync(join(dir, "pinned-code-ran")) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+/**
+ * The REAL play headers of deploy.yml (hosts and `any_errors_fatal`, exactly as written there), run by the real `ansible-playbook` over three local hosts (A11-699).
+ * The body is replaced: a `fail` on host `b`, then a sleep on every host. Returns the recap per host and the wall time in ms.
+ */
+function runDeployHeaders({ trial, limit }: { trial: boolean; limit: string }): { recap: Record<string, { ok: number; failed: number; skipped: number }>; ms: number } {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-headers-"));
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    writeFileSync(join(dir, "ansible.cfg"), "[defaults]\nforks = 20\n");
+    writeFileSync(join(dir, "inventory"), "[a11y_workers]\na\nb\nc\n");
+    const lifted = spawnSync("python3", ["-I", "-c", `
+import json, sys, yaml
+plays = yaml.safe_load(open(sys.argv[1]))
+body = [{"name": "one box fails", "ansible.builtin.fail": {"msg": "b is busy"}, "when": "inventory_hostname == 'b'"},
+        {"name": "the rest of the deploy", "ansible.builtin.command": "sleep 4"}]
+out = []
+for play in plays:
+    header = {k: v for k, v in play.items() if k not in ("pre_tasks", "tasks", "post_tasks", "vars")}
+    header.update({"gather_facts": False, "connection": "local", "tasks": body})
+    out.append(header)
+json.dump(out, open(sys.argv[2], "w"))
+`, join(here, "..", "ansible", "deploy.yml"), join(dir, "lifted.yml")], { encoding: "utf8" });
+    assert.equal(lifted.status, 0, lifted.stderr);
+    const started = Date.now();
+    const ran = spawnSync("ansible-playbook", ["-i", join(dir, "inventory"), join(dir, "lifted.yml"), "-l", limit, ...(trial ? ["-e", "a11y_trial_version=9.8.7"] : [])], { encoding: "utf8", cwd: dir,
+      env: { ...process.env, ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_CONFIG: join(dir, "ansible.cfg"), ANSIBLE_INTERPRETER_PYTHON_FALLBACK: "auto_silent", ANSIBLE_DEPRECATION_WARNINGS: "False" } });
+    const ms = Date.now() - started;
+    const recap: Record<string, { ok: number; failed: number; skipped: number }> = {};
+    for (const m of ran.stdout.matchAll(/^(\S+)\s*: ok=(\d+)\s.*?failed=(\d+)\s+skipped=(\d+)/gm)) recap[m[1]!] = { ok: Number(m[2]), failed: Number(m[3]), skipped: Number(m[4]) };
+    return { recap, ms };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test("A11-699: a trial deploy runs the boxes side by side and drops the one that fails, while a deploy without a trial still stops for every box", { skip: HAVE_PROVISION_TOOLS ? false : NO_PROVISION_TOOLS }, () => {
+  const one = runDeployHeaders({ trial: true, limit: "a" });
+  assert.equal(one.recap["a"]?.ok, 1, "one box alone ran the sleep");
+  const trial = runDeployHeaders({ trial: true, limit: "a,b,c" });
+  assert.equal(trial.recap["b"]?.failed, 1, "the busy box is dropped");
+  assert.equal(trial.recap["a"]?.ok, 1, "box a finished the deploy");
+  assert.equal(trial.recap["c"]?.ok, 1, "box c finished the deploy");
+  assert.ok(trial.ms < 2 * one.ms, `three boxes took ${trial.ms} ms against ${one.ms} ms for one: they ran side by side`);
+  const plain = runDeployHeaders({ trial: false, limit: "a,b,c" });
+  assert.equal(plain.recap["b"]?.failed, 1);
+  assert.equal(plain.recap["a"]?.ok, 0, "without a trial one box's failure stops the play for box a");
+  assert.equal(plain.recap["c"]?.ok, 0, "and for box c: a manifest deploy never leaves the fleet on two code versions");
+});
 
 test("A11-673: deploy.yml, run by ansible-playbook, judges a trial box against the candidate's code and release, and a deploy without a trial against the pins", () => {
   const pins = readDeployPins();

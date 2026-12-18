@@ -26,8 +26,13 @@
 # so when `exec` was broken the check returned EMPTY rather than MISMATCHED — and empty reads as a flaky
 # tool rather than a failed deploy. `/health.code` is served on the channel the worker is actually used on,
 # which is reachable exactly when it is useful.
-- name: Deploy the worker code to the fleet
-  hosts: a11y_workers
+# TWO PLAYS, ONE BODY (A11-699). The second play below is this one with a different `hosts` and `any_errors_fatal`; the YAML anchor `deploy_play`
+# is what makes it the same body and not a copy that drifts. `-e a11y_trial_version` (set by `fleet:deploy --trial`) picks which one has hosts:
+# the strict play for a deploy, the trial play for a trial, and the other matches none. A templated `any_errors_fatal` would be shorter, and was
+# measured not to work: ansible-core 2.20 reads a play's keyword as the raw string, so even `"{{ false }}"` still ended the play for every host.
+- &deploy_play
+  name: Deploy the worker code to the fleet
+  hosts: "a11y_workers{{ ':!a11y_workers' if a11y_trial_version is defined else '' }}"
   gather_facts: false
   # ANY HOST'S REFUSAL ENDS THE PLAY, and without this the refusal below protects one box and splits the
   # fleet — which is the outcome it was written to prevent.
@@ -386,3 +391,14 @@
         msg: >-
           {{ inventory_hostname }} at {{ guest_head.stdout | trim }} serving
           {{ served_code }} (expected {{ expected_code.stdout }})
+
+# A TRIAL DEPLOY DROPS A FAILED BOX AND THE REST GO ON (A11-699). The play above ends for every host when one fails, because a manifest deploy that
+# lets the others finish leaves the fleet on two `codeVersion`s. A trial cannot do that: its boxes are already off the manifest and out of every other
+# job's pool (`docs/fleet-jobs.md`, A11-673), so a partial trial splits nothing and a box left behind is named by `fleet:deploy`'s per-box report.
+# Ansible takes a failed host out of the remaining tasks, so the boxes that did not fail finish. Every per-host gate above (busy, reachable, the
+# fast-forward, the layer read-back, `/health.code` against `a11y_trial_code`) is in the shared body and still fails only its own box. No `serial`,
+# and `forks = 20` in ansible.cfg, so the named boxes (at most TRIAL_MAX_BOXES) deploy side by side.
+- <<: *deploy_play
+  name: Deploy a trial worker release to the named boxes, dropping any that fails
+  hosts: "a11y_workers{{ '' if a11y_trial_version is defined else ':!a11y_workers' }}"
+  any_errors_fatal: false

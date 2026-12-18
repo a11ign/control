@@ -10,8 +10,11 @@
 /** The one layer a trial may try: the worker release is what the self-agreement gate (ADR 0001's amendment) is about. */
 export const TRIAL_LAYER = "nvda-worker";
 
-/** The most boxes a trial puts a candidate on: two is the fewest a 2-pass job can use (`passesRefusal`), and more would take more of the fleet off the manifest. */
-export const TRIAL_MAX_BOXES = 2;
+/**
+ * The most boxes a trial puts a candidate on: eight, which is what a worker trial gate uses (A11-673, A11-696, A11-699: a 2-pass job across 8 boxes).
+ * More would take more of the fleet off the manifest, so the cap stays.
+ */
+export const TRIAL_MAX_BOXES = 8;
 
 /** The drift field a trial box is allowed to differ in, as `fleet-pins.ts` names it. */
 const WORKER_CODE_FIELD = "Worker code";
@@ -38,7 +41,7 @@ export function parseTrialSpec(text: unknown): { layer: typeof TRIAL_LAYER; vers
 
 /** The first thing wrong with the boxes a trial deploy names, or null: named boxes only, in the inventory, and at most `TRIAL_MAX_BOXES`. */
 export function trialBoxesRefusal(names: string[] | undefined, inventory: string[]): string | null {
-  if (names === undefined || names.length === 0) return "a trial needs --limit=<box>[,<box>]: it is tried on named boxes, never the fleet";
+  if (names === undefined || names.length === 0) return "a trial needs --limit=<box>[,<box>,...]: it is tried on named boxes, never the fleet";
   if (names.length > TRIAL_MAX_BOXES) return `a trial is tried on at most ${TRIAL_MAX_BOXES} boxes, and --limit names ${names.length}`;
   const unknown = names.filter((name) => !inventory.includes(name));
   return unknown.length ? `not boxes in the inventory: ${unknown.join(", ")}` : null;

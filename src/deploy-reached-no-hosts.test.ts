@@ -128,7 +128,7 @@ const DISPATCHED_ELSEWHERE: Record<string, string> = {
 test("every a11y_workers playbook is dispatched by the wrapper (and so refuses) or is declared elsewhere", () => {
   const playbooks = readdirSync(ANSIBLE).filter((f) => f.endsWith(".yml"));
   const targeting = playbooks.filter((f) =>
-    /^\s*hosts:\s*a11y_workers\s*$/m.test(readFileSync(join(ANSIBLE, f), "utf8")));
+    /^\s*hosts:\s*"?a11y_workers(?:\{\{.*\}\})?"?\s*$/m.test(readFileSync(join(ANSIBLE, f), "utf8")));
   // ANTI-VACUITY: a change to the `hosts:` spelling would make this examine nothing and pass.
   assert.ok(targeting.length >= 5,
     `only ${targeting.length} playbook(s) target a11y_workers; the scan has gone blind rather than the `
