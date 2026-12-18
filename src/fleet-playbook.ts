@@ -80,6 +80,7 @@ import { fleetToProbe, probeWorker, fleetStatus } from "./fleet-status.ts";
 // A11-205: what `patch.yml` upgrades Windows to is `deploy-pins.json`'s, read by `fleet-pins.ts` alone.
 import { readFleetPins } from "./fleet-pins.ts";
 import { TRIAL_MAX_BOXES, parseTrialSpec, trialBoxesRefusal } from "./fleet-jobs/trial.ts";
+import { trialEnding } from "./fleet-jobs/trial-recap.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
 import type { Trial } from "./fleet-jobs/trial.ts";
 import { readFleetDrift } from "./fleet-drift.ts";
@@ -613,7 +614,7 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 
 /**
  * THE TRIAL FLAGS (A11-673), judged by shape before anything is asked of npm, the control plane or a box. A trial puts a candidate worker release on
- * one or two NAMED boxes and leaves `deploy-pins.json` and the rest of the fleet as they are. The boxes get the candidate through the core commit their
+ * up to TRIAL_MAX_BOXES NAMED boxes and leaves `deploy-pins.json` and the rest of the fleet as they are. The boxes get the candidate through the core commit their
  * lockfile resolves it from, so the commit is named too (`--trial-core`): the pin's own `core.commit` resolves the pinned release.
  */
 export function trialFlagsRefusal({ chosen, trial, trialCore, limitFlag, layerRefs }: {
@@ -626,7 +627,7 @@ export function trialFlagsRefusal({ chosen, trial, trialCore, limitFlag, layerRe
   if ("refusal" in spec) return `refusing ${spec.refusal}`;
   if (!FULL_SHA.test(trialCore)) return `refusing --trial-core=${trialCore}: a full commit, 40 lowercase hex digits.`;
   if (layerRefs.length) return "refusing --trial with --layer-ref: a trial's layer commits come from its own release.";
-  if (limitFlag === undefined || limitFlag === "a11y_workers") return "refusing --trial without --limit=<box>[,<box>]: a trial is tried on named boxes, never the fleet.";
+  if (limitFlag === undefined || limitFlag === "a11y_workers") return "refusing --trial without --limit=<box>[,<box>,...]: a trial is tried on named boxes, never the fleet.";
   const named = limitFlag.split(",").length;
   return named > TRIAL_MAX_BOXES ? `refusing --trial on ${named} boxes: a trial is tried on at most ${TRIAL_MAX_BOXES}.` : null;
 }
@@ -2396,6 +2397,13 @@ async function main() {
   const outcome = await followUnit(unit, patchGate.followBudgetMs);
   // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
   endFleetLock(chosen);
+
+  // A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box.
+  if (staged && limitFlag) {
+    const ending = trialEnding({ boxes: limitFlag.split(","), log: outcome.log, release: `${staged.trial.package}@${staged.trial.version}`, code: staged.trial.code });
+    process.stdout.write(`\n${ending.report}\n`);
+    if (ending.exit !== null) process.exit(ending.exit);
+  }
 
   if (outcome.status !== 0) {
     process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${outcome.status}). The PLAY RECAP above `

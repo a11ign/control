@@ -21,13 +21,20 @@ test("a trial spec is the worker layer at an exact release, and nothing else", (
   }
 });
 
+test("a trial deploy takes up to eight named boxes and refuses a ninth, naming the cap (A11-699)", () => {
+  const boxes = Array.from({ length: 9 }, (_, i) => `a11y-worker-${i + 2}`);
+  assert.equal(TRIAL_MAX_BOXES, 8);
+  assert.equal(trialBoxesRefusal(boxes.slice(0, 8), boxes), null);
+  assert.match(trialBoxesRefusal(boxes, boxes) ?? "", /at most 8 boxes, and --limit names 9/);
+});
+
 test("a trial deploy names one or two boxes, all in the inventory", () => {
   const inventory = ["a11y-worker-6", "a11y-worker-13", "a11y-worker-8"];
   assert.equal(trialBoxesRefusal(["a11y-worker-6", "a11y-worker-13"], inventory), null);
   assert.equal(trialBoxesRefusal(["a11y-worker-6"], inventory), null);
   assert.match(trialBoxesRefusal(undefined, inventory) ?? "", /needs --limit/);
   assert.match(trialBoxesRefusal([], inventory) ?? "", /needs --limit/);
-  assert.match(trialBoxesRefusal(inventory, inventory) ?? "", new RegExp(`at most ${TRIAL_MAX_BOXES} boxes`));
+  assert.match(trialBoxesRefusal([...inventory, ...inventory, ...inventory], inventory) ?? "", new RegExp(`at most ${TRIAL_MAX_BOXES} boxes`));
   assert.match(trialBoxesRefusal(["a11y-worker-6", "a11y-worker-99"], inventory) ?? "", /not boxes in the inventory: a11y-worker-99/);
 });
 

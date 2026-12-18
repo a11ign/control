@@ -52,20 +52,21 @@ pnpm run fleet -- lease list [--json]              # who holds which boxes, and 
 
 A capture that fails is a **record** (`status`, and the error in `capture`), as `q3/fleet_capture.mjs` writes it, and the job goes on. A job is `failed` only when it cannot finish: no box is left, or its files cannot be read.
 
-### Trial: a candidate worker release on two named boxes (A11-673)
+### Trial: a candidate worker release on up to eight named boxes (A11-673, A11-699)
 
 The manifest says which worker release the fleet runs, and [`docs/adr/0001`](adr/0001-the-fleet-is-frozen-between-deliberate-upgrades.md) refused a per-box exception in it. A **trial** is therefore a choice made for one run, on the command line, and `deploy-pins.json` is never edited for it:
 
 ```bash
-# put the candidate on two named boxes (one box first, then the other, as every deploy is); the core commit is the one whose lockfile resolves the release
-pnpm run fleet:deploy -- --limit=a11y-worker-6,a11y-worker-13 --trial=nvda-worker@0.19.0 --trial-core=<full core sha> --allow-protocol-change
-# a job that may capture on them, and on nothing else
-pnpm run fleet -- capture submit --pages pages.json --boxes a11y-worker-6,a11y-worker-13 --passes 2 --trial nvda-worker@0.19.0 --label A11-673
+# put the candidate on up to eight named boxes in ONE call (they deploy side by side, so eight take about as long as one); the core commit is the one whose lockfile resolves the release
+pnpm run fleet:deploy -- --limit=a11y-worker-6,a11y-worker-7,a11y-worker-8,a11y-worker-9,a11y-worker-10,a11y-worker-11,a11y-worker-12,a11y-worker-13 --trial=nvda-worker@0.19.0 --trial-core=<full core sha> --allow-protocol-change
+# a job that may capture on the boxes the deploy reported as deployed, and on nothing else
+pnpm run fleet -- capture submit --pages pages.json --boxes <the list the deploy printed> --passes 2 --trial nvda-worker@0.19.0 --label A11-673
 # put them back on the manifest: a deploy with no --trial
-pnpm run fleet:deploy -- --limit=a11y-worker-6,a11y-worker-13 --allow-protocol-change
+pnpm run fleet:deploy -- --limit=a11y-worker-6,a11y-worker-7,a11y-worker-8,a11y-worker-9,a11y-worker-10,a11y-worker-11,a11y-worker-12,a11y-worker-13 --allow-protocol-change
 ```
 
-- **The deploy** refuses without `--limit`, on more than 2 boxes, on the group, on a box that is not in the inventory, on a layer other than `nvda-worker`, on a `--trial-core` that is not a full 40-character commit, and on a release npm does not publish (`npm view <package>@<version> dist.integrity`; the tarball is then compared with that digest before anything is unpacked, as a pin's is). The boxes are judged after the install against the trial release and its own code (`ansible/deploy.yml`, `a11y_trial_version` and `a11y_trial_code`), and every other gate stays: busy, hold, lock and protocol change.
+- **The deploy** refuses without `--limit`, on more than 8 boxes (`TRIAL_MAX_BOXES`), on the group, on a box that is not in the inventory, on a layer other than `nvda-worker`, on a `--trial-core` that is not a full 40-character commit, and on a release npm does not publish (`npm view <package>@<version> dist.integrity`; the tarball is then compared with that digest before anything is unpacked, as a pin's is). The boxes are judged after the install against the trial release and its own code (`ansible/deploy.yml`, `a11y_trial_version` and `a11y_trial_code`), and every other gate stays: busy, hold, lock and protocol change.
+- **The boxes deploy side by side, and a box that fails is dropped (A11-699).** `ansible/deploy.yml` has no `serial` and `forks = 20`, so every box under `--limit` runs at once. A deploy without `--trial` stops for every box when one fails, because a manifest deploy that lets the others finish leaves the fleet on two code versions. A trial cannot do that (its boxes are already off the manifest and out of every other job's pool), so its play (the second play of `deploy.yml`) takes a failed box out of the remaining tasks and the others carry on. The deploy then prints one line per box (`deployed nvda-worker@<v> (code <code>)`, or `DROPPED: <why>`: busy, unreachable, a failed read-back, or no PLAY RECAP line) and ends with `trial on N of M boxes; submit with --boxes <the deployed boxes>`. It exits `0` when every box took the release, `6` when some were dropped and at least one took it (carry on with the list it printed, and re-run the deploy for the dropped box when it is free), and Ansible's own non-zero status when none did. Pass only the deployed list to `fleet capture submit --boxes`, and put back every box named in `--limit`: a dropped box may be half-deployed.
 - **The job** must name its boxes (`--boxes <a>,<b>`; a number or `ready` is refused). It may start on, and keep, a named box whose only difference from the manifest is the worker code, and only when that box's `/health.code` is the trial release's own code (the answer of its `dist/code-version.mjs`, read by the service when the job is submitted). A box that differs in Windows, Edge or NVDA, or serves any other code, fails the job at start. Its `manifest.json` and `fleet job status --json` carry `trial: { layer, package, version, code }`.
 - **Read the hourly drift record again after a trial deploy** (`pnpm run fleet:drift -- --record` on the control plane, or wait for the hour): until it lists the boxes, a job without `--trial` is not told they differ, so deploy and submit the trial job together, and put the boxes back when it ends.
 - **Every job without `--trial` is unchanged.** The hourly drift check and `fleet:status` still report a trial box as off the manifest, and no other job is given it, so the trial boxes are out of everyone else's capture pool until they are put back.
