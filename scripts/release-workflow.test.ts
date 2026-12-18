@@ -8,7 +8,7 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
 
 test("a release is a call to the shared per-merge workflow, pinned by full sha, and nothing here runs a step of its own", () => {
   assert.match(release, /^on:\n {2}push:\n {4}branches: \[main\]$/m, "positive control: the trigger block is found and is a push to main");
-  assert.match(release, /^ {4}uses: a11ign\/toolchain\/\.github\/workflows\/release-per-merge\.yml@[0-9a-f]{40}$/m, "positive control: the pinned call is found");
+  assert.match(release, /^ {4}uses: hey-proxie\/toolchain\/\.github\/workflows\/release-per-merge\.yml@[0-9a-f]{40}$/m, "positive control: the pinned call is found");
   assert.doesNotMatch(release, /workflow_dispatch/);
   assert.doesNotMatch(release, /^ {4}steps:$/m, "the caller holds no steps: what a release does is the shared workflow's");
 });
