@@ -1373,7 +1373,7 @@ export async function fleetStatus(deps?: {
   // changes `reachable`, so a switch that does not answer cannot hide the capture-port reading above.
   const switchReading = await (deps?.switchRead ?? readSwitchLive)(workers);
   const expectation = await expectationOf(deps?.expected ?? readExpectedFleet);
-  const trials = await trialsOf({ read: deps?.trialsRead ?? readTrialsLive, jobs: deps?.ownerJobs ?? readOwnerJobsLive, now: (deps?.now ?? Date.now)() });
+  const trials = await trialsOf(deps);
   const guests = probes
     .filter((p) => p.reachable)
     // `policy: undefined`, not null. `fleetConsistency` takes `policy?: Record<string, unknown>` -- an
@@ -1422,8 +1422,11 @@ export async function fleetStatus(deps?: {
  * THE TRIALS ON THE BOXES (A11-731), each with its owner and whether anybody still owns it. A record that cannot be read is named, never read as "no trials"; an owner whose jobs
  * cannot be read is "owner unread", never "owned". `fleet:status --json` carries `trials: [{ box, owner, release, startedAt, owned, unownedSince, ... }]`.
  */
-async function trialsOf({ read, jobs, now }: { read: NonNullable<Parameters<typeof fleetStatus>[0]>["trialsRead"]; jobs: (owner: string) => OwnerJob[] | null | Promise<OwnerJob[] | null>; now: number }) {
-  const records = await read!();
+async function trialsOf(deps: Parameters<typeof fleetStatus>[0]) {
+  const read = deps?.trialsRead ?? readTrialsLive;
+  const jobs = deps?.ownerJobs ?? readOwnerJobsLive;
+  const now = (deps?.now ?? Date.now)();
+  const records = await read();
   if ("unreadable" in records) return { statuses: [], lines: [`TRIAL records unread: ${records.unreadable}`], unread: records.unreadable };
   const owners = [...new Set(records.records.map((record) => record.owner))];
   const answers = new Map<string, OwnerJob[] | null>();

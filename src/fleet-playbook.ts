@@ -2371,6 +2371,17 @@ function reportTrialDeploy(trial: Pick<Trial, "package" | "version" | "code" | "
   if (ending.exit !== null) process.exit(ending.exit);
 }
 
+/** What the run uses once a trial is staged: a trial with no `--limit` goes to every ready box, so the boxes it chose are the limit from here on (A11-732), and its release's layers stand in for the pinned ones. */
+function effectiveTarget(parsed: ReturnType<typeof parseArgs>, staged: Awaited<ReturnType<typeof stageTrialOrExit>> | null): {
+  limitFlag: string | undefined; layerCommits: Record<string, string>; publishedWorkerDir: string | null;
+} {
+  return {
+    limitFlag: staged?.limitFlag ?? parsed.limitFlag,
+    layerCommits: staged?.layerCommits ?? parsed.layerCommits,
+    publishedWorkerDir: staged?.publishedWorkerDir ?? parsed.publishedWorkerDir,
+  };
+}
+
 /**
  * THE TRIAL RECORDS ON THE CONTROL PLANE, read, changed and written back (A11-732). A record that cannot be read or written ends the command with 1 and says so:
  * a trial nobody recorded is the one `fleet:status` cannot name.
@@ -2404,10 +2415,7 @@ async function main() {
   const parsed = parseArgs();
   const { chosen, serialFlag, ref, allowEdgeDowngrade, apply, preflight, displayMode } = parsed;
   const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, parsed.limitFlag) : null;
-  // A trial with no `--limit` goes to every ready box: the boxes it chose are the limit from here on (A11-732).
-  const limitFlag = staged?.limitFlag ?? parsed.limitFlag;
-  const layerCommits = staged?.layerCommits ?? parsed.layerCommits;
-  const publishedWorkerDir = staged?.publishedWorkerDir ?? parsed.publishedWorkerDir;
+  const { limitFlag, layerCommits, publishedWorkerDir } = effectiveTarget(parsed, staged);
   await guardProtocolChange(chosen, { readLocal: () => readLocalProtocol({ publishedDir: publishedWorkerDir }) });
   const { moved } = await enforceLinkGate(chosen);
   await enforceSequenceHold(chosen, { limitFlag });
@@ -2471,7 +2479,16 @@ async function main() {
   // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
   endFleetLock(chosen);
 
-  if (staged) reportTrialDeploy(staged.trial, limitFlag, outcome.log, parsed.trial!.owner);
+  finishRun({ chosen, outcome, limitFlag, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null });
+}
+
+/**
+ * HOW A FINISHED RUN ENDS: the trial report and records (or the put-back's), then Ansible's own status, then the no-hosts refusal. Exits non-zero on any of them.
+ */
+function finishRun({ chosen, outcome, limitFlag, trial }: {
+  chosen: string; outcome: { status: number; log: string }; limitFlag: string | undefined; trial: { staged: Awaited<ReturnType<typeof stageTrialOrExit>>["trial"]; owner: string } | null;
+}): void {
+  if (trial) reportTrialDeploy(trial.staged, limitFlag, outcome.log, trial.owner);
   else if (chosen === "deploy.yml") putBackRecords(outcome.log); // also after a failed run: the recap names the boxes that did reach the manifest
 
   if (outcome.status !== 0) {

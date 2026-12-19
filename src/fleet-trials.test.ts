@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterPutBack, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
@@ -84,15 +84,15 @@ test("when the job list cannot be read the trial is `owner unread`, never owned"
   assert.match(trialLines([status!], NOW)[0]!, /^TRIAL w2: .* for A11-724 since .*\(owner unread/);
 });
 
-test("an unowned trial is ORPHANED once it has been unowned for more than 2 h, and one owner's jobs are asked once", () => {
+test("an unowned trial is ORPHANED, and unowned means no fleet job for more than 2 h, and one owner's jobs are asked once", () => {
   let asked = 0;
   const jobsOf = (owner: string) => { asked += 1; return owner === "A11-724" ? [{ state: "done", finishedAt: ago(6 * HOUR) }] : [{ state: "done", finishedAt: ago(3 * HOUR) }]; };
   const statuses = trialStatuses({ records: [record("w2", ago(30 * HOUR)), record("w3", ago(30 * HOUR)), record("w4", ago(30 * HOUR), "A11-731")], jobsOf, now: NOW });
   assert.equal(asked, 2);
-  assert.deepEqual(statuses.map((s) => [s.box, s.owned, s.orphaned]), [["w2", false, true], ["w3", false, true], ["w4", false, false]]);
+  assert.deepEqual(statuses.map((s) => [s.box, s.owned, s.orphaned]), [["w2", false, true], ["w3", false, true], ["w4", false, true]]);
   const lines = trialLines(statuses, NOW);
   assert.equal(lines[0], "TRIAL ORPHANED w2: A11-724 has had no fleet job for 6 h 0 min; put it back with pnpm run fleet:deploy");
-  assert.match(lines[2]!, /^TRIAL w4: .* for A11-731 since .*\(unowned\)$/);
+  assert.equal(lines[2], "TRIAL ORPHANED w4: A11-731 has had no fleet job for 3 h 0 min; put it back with pnpm run fleet:deploy");
 });
 
 test("a put-back clears the records of the boxes its recap shows deployed, and keeps a failed box and a box outside --limit (A11-732)", () => {
@@ -101,4 +101,20 @@ test("a put-back clears the records of the boxes its recap shows deployed, and k
   const after = afterPutBack([record("w2"), record("w3"), record("w4")], log);
   assert.deepEqual(after.cleared, ["w2"]);
   assert.deepEqual(after.records.map((r) => r.box), ["w3", "w4"]);
+});
+
+test("the orphan threshold is 2 h of no fleet job, not 4: orphaned just past 2 h, not at 1 h 59 min (review of #183)", () => {
+  const at = (minutes: number) => trialStatuses({ records: [record("w2", ago(30 * HOUR))], jobsOf: () => [{ state: "done", finishedAt: ago(minutes * 60_000) }], now: NOW })[0]!;
+  assert.equal(at(119).orphaned, false);
+  assert.equal(at(121).orphaned, true);
+  assert.equal(trialStatuses({ records: [record("w2", ago(121 * 60_000))], jobsOf: () => [], now: NOW })[0]!.orphaned, true, "no job at all: 2 h after the start");
+});
+
+test("a trials file that exists and cannot be read fails the read, and is not read as no trials (review of #183)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "trials-"));
+  try {
+    mkdirSync(join(dir, "trials.json"));
+    const command = readTrialsCommand().split(TRIALS_PATH).join(join(dir, "trials.json"));
+    assert.throws(() => execFileSync("sh", ["-c", command], { encoding: "utf8", stdio: "pipe" }), "cat of a directory fails, so the exit status is non-zero");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

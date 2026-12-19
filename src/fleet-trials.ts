@@ -61,8 +61,8 @@ export function withoutBoxes(records: TrialRecord[], boxes: string[]): TrialReco
 
 const BOX = /^[A-Za-z0-9._-]+$/;
 
-/** The shell command that prints the file, or nothing when there is none. Run on the control plane. */
-export const readTrialsCommand = (): string => `cat ${TRIALS_PATH} 2>/dev/null || true`;
+/** The shell command that prints the file, or nothing when there is none. A file that exists and cannot be read fails (non-zero), so it is never read as no trials. Run on the control plane. */
+export const readTrialsCommand = (): string => `if [ -e ${TRIALS_PATH} ]; then cat ${TRIALS_PATH}; fi`;
 
 /** The shell command that writes the records atomically (a temporary file in the same directory, then a rename). The content travels as base64, so it holds no shell syntax. */
 export function writeTrialsCommand(records: TrialRecord[]): string {
@@ -88,7 +88,7 @@ export function ownershipOf({ record, jobs, now }: { record: TrialRecord; jobs: 
 
 export type TrialStatus = { box: string; owner: string; release: string; startedAt: string } & Ownership & { orphaned: boolean };
 
-/** Every record with its ownership. `jobsOf` answers per owner, null when that owner's jobs could not be read. An unowned trial is ORPHANED once it has been unowned for `OWNER_GRACE_MS`. */
+/** Every record with its ownership. `jobsOf` answers per owner, null when that owner's jobs could not be read. An unowned trial is ORPHANED: ownership already lapses `OWNER_GRACE_MS` after the owner's last sign, so unowned is "no fleet job for more than 2 h". */
 export function trialStatuses({ records, jobsOf, now }: { records: TrialRecord[]; jobsOf: (owner: string) => OwnerJob[] | null; now: number }): TrialStatus[] {
   const cache = new Map<string, OwnerJob[] | null>();
   const jobs = (owner: string): OwnerJob[] | null => {
@@ -97,7 +97,7 @@ export function trialStatuses({ records, jobsOf, now }: { records: TrialRecord[]
   };
   return records.map((record) => {
     const ownership = ownershipOf({ record, jobs: jobs(record.owner), now });
-    const orphaned = ownership.owned === false && ownership.unownedSince !== null && now - Date.parse(ownership.unownedSince) > OWNER_GRACE_MS;
+    const orphaned = ownership.owned === false; // owned lapses 2 h after the last sign of the owner, so unowned IS "no fleet job for more than 2 h"
     return { box: record.box, owner: record.owner, release: record.release, startedAt: record.startedAt, ...ownership, orphaned };
   });
 }

@@ -1,6 +1,6 @@
 /** A11-673: a trial is a candidate worker release on named boxes, for one run. The decisions are pure, and the release is read through injected npm. */
 import { test } from "node:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
