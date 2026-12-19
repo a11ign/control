@@ -49,7 +49,7 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
 /** The commands a unit's follow-main and skip-condition steps may run: they read systemd and move control's own checkout, and install nothing on a box. */
 const ALLOWED_GUARDS: Array<{ command: RegExp; why: string }> = [
   { command: /^-?\/usr\/bin\/systemctl (reset-failed|stop) a11y-job-corpus-snapshot$/, why: "Clears the corpus snapshot's own lab job before it is dispatched again." },
-  { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
+  { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ systemctl list-units [^|]*echo \"list-units-exit:\$\$\?\"; \} \| \/usr\/bin\/node [^|]*fleet-sweep\.ts --play-guard'$|\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
     why: "Follows main with git fetch and merge --ff-only, after asking systemd whether a play is running. It moves control's checkout, never a box." },
 ];
 
@@ -181,7 +181,7 @@ test("the fleet sweep wakes and READS: its program starts no process and runs no
   for (const play of ["deploy", "provision-role", "patch", "freeze", "freeze-proof", "recover", "os-rollback"]) {
     assert.ok(condition.includes(`a11y-fleet-${play}.service`), `the running-play guard is an ExecCondition naming ${play}`);
   }
-  assert.match(condition, /\|\| exit 1; test -z .*exit 1/, "a running play, or an unreadable answer, is a false condition");
+  assert.match(condition, /echo "list-units-exit:\$\$\?".*fleet-sweep\.ts --play-guard/, "the condition hands the list and its exit status to the tested guard");
   assert.match(read("ansible/files/a11y-fleet-sweep.timer"), /^OnCalendar=\*-\*-\* \*:05\/15:00$/m, "every 15 minutes, at :05, :20, :35 and :50");
   const derived = deriveShippedUnits({ playbooks: () => readdirSync(ANSIBLE).filter((name) => name.endsWith(".yml")).map((name) => read(`ansible/${name}`)) });
   assert.ok("units" in derived && derived.units.includes("a11y-fleet-sweep.timer") && derived.units.includes("a11y-fleet-sweep.service"), "control-unit-drift derives the pair as shipped");

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sweep, sweepDue, readJobEnds } from "./fleet-sweep.ts";
+import { sweep, sweepDue, readJobEnds, playGuard } from "./fleet-sweep.ts";
 import type { SweepDeps } from "./fleet-sweep.ts";
 import { readSinceFile, writeSinceRecord } from "./fleet-since.ts";
 import type { SinceReading, SinceRecord } from "./fleet-since.ts";
@@ -159,4 +159,15 @@ test("an inventory that cannot be read is an error the caller turns into exit 2"
 test("the source holds no child_process, spawn, ssh, ansible or systemctl text", () => {
   const source = readFileSync(new URL("./fleet-sweep.ts", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((l) => !l.trimStart().startsWith("//")).join("\n");
   assert.doesNotMatch(source, /child_process|spawn|execFile|ansible|systemctl|\bssh\b/);
+});
+
+test("the running-play guard: no play and a clean status lets the sweep run; a play, a failed list or no answer skips it", () => {
+  assert.equal(playGuard("list-units-exit:0\n").code, 0);
+  const running = playGuard("a11y-fleet-deploy.service loaded active running a11y: deploy\nlist-units-exit:0\n");
+  assert.equal(running.code, 1);
+  assert.match(running.line, /a play is running \(a11y-fleet-deploy\.service/);
+  assert.equal(playGuard("list-units-exit:1\n").code, 1, "the list failed: assume a play is running");
+  assert.equal(playGuard("").code, 1, "no answer at all");
+  assert.equal(playGuard("a11y-fleet-patch.service loaded active running x\n").code, 1, "a list with no status line is unreadable");
+  assert.equal(playGuard("list-units-exit:0\nnoise\n").code, 1, "the status must be the last line");
 });

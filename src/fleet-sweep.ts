@@ -24,7 +24,7 @@ import { storeDirFromEnv } from "./fleet-jobs/paths.ts";
 import { SINCE_RECORD_PATH, advanceSince, nameOf, overdueOf, readSinceFile, sinceLines, writeSinceRecord } from "./fleet-since.ts";
 import type { SinceRead, SinceReading, SinceRecord } from "./fleet-since.ts";
 
-refuseUnknownFlags(["--now", "--dry-run"], { entry: import.meta.url, command: "node src/fleet-sweep.ts" });
+refuseUnknownFlags(["--now", "--dry-run", "--play-guard"], { entry: import.meta.url, command: "node src/fleet-sweep.ts" });
 
 const DAY_MS = 24 * 3_600_000;
 const ENDED_STATES = ["done", "failed", "cancelled"];
@@ -117,7 +117,29 @@ function liveDeps(): SweepDeps {
   };
 }
 
+/** The status line the unit's shell appends after the service manager's list of running plays: the guard reads the list's own exit status from it. */
+export const GUARD_STATUS_PREFIX = "list-units-exit:";
+
+/**
+ * The running-play guard behind the unit's `ExecCondition=` (a false condition, exit 1, skips the run; exit 0 lets it go on). Input is the list of running play
+ * units followed by a `list-units-exit:<n>` line. Exit 0 only when the list was read (status 0) and names no unit; a play listed, a non-zero status, or a
+ * missing or malformed status line (an unreadable answer) is exit 1, because the play is then assumed to be running.
+ */
+export function playGuard(input: string): { code: 0 | 1; line: string; } {
+  const lines = input.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const status = lines.pop();
+  if (status !== `${GUARD_STATUS_PREFIX}0`) return { code: 1, line: `sweep: the running plays could not be read (${status ?? "no answer"}), not now` };
+  if (lines.length > 0) return { code: 1, line: `sweep: a play is running (${lines.join("; ")}), not now` };
+  return { code: 0, line: "sweep: no play is running" };
+}
+
 async function main() {
+  if (process.argv.includes("--play-guard")) {
+    const { code, line } = playGuard(readFileSync(0, "utf8"));
+    process.stdout.write(`${line}\n`);
+    process.exitCode = code;
+    return;
+  }
   try {
     process.exitCode = await sweep(liveDeps(), { now: process.argv.includes("--now"), dryRun: process.argv.includes("--dry-run") });
   } catch (cause) {
