@@ -1,0 +1,23 @@
+[Unit]
+# THE FLEET SWEEP -- A11-735. Wakes the boxes that do not answer (the magic packet), reads every box's /health, and writes
+# `/var/lib/a11y-fleet-sweep/since.json`: per box, since when it has been unreachable and since when it has been ready but off `deploy-pins.json`. `fleet:status`
+# reads that record and prints a line for a box over 24 h unreachable or 2 h off the build, with the action; `fleet:status --json` carries it as `since`.
+# It installs nothing and runs no play, so `no-scheduled-install.test.ts` lets this unit run. The timer fires every 15 minutes and the program asks whether a sweep
+# is due (none yet, a day old, or a fleet job ended since), so nearly every firing exits within a second. Installed by `fleet-sweep-schedule.yml`.
+Description=a11y: wake silent boxes, read the fleet, and record how long each has been unreachable or off the build
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/control
+# Created by systemd outside every checkout, so `reset-checkout.yml` cannot take the record.
+StateDirectory=a11y-fleet-sweep
+# The loader is a host fact, named by absolute path, as `a11y-fleet-auto-off.service` does: the file is TypeScript and `/usr/bin/node` strips types only from 24.
+ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts
+# The checkout follows `main` first, with no `-`, as the drift unit's: a sweep must not compare boxes with a manifest the fleet has left. Not while a play that
+# moves control's checkout is running: that branch exits 0 and leaves the checkout alone. `--ff-only`, never a checkout.
+ExecStartPre=/bin/sh -c 'playing=$$(systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
+    a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
+    a11y-fleet-recover.service a11y-fleet-os-rollback.service) && \
+  { test -z "$$playing" || { echo "follow main: a play is running ($$playing), checkout left alone"; exit 0; }; } && \
+  { find .git/FETCH_HEAD -mmin -1 2>/dev/null | grep -q . || git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main; } && \
+  git merge --ff-only --quiet origin/main'

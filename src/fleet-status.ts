@@ -69,6 +69,8 @@ import { normaliseMac } from "./fleet-discover.ts";
 // #3242: where each worker is and whether it is on, from the switch's read-only SNMP. Never throws.
 import { readSwitchLive } from "./fleet-switch.ts";
 import { main as fleetCli, realDeps as fleetCliDeps } from "./fleet-jobs/cli.ts";
+import { readSinceLive, sinceReport, sinceReportLines } from "./fleet-since.ts";
+import type { SinceRead } from "./fleet-since.ts";
 import { parseTrials, readTrialsCommand, trialLines, trialStatuses } from "./fleet-trials.ts";
 import type { OwnerJob, TrialRecord } from "./fleet-trials.ts";
 
@@ -1357,6 +1359,8 @@ export async function fleetStatus(deps?: {
         /** An owner's fleet jobs, or null when the job service cannot be asked. */
         ownerJobs?: (owner: string) => OwnerJob[] | null | Promise<OwnerJob[] | null>;
         now?: () => number;
+        /** The sweep's record of how long each box has been unreachable or off the build (A11-735). Absent, it is read from the control plane. */
+        sinceRead?: () => SinceRead | Promise<SinceRead>;
     }) {
   const workers = (deps?.workers ?? fleetToProbe)();
   const probe = deps?.probe ?? probeWorker;
@@ -1374,6 +1378,8 @@ export async function fleetStatus(deps?: {
   const switchReading = await (deps?.switchRead ?? readSwitchLive)(workers);
   const expectation = await expectationOf(deps?.expected ?? readExpectedFleet);
   const trials = await trialsOf(deps);
+  const drift = driftOf(probes, expectation);
+  const since = sinceReport(await (deps?.sinceRead ?? readSinceLive)(), { rows, drift }, new Date((deps?.now ?? Date.now)()));
   const guests = probes
     .filter((p) => p.reachable)
     // `policy: undefined`, not null. `fleetConsistency` takes `policy?: Record<string, unknown>` -- an
@@ -1407,7 +1413,7 @@ export async function fleetStatus(deps?: {
   const verdict = consistencyVerdict({ consistent, compared, total: workers.length, mismatches, rows,
     fields, reportedOnly });
   return { rows, linkLayer, switch: switchReading, comparedAgree: consistent, verdict, mismatches, codes, compared, fields,
-    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift: driftOf(probes, expectation), trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, reachable: guests.length, total: workers.length,
+    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift, since, trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, reachable: guests.length, total: workers.length,
     // DEPRECATED, kept one release for scripts reading `fleet:status --json` from outside this repo.
     //
     // Removing it outright fails SILENTLY: `undefined` is falsy, so `if (status.consistent)` would read
@@ -1515,6 +1521,7 @@ async function main() {
     process.stdout.write(buildSplitAdvice(status.buildSplit));
     for (const line of status.drift.lines) process.stdout.write(`  ${line}\n`);
     process.stdout.write(driftAdvice(status.drift, status.buildSplit));
+    for (const line of sinceReportLines(status.since, new Date())) process.stdout.write(`  ${line}\n`);
     for (const line of status.trialLines) process.stdout.write(`  ${line}\n`);
     const degraded = degradedAdvice(status.rows);
     if (degraded) process.stdout.write(degraded);

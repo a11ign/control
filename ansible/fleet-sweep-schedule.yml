@@ -1,0 +1,68 @@
+---
+# Install the fleet sweep timer on the control plane (A11-735).
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-sweep-schedule.yml
+#
+# The timer fires every 15 minutes; `src/fleet-sweep.ts` decides whether a sweep is due (none yet, a day old, or a fleet job ended since). A sweep wakes the
+# boxes that do not answer, reads the fleet, and writes `/var/lib/a11y-fleet-sweep/since.json`, which `fleet:status` reads. It installs nothing on any box.
+# The shape is `auto-off-schedule.yml`'s: the localhost precondition, copy the pair, reload only on a change, enable and start, read back.
+- name: The control plane must be in the inventory before anything claims to have run
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The control plane must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_control
+        inventory_group_noun: control plane
+
+    - name: The control-plane key must be supplied
+      ansible.builtin.include_tasks: tasks/require-control-plane-key.yml
+
+- name: Install and enable the fleet sweep timer on the control plane (A11-735)
+  hosts: a11y_control
+  gather_facts: false
+  vars:
+    sweep_timer_units:
+      - a11y-fleet-sweep.timer
+      - a11y-fleet-sweep.service
+
+  tasks:
+    - name: Install the unit files
+      ansible.builtin.copy:
+        src: "files/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ sweep_timer_units }}"
+      register: sweep_units_installed
+
+    - name: Pick up any unit that changed
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: sweep_units_installed.results | selectattr('changed') | list | length > 0
+
+    - name: Enable and start the timer
+      ansible.builtin.systemd:
+        name: a11y-fleet-sweep.timer
+        state: started
+        enabled: true
+
+    # Read back over systemd's own view: the timer must be listed with a next firing.
+    - name: Read the timer's own state back
+      ansible.builtin.command:
+        argv: [systemctl, list-timers, a11y-fleet-sweep.timer, --no-legend]
+      register: sweep_timer_listed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: The timer must be listed with a next firing
+      ansible.builtin.assert:
+        that:
+          - "'a11y-fleet-sweep.timer' in sweep_timer_listed.stdout"
+        fail_msg: >-
+          `systemctl list-timers a11y-fleet-sweep.timer` on {{ inventory_hostname }} must list the timer (A11-735).
+          Got: {{ sweep_timer_listed.stdout }}
+        success_msg: "a11y-fleet-sweep.timer is installed, enabled and scheduled"
