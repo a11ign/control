@@ -1,0 +1,3190 @@
+{
+  "workerVersion": "0.22.13",
+  "job": "fj-20261219T091022Z-30d01d",
+  "status": {
+    "id": "fj-20261219T091022Z-30d01d",
+    "label": "A11-724",
+    "state": "done",
+    "trial": {
+      "layer": "nvda-worker",
+      "package": "@a11ign/screenreader-worker",
+      "version": "0.22.13",
+      "code": "2d23761c8586acb1"
+    },
+    "selfAgreement": {
+      "overall": {
+        "agreed": 13378,
+        "units": 13431,
+        "rate": 0.9960539051448143
+      },
+      "channels": {
+        "headings": {
+          "agreed": 1107,
+          "units": 1108,
+          "rate": 0.9990974729241877
+        },
+        "landmarks": {
+          "agreed": 454,
+          "units": 456,
+          "rate": 0.9956140350877193
+        },
+        "formFields": {
+          "agreed": 882,
+          "units": 891,
+          "rate": 0.98989898989899
+        },
+        "graphics": {
+          "agreed": 936,
+          "units": 940,
+          "rate": 0.9957446808510638
+        },
+        "links": {
+          "agreed": 4348,
+          "units": 4359,
+          "rate": 0.9974764854324386
+        },
+        "lists": {
+          "agreed": 484,
+          "units": 485,
+          "rate": 0.9979381443298969
+        },
+        "focusOrder": {
+          "agreed": 5167,
+          "units": 5192,
+          "rate": 0.9951848998459168
+        }
+      },
+      "causes": [
+        {
+          "cause": "other",
+          "channel": "focusOrder",
+          "units": 24
+        },
+        {
+          "cause": "other",
+          "channel": "links",
+          "units": 11
+        },
+        {
+          "cause": "other",
+          "channel": "formFields",
+          "units": 5
+        },
+        {
+          "cause": "other",
+          "channel": "graphics",
+          "units": 3
+        },
+        {
+          "cause": "state-words",
+          "channel": "formFields",
+          "units": 2,
+          "word": "selected"
+        },
+        {
+          "cause": "order-only",
+          "channel": "formFields",
+          "units": 2
+        },
+        {
+          "cause": "other",
+          "channel": "landmarks",
+          "units": 2
+        },
+        {
+          "cause": "cap-walk",
+          "channel": "focusOrder",
+          "units": 1
+        },
+        {
+          "cause": "order-only",
+          "channel": "graphics",
+          "units": 1
+        },
+        {
+          "cause": "other",
+          "channel": "headings",
+          "units": 1
+        },
+        {
+          "cause": "other",
+          "channel": "lists",
+          "units": 1
+        }
+      ],
+      "pagesCompared": 61,
+      "notCompared": [
+        {
+          "page": "http://192.168.1.108:18116/",
+          "reason": "0 of 2 passes usable (capture failed)"
+        },
+        {
+          "page": "http://192.168.1.108:18133/",
+          "reason": "1 of 2 passes usable (capture failed)"
+        },
+        {
+          "page": "http://192.168.1.108:18143/",
+          "reason": "0 of 2 passes usable (capture failed)"
+        },
+        {
+          "page": "http://192.168.1.108:18149/",
+          "reason": "0 of 2 passes usable (capture failed)"
+        }
+      ],
+      "pages": [
+        {
+          "page": "http://192.168.1.108:18100/",
+          "overall": {
+            "agreed": 177,
+            "units": 177,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 17,
+              "units": 17,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 16,
+              "units": 16,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 51,
+              "units": 51,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 66,
+              "units": 66,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18101/",
+          "overall": {
+            "agreed": 139,
+            "units": 139,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 17,
+              "units": 17,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 20,
+              "units": 20,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 17,
+              "units": 17,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 47,
+              "units": 47,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 24,
+              "units": 24,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18102/",
+          "overall": {
+            "agreed": 182,
+            "units": 182,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 27,
+              "units": 27,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 39,
+              "units": 39,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 76,
+              "units": 76,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18103/",
+          "overall": {
+            "agreed": 194,
+            "units": 194,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 66,
+              "units": 66,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 76,
+              "units": 76,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18104/",
+          "overall": {
+            "agreed": 154,
+            "units": 154,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 19,
+              "units": 19,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 46,
+              "units": 46,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 60,
+              "units": 60,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18105/",
+          "overall": {
+            "agreed": 57,
+            "units": 57,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 20,
+              "units": 20,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "focusOrder": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18106/",
+          "overall": {
+            "agreed": 199,
+            "units": 199,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 18,
+              "units": 18,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 53,
+              "units": 53,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 97,
+              "units": 97,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18107/",
+          "overall": {
+            "agreed": 338,
+            "units": 341,
+            "rate": 0.9912023460410557
+          },
+          "channels": {
+            "headings": {
+              "agreed": 39,
+              "units": 39,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 24,
+              "units": 24,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 29,
+              "units": 29,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 105,
+              "units": 106,
+              "rate": 0.9905660377358491
+            },
+            "lists": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 125,
+              "units": 127,
+              "rate": 0.984251968503937
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18108/",
+          "overall": {
+            "agreed": 177,
+            "units": 177,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 35,
+              "units": 35,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 102,
+              "units": 102,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18109/",
+          "overall": {
+            "agreed": 227,
+            "units": 229,
+            "rate": 0.9912663755458515
+          },
+          "channels": {
+            "headings": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 13,
+              "units": 14,
+              "rate": 0.9285714285714286
+            },
+            "graphics": {
+              "agreed": 23,
+              "units": 23,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 77,
+              "units": 77,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 89,
+              "units": 90,
+              "rate": 0.9888888888888889
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18110/",
+          "overall": {
+            "agreed": 204,
+            "units": 204,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 23,
+              "units": 23,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 76,
+              "units": 76,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 78,
+              "units": 78,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18111/",
+          "overall": {
+            "agreed": 132,
+            "units": 132,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 43,
+              "units": 43,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 50,
+              "units": 50,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18112/",
+          "overall": {
+            "agreed": 464,
+            "units": 464,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 27,
+              "units": 27,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 116,
+              "units": 116,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 145,
+              "units": 145,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields",
+            "graphics",
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18113/",
+          "overall": {
+            "agreed": 196,
+            "units": 196,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 66,
+              "units": 66,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 81,
+              "units": 81,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18114/",
+          "overall": {
+            "agreed": 358,
+            "units": 366,
+            "rate": 0.9781420765027322
+          },
+          "channels": {
+            "headings": {
+              "agreed": 44,
+              "units": 44,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 27,
+              "units": 28,
+              "rate": 0.9642857142857143
+            },
+            "formFields": {
+              "agreed": 34,
+              "units": 38,
+              "rate": 0.8947368421052632
+            },
+            "graphics": {
+              "agreed": 17,
+              "units": 17,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 79,
+              "units": 81,
+              "rate": 0.9753086419753086
+            },
+            "lists": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 149,
+              "units": 150,
+              "rate": 0.9933333333333333
+            }
+          },
+          "incomplete": [
+            "headings",
+            "landmarks",
+            "formFields",
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18115/",
+          "overall": {
+            "agreed": 304,
+            "units": 304,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 18,
+              "units": 18,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 95,
+              "units": 95,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "headings",
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18117/",
+          "overall": {
+            "agreed": 416,
+            "units": 416,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 53,
+              "units": 53,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 51,
+              "units": 51,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 111,
+              "units": 111,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 30,
+              "units": 30,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "headings",
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18118/",
+          "overall": {
+            "agreed": 274,
+            "units": 274,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 64,
+              "units": 64,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 32,
+              "units": 32,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 80,
+              "units": 80,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 88,
+              "units": 88,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18120/",
+          "overall": {
+            "agreed": 148,
+            "units": 148,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 23,
+              "units": 23,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 56,
+              "units": 56,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 51,
+              "units": 51,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18121/",
+          "overall": {
+            "agreed": 111,
+            "units": 111,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 25,
+              "units": 25,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 45,
+              "units": 45,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18122/",
+          "overall": {
+            "agreed": 156,
+            "units": 156,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 19,
+              "units": 19,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 43,
+              "units": 43,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 57,
+              "units": 57,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18123/",
+          "overall": {
+            "agreed": 359,
+            "units": 359,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 31,
+              "units": 31,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 42,
+              "units": 42,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 130,
+              "units": 130,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18124/",
+          "overall": {
+            "agreed": 146,
+            "units": 148,
+            "rate": 0.9864864864864865
+          },
+          "channels": {
+            "headings": {
+              "agreed": 23,
+              "units": 23,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 56,
+              "units": 56,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 49,
+              "units": 51,
+              "rate": 0.9607843137254902
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18125/",
+          "overall": {
+            "agreed": 154,
+            "units": 154,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 25,
+              "units": 25,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 22,
+              "units": 22,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 49,
+              "units": 49,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 35,
+              "units": 35,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18128/forms-instructions-and-publications",
+          "overall": {
+            "agreed": 270,
+            "units": 270,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 97,
+              "units": 97,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 113,
+              "units": 113,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18129/safety/recalls-market-withdrawals-safety-alerts",
+          "overall": {
+            "agreed": 130,
+            "units": 131,
+            "rate": 0.9923664122137404
+          },
+          "channels": {
+            "headings": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 18,
+              "units": 18,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 60,
+              "units": 60,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 25,
+              "units": 26,
+              "rate": 0.9615384615384616
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18130/findapark/index.htm",
+          "overall": {
+            "agreed": 176,
+            "units": 176,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 17,
+              "units": 17,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 17,
+              "units": 17,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 19,
+              "units": 19,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 48,
+              "units": 48,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 60,
+              "units": 60,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18131/en/services/taxes.html",
+          "overall": {
+            "agreed": 196,
+            "units": 196,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 32,
+              "units": 32,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 58,
+              "units": 58,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 80,
+              "units": 80,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18132/",
+          "overall": {
+            "agreed": 207,
+            "units": 208,
+            "rate": 0.9951923076923077
+          },
+          "channels": {
+            "headings": {
+              "agreed": 29,
+              "units": 29,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 13,
+              "units": 14,
+              "rate": 0.9285714285714286
+            },
+            "formFields": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 74,
+              "units": 74,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 68,
+              "units": 68,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields",
+            "links",
+            "lists"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18134/programmes",
+          "overall": {
+            "agreed": 120,
+            "units": 120,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 36,
+              "units": 36,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 44,
+              "units": 44,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18135/search/",
+          "overall": {
+            "agreed": 263,
+            "units": 263,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 45,
+              "units": 45,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 63,
+              "units": 63,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields",
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18137/ebooks/",
+          "overall": {
+            "agreed": 84,
+            "units": 84,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 23,
+              "units": 23,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 37,
+              "units": 37,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18139/home.html",
+          "overall": {
+            "agreed": 184,
+            "units": 200,
+            "rate": 0.92
+          },
+          "channels": {
+            "headings": {
+              "agreed": 18,
+              "units": 18,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 33,
+              "units": 33,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 50,
+              "units": 50,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 62,
+              "units": 78,
+              "rate": 0.7948717948717948
+            }
+          },
+          "incomplete": [
+            "formFields"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18140/gb/en",
+          "overall": {
+            "agreed": 145,
+            "units": 145,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 98,
+              "units": 98,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "focusOrder": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18141/savings",
+          "overall": {
+            "agreed": 210,
+            "units": 210,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 31,
+              "units": 31,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 57,
+              "units": 57,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 81,
+              "units": 81,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18142/",
+          "overall": {
+            "agreed": 147,
+            "units": 147,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 75,
+              "units": 75,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 36,
+              "units": 36,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18144/",
+          "overall": {
+            "agreed": 449,
+            "units": 449,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 52,
+              "units": 52,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 35,
+              "units": 35,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 71,
+              "units": 71,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 109,
+              "units": 109,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 18,
+              "units": 18,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "headings",
+            "formFields",
+            "graphics",
+            "links",
+            "lists"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18145/",
+          "overall": {
+            "agreed": 244,
+            "units": 244,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 34,
+              "units": 34,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 84,
+              "units": 84,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 102,
+              "units": 102,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18146/newshour/",
+          "overall": {
+            "agreed": 312,
+            "units": 312,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 115,
+              "units": 115,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18148/worldclock/",
+          "overall": {
+            "agreed": 304,
+            "units": 304,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 113,
+              "units": 113,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18150/",
+          "overall": {
+            "agreed": 138,
+            "units": 138,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 46,
+              "units": 46,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 54,
+              "units": 54,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18151/search?q=parser",
+          "overall": {
+            "agreed": 160,
+            "units": 160,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "links": {
+              "agreed": 43,
+              "units": 43,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 20,
+              "units": 20,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 63,
+              "units": 63,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18153/",
+          "overall": {
+            "agreed": 158,
+            "units": 158,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 16,
+              "units": 16,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 49,
+              "units": 49,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 57,
+              "units": 57,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18155/",
+          "overall": {
+            "agreed": 161,
+            "units": 170,
+            "rate": 0.9470588235294117
+          },
+          "channels": {
+            "headings": {
+              "agreed": 3,
+              "units": 4,
+              "rate": 0.75
+            },
+            "landmarks": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 25,
+              "units": 29,
+              "rate": 0.8620689655172413
+            },
+            "graphics": {
+              "agreed": 22,
+              "units": 22,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 51,
+              "units": 54,
+              "rate": 0.9444444444444444
+            },
+            "lists": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 39,
+              "units": 40,
+              "rate": 0.975
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18156/",
+          "overall": {
+            "agreed": 269,
+            "units": 269,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 27,
+              "units": 27,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 93,
+              "units": 93,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 110,
+              "units": 110,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "formFields"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18157/",
+          "overall": {
+            "agreed": 164,
+            "units": 164,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 64,
+              "units": 64,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 70,
+              "units": 70,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18158/",
+          "overall": {
+            "agreed": 182,
+            "units": 182,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "links": {
+              "agreed": 73,
+              "units": 73,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 79,
+              "units": 79,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18160/",
+          "overall": {
+            "agreed": 314,
+            "units": 314,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 33,
+              "units": 33,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 12,
+              "units": 12,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 17,
+              "units": 17,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 21,
+              "units": 21,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 100,
+              "units": 100,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 118,
+              "units": 118,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18163/",
+          "overall": {
+            "agreed": 196,
+            "units": 196,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 28,
+              "units": 28,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 16,
+              "units": 16,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 53,
+              "units": 53,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 82,
+              "units": 82,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18164/",
+          "overall": {
+            "agreed": 180,
+            "units": 180,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 70,
+              "units": 70,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 71,
+              "units": 71,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18166/",
+          "overall": {
+            "agreed": 371,
+            "units": 371,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 16,
+              "units": 16,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 41,
+              "units": 41,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 140,
+              "units": 140,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18167/",
+          "overall": {
+            "agreed": 296,
+            "units": 296,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 25,
+              "units": 25,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 22,
+              "units": 22,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 103,
+              "units": 103,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 127,
+              "units": 127,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18170/",
+          "overall": {
+            "agreed": 131,
+            "units": 140,
+            "rate": 0.9357142857142857
+          },
+          "channels": {
+            "headings": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 21,
+              "units": 21,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 4,
+              "units": 8,
+              "rate": 0.5
+            },
+            "links": {
+              "agreed": 40,
+              "units": 43,
+              "rate": 0.9302325581395349
+            },
+            "lists": {
+              "agreed": 4,
+              "units": 5,
+              "rate": 0.8
+            },
+            "focusOrder": {
+              "agreed": 53,
+              "units": 54,
+              "rate": 0.9814814814814815
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18171/",
+          "overall": {
+            "agreed": 285,
+            "units": 285,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "landmarks": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "formFields": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "graphics": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 134,
+              "units": 134,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18173/",
+          "overall": {
+            "agreed": 386,
+            "units": 386,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 47,
+              "units": 47,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 63,
+              "units": 63,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 97,
+              "units": 97,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 16,
+              "units": 16,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "headings",
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18174/",
+          "overall": {
+            "agreed": 308,
+            "units": 310,
+            "rate": 0.9935483870967742
+          },
+          "channels": {
+            "headings": {
+              "agreed": 24,
+              "units": 24,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 11,
+              "units": 11,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 15,
+              "units": 15,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 87,
+              "units": 89,
+              "rate": 0.9775280898876404
+            },
+            "lists": {
+              "agreed": 13,
+              "units": 13,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 150,
+              "units": 150,
+              "rate": 1
+            }
+          },
+          "incomplete": [
+            "links"
+          ]
+        },
+        {
+          "page": "http://192.168.1.108:18176/",
+          "overall": {
+            "agreed": 310,
+            "units": 310,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 14,
+              "units": 14,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 5,
+              "units": 5,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 50,
+              "units": 50,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 95,
+              "units": 95,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 7,
+              "units": 7,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 133,
+              "units": 133,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18179/",
+          "overall": {
+            "agreed": 128,
+            "units": 128,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 1,
+              "units": 1,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 56,
+              "units": 56,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 57,
+              "units": 57,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18180/",
+          "overall": {
+            "agreed": 106,
+            "units": 106,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 27,
+              "units": 27,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 29,
+              "units": 29,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 9,
+              "units": 9,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 27,
+              "units": 27,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18181/",
+          "overall": {
+            "agreed": 137,
+            "units": 137,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 10,
+              "units": 10,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 2,
+              "units": 2,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 55,
+              "units": 55,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 0,
+              "units": 0,
+              "rate": null
+            },
+            "links": {
+              "agreed": 44,
+              "units": 44,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 6,
+              "units": 6,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 20,
+              "units": 20,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        },
+        {
+          "page": "http://192.168.1.108:18182/",
+          "overall": {
+            "agreed": 291,
+            "units": 291,
+            "rate": 1
+          },
+          "channels": {
+            "headings": {
+              "agreed": 21,
+              "units": 21,
+              "rate": 1
+            },
+            "landmarks": {
+              "agreed": 8,
+              "units": 8,
+              "rate": 1
+            },
+            "formFields": {
+              "agreed": 31,
+              "units": 31,
+              "rate": 1
+            },
+            "graphics": {
+              "agreed": 3,
+              "units": 3,
+              "rate": 1
+            },
+            "links": {
+              "agreed": 91,
+              "units": 91,
+              "rate": 1
+            },
+            "lists": {
+              "agreed": 4,
+              "units": 4,
+              "rate": 1
+            },
+            "focusOrder": {
+              "agreed": 133,
+              "units": 133,
+              "rate": 1
+            }
+          },
+          "incomplete": []
+        }
+      ],
+      "incomplete": {
+        "units": 55,
+        "share": 0.004078303425774877,
+        "channels": {
+          "headings": {
+            "units": 7,
+            "pages": 5
+          },
+          "landmarks": {
+            "units": 0,
+            "pages": 1
+          },
+          "formFields": {
+            "units": 4,
+            "pages": 11
+          },
+          "graphics": {
+            "units": 8,
+            "pages": 2
+          },
+          "links": {
+            "units": 34,
+            "pages": 14
+          },
+          "lists": {
+            "units": 2,
+            "pages": 2
+          },
+          "focusOrder": {
+            "units": 0,
+            "pages": 0
+          }
+        },
+        "pages": [
+          {
+            "page": "http://192.168.1.108:18144/",
+            "channels": [
+              "headings",
+              "formFields",
+              "graphics",
+              "links",
+              "lists"
+            ],
+            "units": 18
+          },
+          {
+            "page": "http://192.168.1.108:18114/",
+            "channels": [
+              "headings",
+              "landmarks",
+              "formFields",
+              "links"
+            ],
+            "units": 8
+          },
+          {
+            "page": "http://192.168.1.108:18115/",
+            "channels": [
+              "headings",
+              "links"
+            ],
+            "units": 8
+          },
+          {
+            "page": "http://192.168.1.108:18112/",
+            "channels": [
+              "formFields",
+              "graphics",
+              "links"
+            ],
+            "units": 4
+          },
+          {
+            "page": "http://192.168.1.108:18132/",
+            "channels": [
+              "formFields",
+              "links",
+              "lists"
+            ],
+            "units": 3
+          },
+          {
+            "page": "http://192.168.1.108:18117/",
+            "channels": [
+              "headings",
+              "links"
+            ],
+            "units": 2
+          },
+          {
+            "page": "http://192.168.1.108:18135/search/",
+            "channels": [
+              "formFields",
+              "links"
+            ],
+            "units": 2
+          },
+          {
+            "page": "http://192.168.1.108:18146/newshour/",
+            "channels": [
+              "links"
+            ],
+            "units": 2
+          },
+          {
+            "page": "http://192.168.1.108:18166/",
+            "channels": [
+              "links"
+            ],
+            "units": 2
+          },
+          {
+            "page": "http://192.168.1.108:18174/",
+            "channels": [
+              "links"
+            ],
+            "units": 2
+          },
+          {
+            "page": "http://192.168.1.108:18123/",
+            "channels": [
+              "links"
+            ],
+            "units": 1
+          },
+          {
+            "page": "http://192.168.1.108:18148/worldclock/",
+            "channels": [
+              "links"
+            ],
+            "units": 1
+          },
+          {
+            "page": "http://192.168.1.108:18156/",
+            "channels": [
+              "formFields"
+            ],
+            "units": 1
+          },
+          {
+            "page": "http://192.168.1.108:18173/",
+            "channels": [
+              "headings",
+              "links"
+            ],
+            "units": 1
+          },
+          {
+            "page": "http://192.168.1.108:18101/",
+            "channels": [
+              "formFields"
+            ],
+            "units": 0
+          },
+          {
+            "page": "http://192.168.1.108:18128/forms-instructions-and-publications",
+            "channels": [
+              "formFields"
+            ],
+            "units": 0
+          },
+          {
+            "page": "http://192.168.1.108:18139/home.html",
+            "channels": [
+              "formFields"
+            ],
+            "units": 0
+          },
+          {
+            "page": "http://192.168.1.108:18140/gb/en",
+            "channels": [
+              "formFields"
+            ],
+            "units": 0
+          },
+          {
+            "page": "http://192.168.1.108:18141/savings",
+            "channels": [
+              "formFields"
+            ],
+            "units": 0
+          },
+          {
+            "page": "http://192.168.1.108:18171/",
+            "channels": [
+              "links"
+            ],
+            "units": 0
+          }
+        ]
+      }
+    }
+  }
+}
