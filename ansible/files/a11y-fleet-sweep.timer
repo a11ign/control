@@ -1,0 +1,14 @@
+[Unit]
+# A11-735: ASKS EVERY 15 MINUTES WHETHER A FLEET SWEEP IS DUE. The program (`src/fleet-sweep.ts`) sweeps when none has run, the last was a day ago, or a fleet job
+# ended since; otherwise it prints `not due` and exits. That is how "daily, and after every fleet job" is met without editing the job service.
+Description=a11y: ask every 15 minutes whether a fleet sweep is due
+
+[Timer]
+# At :05, :20, :35 and :50: clear of the :17, :23, :37 and :47 timers and of the daily freeze (04:11). `Persistent=true` runs a firing the host slept through.
+OnCalendar=*-*-* *:05/15:00
+Persistent=true
+AccuracySec=1min
+Unit=a11y-fleet-sweep.service
+
+[Install]
+WantedBy=timers.target

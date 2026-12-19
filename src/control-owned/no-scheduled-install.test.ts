@@ -34,6 +34,8 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
     why: "The daily freeze, booked (A11-244): it takes a lease on each box, then runs `ansible-playbook freeze.yml --limit <boxes>` (the freeze, then the Copilot eviction, which installs nothing) and nothing else. The test below reads its source and refuses any other program or playbook (reading 2 covers freeze.yml itself)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-drift\.ts --record$/,
     why: "The hourly drift check: it asks each box's /health what it runs, compares that with deploy-pins.json and writes runs/fleet-drift.json. It reads; `fleet-drift.ts` starts no process and runs no play (the test below reads it)." },
+  { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-sweep\.ts$/,
+    why: "The fleet sweep (A11-735): it wakes a silent box with the unauthenticated magic packet, reads /health and writes /var/lib/a11y-fleet-sweep/since.json; the wake also refreshes the wake proof auto-off reads, as fleet:wake does. It starts no process and runs no play (the test below reads it)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-auto-off\.ts --apply$/,
     why: "Powers an idle worker off through sleep.yml. A shutdown, never an install." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/gate-heartbeat\.ts$/,
@@ -47,7 +49,7 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
 /** The commands a unit's follow-main and skip-condition steps may run: they read systemd and move control's own checkout, and install nothing on a box. */
 const ALLOWED_GUARDS: Array<{ command: RegExp; why: string }> = [
   { command: /^-?\/usr\/bin\/systemctl (reset-failed|stop) a11y-job-corpus-snapshot$/, why: "Clears the corpus snapshot's own lab job before it is dispatched again." },
-  { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
+  { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ systemctl list-units [^|]*echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [^|]*fleet-sweep\.ts --play-guard'$|\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
     why: "Follows main with git fetch and merge --ff-only, after asking systemd whether a play is running. It moves control's checkout, never a box." },
 ];
 
@@ -163,6 +165,26 @@ test("the freeze unit runs the wrapper, from the same working directory and unde
   assert.match(unit, /^WorkingDirectory=\/root\/control\/ansible$/m);
   assert.match(unit.replace(/\s*\\\n\s*/g, " "), /^ExecCondition=.*a11y-fleet-patch\.service/m);
   assert.match(unit, /^TimeoutStartSec=7h$/m, "the unit is bounded a little over the wrapper's 6-hour wait");
+});
+
+test("the fleet sweep wakes and READS: its program starts no process and runs no play, and its unit and timer are the ones the plan names", () => {
+  const program = read("src/fleet-sweep.ts").replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((line) => !line.trimStart().startsWith("//")).join("\n");
+  assert.doesNotMatch(program, /child_process|spawn|execFile|ansible|systemctl|\bssh\b/, "fleet-sweep.ts must not run anything");
+  const unit = read("ansible/files/a11y-fleet-sweep.service");
+  assert.deepEqual(execsOf(unit).filter(({ key }) => key === "ExecStart").map(({ command }) => command),
+    ["/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts"]);
+  assert.match(unit, /^StateDirectory=a11y-fleet-sweep$/m);
+  const flat = unit.replace(/\s*\\\n\s*/g, " ");
+  assert.match(flat, /^ExecStartPre=.*git merge --ff-only/m, "it follows main first");
+  assert.doesNotMatch(flat, /^ExecStartPre=.*exit 0/m, "an ExecStartPre that exits 0 does not skip a oneshot");
+  const condition = flat.match(/^ExecCondition=.*$/m)?.[0] ?? "";
+  for (const play of ["deploy", "provision-role", "patch", "freeze", "freeze-proof", "recover", "os-rollback"]) {
+    assert.ok(condition.includes(`a11y-fleet-${play}.service`), `the running-play guard is an ExecCondition naming ${play}`);
+  }
+  assert.match(condition, /echo "list-units-exit:\$\$\?".*fleet-sweep\.ts --play-guard/, "the condition hands the list and its exit status to the tested guard");
+  assert.match(read("ansible/files/a11y-fleet-sweep.timer"), /^OnCalendar=\*-\*-\* \*:05\/15:00$/m, "every 15 minutes, at :05, :20, :35 and :50");
+  const derived = deriveShippedUnits({ playbooks: () => readdirSync(ANSIBLE).filter((name) => name.endsWith(".yml")).map((name) => read(`ansible/${name}`)) });
+  assert.ok("units" in derived && derived.units.includes("a11y-fleet-sweep.timer") && derived.units.includes("a11y-fleet-sweep.service"), "control-unit-drift derives the pair as shipped");
 });
 
 test("control-unit-drift derives the freeze and drift pairs as shipped, and the patch window's names as NOT shipped", () => {

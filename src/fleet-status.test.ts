@@ -1,6 +1,7 @@
 // `fleet:status` answers "what are my boxes doing", so the tests are about the states it must keep
 // APART. A status table that shows a dying worker as healthy, or a missing one as idle, is worse than no
 // table at all — it is the "two states reported as one" shape this project keeps paying for.
+import { readSinceLive, SINCE_ABSENT } from "./fleet-since.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -1781,4 +1782,54 @@ test("A11-731: a trial record that cannot be read is named, not read as no trial
   assert.deepEqual(status.trials, []);
   assert.equal(status.trialsUnread, "ssh exit 255");
   assert.match(status.trialLines[0]!, /^TRIAL records unread: ssh exit 255/);
+});
+
+// ---- A11-735: the sweep's record, carried by fleetStatus ------------------------------------------------------------------------------------------
+
+const SINCE_NOW = new Date("2026-12-19T12:00:00.000Z");
+const sinceDeps = (sinceRead: NonNullable<Parameters<typeof fleetStatus>[0]>["sinceRead"]) => ({
+  workers: () => [{ name: "a11y-worker-3", url: "http://192.0.2.3:8765" }],
+  probe: async (worker: { name: string; url: string; }) => ({ ...worker, reachable: false, error: "timed out" }),
+  linkRead: () => new Map(), macRead: () => new Map(), switchRead: () => ({ lines: [] }) as never,
+  expected: () => ({ Windows: "1", Edge: "2", NVDA: "3", "Worker code": "4" }),
+  trialsRead: () => ({ records: [] }), now: () => SINCE_NOW.getTime(), sinceRead,
+});
+
+test("A11-735: fleetStatus carries `since` with the overdue boxes, crossed with its own live reading", async () => {
+  const since = new Date(SINCE_NOW.getTime() - 53 * 3_600_000).toISOString();
+  const record = { version: 1 as const, sweptAt: SINCE_NOW.toISOString(), boxes: { "a11y-worker-3": { unreachableSince: since, offBuildSince: null, offBuildFields: [] } } };
+  const status = await fleetStatus(sinceDeps(() => ({ record })));
+  assert.equal(status.since.unread, null);
+  assert.equal(status.since.sweptAt, SINCE_NOW.toISOString());
+  assert.deepEqual(status.since.overdue.map(({ box, kind, hours }) => ({ box, kind, hours })), [{ box: "a11y-worker-3", kind: "unreachable", hours: 53 }]);
+  const answering = await fleetStatus({ ...sinceDeps(() => ({ record })), probe: async (worker) => ({ ...worker, reachable: true, health: { ready: true, busy: false } }) });
+  assert.deepEqual(answering.since.overdue, [], "negative control: the box answers now, so the record's three days name nothing");
+});
+
+test("A11-735: a record that is missing or unreadable is named in `unread`, never an empty healthy record", async () => {
+  const missing = await fleetStatus(sinceDeps(() => ({ missing: true })));
+  assert.deepEqual(missing.since, { sweptAt: null, boxes: {}, overdue: [], unread: "no sweep has run yet (a11y-fleet-sweep.timer)" });
+  const unreadable = await fleetStatus(sinceDeps(() => ({ unreadable: "the sweep record is not JSON: x" })));
+  assert.equal(unreadable.since.unread, "the sweep record is not JSON: x");
+  assert.deepEqual(unreadable.since.overdue, []);
+});
+
+test("A11-735: an existing zero-byte remote record reaches fleetStatus as unread, not as no sweep", async () => {
+  const fromTransport = (answer: string) => sinceDeps(() => readSinceLive(() => answer));
+  const empty = await fleetStatus(fromTransport(""));
+  assert.match(empty.since.unread ?? "", /empty/);
+  assert.notEqual(empty.since.unread, "no sweep has run yet (a11y-fleet-sweep.timer)");
+  const absent = await fleetStatus(fromTransport(`${SINCE_ABSENT}\n`));
+  assert.equal(absent.since.unread, "no sweep has run yet (a11y-fleet-sweep.timer)", "negative control: no file is a first run");
+});
+
+test("A11-735: the exit code ignores the record: an overdue box does not change exitCodeOf", async () => {
+  const since = new Date(SINCE_NOW.getTime() - 99 * 3_600_000).toISOString();
+  const record = { version: 1 as const, sweptAt: SINCE_NOW.toISOString(), boxes: { "a11y-worker-3": { unreachableSince: since, offBuildSince: null, offBuildFields: [] } } };
+  const withRecord = await fleetStatus({ ...sinceDeps(() => ({ record })), probe: async (worker) => ({ ...worker, reachable: true, health: { ready: true, busy: false } }) });
+  const without = await fleetStatus({ ...sinceDeps(() => ({ missing: true })), probe: async (worker) => ({ ...worker, reachable: true, health: { ready: true, busy: false } }) });
+  assert.equal(exitCodeOf(withRecord), exitCodeOf(without));
+  const silent = await fleetStatus(sinceDeps(() => ({ record })));
+  assert.equal(silent.since.overdue.length, 1);
+  assert.equal(exitCodeOf(silent), EXIT.NOTHING_ANSWERED, "an overdue unreachable box leaves the code at what nothing answering already was");
 });
