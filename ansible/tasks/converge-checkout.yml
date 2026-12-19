@@ -17,20 +17,21 @@
 - name: Fetch, clear tracked dirt, and read what the guest's checkout is
   # HEAD, whether the target descends from it, and whether HEAD is held by any `origin/*` ref. `$target` is resolved on the guest, so a hand run with
   # no `a11y_expected_commit` (which falls back to `origin/<ref>`) is decided on a commit and not on a name.
-  ansible.windows.win_shell: |
-    $ErrorActionPreference = "Stop"
-    function Run($what) { & git -c core.hooksPath=a11y-no-hooks @args; if ($LASTEXITCODE -ne 0) { throw "git $what failed with $LASTEXITCODE" } }
-    Run "fetch" fetch --quiet origin
-    # A WORKER IS AN APPLIANCE (see deploy.yml's history of this step): a modified TRACKED file is dirt, reported and cleared. Untracked files are never touched.
-    $dirty = git -c core.hooksPath=a11y-no-hooks status --porcelain --untracked-files=no
-    if ($dirty) { Write-Output "discarding local modifications on this guest:"; Write-Output $dirty; Run "checkout" checkout -- . }
-    $head = (git -c core.hooksPath=a11y-no-hooks rev-parse HEAD).Trim()
-    $target = (git -c core.hooksPath=a11y-no-hooks rev-parse --verify --quiet "{{ a11y_expected_commit | default('origin/' ~ (a11y_git_ref | default('main'))) }}^{commit}")
-    if ($LASTEXITCODE -ne 0 -or -not $target) { throw "{{ a11y_expected_commit | default('origin/' ~ (a11y_git_ref | default('main'))) }} is not a commit in this guest's repository after the fetch" }
-    git -c core.hooksPath=a11y-no-hooks merge-base --is-ancestor $head $target
-    $descends = ($LASTEXITCODE -eq 0)
-    $onOrigin = [bool](git -c core.hooksPath=a11y-no-hooks branch -r --contains $head)
-    @{ head = $head; target = $target.Trim(); targetDescendsFromHead = $descends; headOnOrigin = $onOrigin } | ConvertTo-Json -Compress
+  ansible.windows.win_shell:
+    cmd: |
+      $ErrorActionPreference = "Stop"
+      function Run($what) { & git -c core.hooksPath=a11y-no-hooks @args; if ($LASTEXITCODE -ne 0) { throw "git $what failed with $LASTEXITCODE" } }
+      Run "fetch" fetch --quiet origin
+      # A WORKER IS AN APPLIANCE (see deploy.yml's history of this step): a modified TRACKED file is dirt, reported and cleared. Untracked files are never touched.
+      $dirty = git -c core.hooksPath=a11y-no-hooks status --porcelain --untracked-files=no
+      if ($dirty) { Write-Output "discarding local modifications on this guest:"; Write-Output $dirty; Run "checkout" checkout -- . }
+      $head = (git -c core.hooksPath=a11y-no-hooks rev-parse HEAD).Trim()
+      $target = (git -c core.hooksPath=a11y-no-hooks rev-parse --verify --quiet "{{ a11y_expected_commit | default('origin/' ~ (a11y_git_ref | default('main'))) }}^{commit}")
+      if ($LASTEXITCODE -ne 0 -or -not $target) { throw "{{ a11y_expected_commit | default('origin/' ~ (a11y_git_ref | default('main'))) }} is not a commit in this guest's repository after the fetch" }
+      git -c core.hooksPath=a11y-no-hooks merge-base --is-ancestor $head $target
+      $descends = ($LASTEXITCODE -eq 0)
+      $onOrigin = [bool](git -c core.hooksPath=a11y-no-hooks branch -r --contains $head)
+      @{ head = $head; target = $target.Trim(); targetDescendsFromHead = $descends; headOnOrigin = $onOrigin } | ConvertTo-Json -Compress
   args:
     chdir: "{{ a11y_repo_path }}"
   register: checkout_read
@@ -72,22 +73,23 @@
   when: (converge_decision.stdout | from_json).move == 'converge'
 
 - name: Move the guest checkout to the commit
-  ansible.windows.win_shell: |
-    $ErrorActionPreference = "Stop"
-    # `-c core.hooksPath=` ON EVERY GUEST-SIDE GIT CALL, for deploy.yml's reason: a guest has no bash, and this repo's `post-checkout` hook is a bash script.
-    function Run($what) { & git -c core.hooksPath=a11y-no-hooks @args; if ($LASTEXITCODE -ne 0) { throw "git $what failed with $LASTEXITCODE" } }
-    {% if (converge_decision.stdout | from_json).move == 'converge' %}
-    # Detached first, because `branch --force` refuses the branch that is checked out. The branch is moved too, so the next deploy finds it where it expects it.
-    Run "checkout" -c advice.detachedHead=false checkout --quiet --detach {{ (checkout_read.stdout_lines | last | from_json).target }}
-    Run "branch" branch --force {{ a11y_git_ref | default('main') }} {{ (checkout_read.stdout_lines | last | from_json).target }}
-    Run "checkout" checkout --quiet {{ a11y_git_ref | default('main') }}
-    {% else %}
-    # --ff-only, so a guest that somebody committed on fails loudly here instead of silently diverging from the fleet (the reasoning, and the incident that
-    # showed `$LASTEXITCODE` is what makes it real, is in the history of this step: PowerShell does not abort on a failed NATIVE command).
-    Run "checkout" -c advice.detachedHead=false checkout --quiet {{ a11y_git_ref | default('main') }}
-    Run "merge" merge --ff-only --quiet {{ (checkout_read.stdout_lines | last | from_json).target }}
-    {% endif %}
-    git -c core.hooksPath=a11y-no-hooks rev-parse HEAD
+  ansible.windows.win_shell:
+    cmd: |
+      $ErrorActionPreference = "Stop"
+      # `-c core.hooksPath=` ON EVERY GUEST-SIDE GIT CALL, for deploy.yml's reason: a guest has no bash, and this repo's `post-checkout` hook is a bash script.
+      function Run($what) { & git -c core.hooksPath=a11y-no-hooks @args; if ($LASTEXITCODE -ne 0) { throw "git $what failed with $LASTEXITCODE" } }
+      {% if (converge_decision.stdout | from_json).move == 'converge' %}
+      # Detached first, because `branch --force` refuses the branch that is checked out. The branch is moved too, so the next deploy finds it where it expects it.
+      Run "checkout" -c advice.detachedHead=false checkout --quiet --detach {{ (checkout_read.stdout_lines | last | from_json).target }}
+      Run "branch" branch --force {{ a11y_git_ref | default('main') }} {{ (checkout_read.stdout_lines | last | from_json).target }}
+      Run "checkout" checkout --quiet {{ a11y_git_ref | default('main') }}
+      {% else %}
+      # --ff-only, so a guest that somebody committed on fails loudly here instead of silently diverging from the fleet (the reasoning, and the incident that
+      # showed `$LASTEXITCODE` is what makes it real, is in the history of this step: PowerShell does not abort on a failed NATIVE command).
+      Run "checkout" -c advice.detachedHead=false checkout --quiet {{ a11y_git_ref | default('main') }}
+      Run "merge" merge --ff-only --quiet {{ (checkout_read.stdout_lines | last | from_json).target }}
+      {% endif %}
+      git -c core.hooksPath=a11y-no-hooks rev-parse HEAD
   args:
     chdir: "{{ a11y_repo_path }}"
   register: guest_head

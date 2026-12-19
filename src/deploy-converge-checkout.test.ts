@@ -32,3 +32,15 @@ test("reset-checkout.yml is the only play that sets origin's URL, and the conver
   assert.doesNotMatch(read("tasks/converge-checkout.yml"), /set-url/);
   assert.doesNotMatch(read("deploy.yml"), /set-url/);
 });
+
+// A11-724: Ansible splits a free-form `win_shell: |` block as one argument string, so the apostrophes in the script's comments ("deploy.yml's",
+// "guest's") ended the load with "failed at splitting arguments" and every non-trial deploy failed before it touched a box. The script goes in `cmd:`.
+test("every win_shell task of the converge file passes its script as cmd:, never as a free-form string", () => {
+  const lines = read("tasks/converge-checkout.yml").split("\n");
+  const shells = lines.flatMap((line, index) => (/^\s*ansible\.windows\.win_shell:/.test(line) ? [index] : []));
+  assert.ok(shells.length >= 2, "the converge file runs two guest scripts");
+  for (const index of shells) {
+    assert.match(lines[index]!, /win_shell:\s*$/, `line ${index + 1}: nothing follows win_shell: on its line (a free-form string is split on quotes)`);
+    assert.match(lines[index + 1]!, /^\s+cmd:\s*\|/, `line ${index + 2}: the script is the cmd: parameter`);
+  }
+});
