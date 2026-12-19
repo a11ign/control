@@ -49,7 +49,7 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
 /** The commands a unit's follow-main and skip-condition steps may run: they read systemd and move control's own checkout, and install nothing on a box. */
 const ALLOWED_GUARDS: Array<{ command: RegExp; why: string }> = [
   { command: /^-?\/usr\/bin\/systemctl (reset-failed|stop) a11y-job-corpus-snapshot$/, why: "Clears the corpus snapshot's own lab job before it is dispatched again." },
-  { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ systemctl list-units [^|]*echo \"list-units-exit:\$\$\?\"; \} \| \/usr\/bin\/node [^|]*fleet-sweep\.ts --play-guard'$|\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
+  { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ systemctl list-units [^|]*echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [^|]*fleet-sweep\.ts --play-guard'$|\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
     why: "Follows main with git fetch and merge --ff-only, after asking systemd whether a play is running. It moves control's checkout, never a box." },
 ];
 
