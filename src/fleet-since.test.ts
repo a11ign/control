@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { advanceSince, overdueOf, sinceLines, readSinceLive, parseSinceRecord, sinceReport, sinceReportLines,
-  UNREACHABLE_OVERDUE_MS, OFF_BUILD_OVERDUE_MS, SWEEP_STALE_MS, SINCE_RECORD_PATH } from "./fleet-since.ts";
+  UNREACHABLE_OVERDUE_MS, OFF_BUILD_OVERDUE_MS, SWEEP_STALE_MS, SINCE_RECORD_PATH, SINCE_ABSENT } from "./fleet-since.ts";
 import type { SinceReading, SinceRecord } from "./fleet-since.ts";
 
 const T0 = new Date("2026-12-19T00:00:00.000Z");
@@ -114,13 +114,17 @@ test("the record holds no address", () => {
   assert.doesNotMatch(JSON.stringify(record), /192\.0\.2|http|:8765/);
 });
 
-test("readSinceLive: a record reads back; an empty answer is missing; non-JSON, a wrong version and a throwing transport are unreadable", () => {
+test("readSinceLive: a record reads back; only the absent-file sentinel is missing; an empty answer, non-JSON, a wrong version and a throwing transport are unreadable", () => {
   const record = advanceSince(null, reading({ "a11y-worker-3": "unreachable" }), T0);
   const seen: string[] = [];
   const ok = readSinceLive((command) => { seen.push(command); return JSON.stringify(record); });
   assert.deepEqual(ok, { record });
   assert.match(seen[0] ?? "", new RegExp(`cat ${SINCE_RECORD_PATH}`));
-  assert.deepEqual(readSinceLive(() => ""), { missing: true });
+  assert.match(seen[0] ?? "", new RegExp(SINCE_ABSENT));
+  assert.deepEqual(readSinceLive(() => `${SINCE_ABSENT}\n`), { missing: true });
+  const empty = readSinceLive(() => "");
+  assert.ok("unreadable" in empty && /empty/.test(empty.unreadable), "an existing zero-byte record is unreadable, not a first run");
+  assert.ok("unreadable" in readSinceLive(() => "\n"));
   assert.ok("unreadable" in readSinceLive(() => "not json {"));
   assert.ok("unreadable" in readSinceLive(() => JSON.stringify({ ...record, version: 2 })));
   assert.ok("unreadable" in readSinceLive(() => JSON.stringify({ version: 1, sweptAt: "x", boxes: {} })));

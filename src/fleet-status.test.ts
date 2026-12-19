@@ -1,6 +1,7 @@
 // `fleet:status` answers "what are my boxes doing", so the tests are about the states it must keep
 // APART. A status table that shows a dying worker as healthy, or a missing one as idle, is worse than no
 // table at all — it is the "two states reported as one" shape this project keeps paying for.
+import { readSinceLive, SINCE_ABSENT } from "./fleet-since.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -1811,6 +1812,15 @@ test("A11-735: a record that is missing or unreadable is named in `unread`, neve
   const unreadable = await fleetStatus(sinceDeps(() => ({ unreadable: "the sweep record is not JSON: x" })));
   assert.equal(unreadable.since.unread, "the sweep record is not JSON: x");
   assert.deepEqual(unreadable.since.overdue, []);
+});
+
+test("A11-735: an existing zero-byte remote record reaches fleetStatus as unread, not as no sweep", async () => {
+  const fromTransport = (answer: string) => sinceDeps(() => readSinceLive(() => answer));
+  const empty = await fleetStatus(fromTransport(""));
+  assert.match(empty.since.unread ?? "", /empty/);
+  assert.notEqual(empty.since.unread, "no sweep has run yet (a11y-fleet-sweep.timer)");
+  const absent = await fleetStatus(fromTransport(`${SINCE_ABSENT}\n`));
+  assert.equal(absent.since.unread, "no sweep has run yet (a11y-fleet-sweep.timer)", "negative control: no file is a first run");
 });
 
 test("A11-735: the exit code ignores the record: an overdue box does not change exitCodeOf", async () => {

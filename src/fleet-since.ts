@@ -24,6 +24,9 @@ import type { DriftField } from "./fleet-pins.ts";
 /** A literal: `fleet:status` on the agents host reads it over ssh, where `$STATE_DIRECTORY` does not exist. The unit's `StateDirectory=a11y-fleet-sweep` creates the directory outside every checkout. */
 export const SINCE_RECORD_PATH = "/var/lib/a11y-fleet-sweep/since.json";
 
+/** Printed by the remote read when the record file does not exist. */
+export const SINCE_ABSENT = "__A11_SINCE_ABSENT__";
+
 const HOUR_MS = 3_600_000;
 export const UNREACHABLE_OVERDUE_MS = 24 * HOUR_MS;
 export const OFF_BUILD_OVERDUE_MS = 2 * HOUR_MS;
@@ -158,9 +161,9 @@ const PLAIN_PATH = /^\/[\w./-]+$/;
 export function readSinceLive(transport: (command: string, options?: { capture?: boolean; }) => string = sshToControlPlane, path: string = SINCE_RECORD_PATH): SinceRead {
   try {
     if (!PLAIN_PATH.test(path)) throw new Error(`the sweep record path is not a plain absolute path: ${path}`);
-    // `cat` is guarded by `-f`, so no output is no file: that is a first run. An existing file that is empty is corruption (`parseSinceRecord`).
-    const text = transport(`if [ -f ${path} ]; then cat ${path}; fi`, { capture: true });
-    return text === "" ? { missing: true } : parseSinceRecord(text);
+    // The command prints a sentinel when there is no file, so an existing empty file (corruption) is told apart from a first run.
+    const text = transport(`if [ -f ${path} ]; then cat ${path}; else echo ${SINCE_ABSENT}; fi`, { capture: true });
+    return text.trim() === SINCE_ABSENT ? { missing: true } : parseSinceRecord(text);
   } catch (cause) {
     return { unreadable: `the sweep record could not be read: ${cause instanceof Error ? cause.message : String(cause)}` };
   }
