@@ -135,6 +135,12 @@ test("an unreadable previous record: exit 2, nothing woken or written, the file 
     assert.equal(readFileSync(path, "utf8"), "garbage");
     assert.deepEqual(h.woken, []);
     assert.equal("missing" in readSinceFile(join(dir, "none.json")), true, "negative control: no file is a first run, not a loss");
+    writeFileSync(path, "");
+    assert.ok("unreadable" in readSinceFile(path), "an existing empty file is corruption, not a first run");
+    const emptied = harness({ readings: [rows({ "a11y-worker-2": "unreachable" })], previous: () => readSinceFile(path) });
+    emptied.deps.write = (r) => writeSinceRecord(path, r);
+    assert.equal(await sweep(emptied.deps), 2);
+    assert.equal(readFileSync(path, "utf8"), "", "the empty file is left as it was");
     writeSinceRecord(path, record(ago(1)));
     assert.ok("record" in readSinceFile(path), "a written record reads back");
     assert.equal(existsSync(`${path}.${process.pid}.tmp`), false, "the temporary file was renamed away");

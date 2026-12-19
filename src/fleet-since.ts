@@ -133,7 +133,7 @@ function boxSinceOf(entry: unknown): BoxSince | null {
 
 /** The record out of its file's text, or why it is not one. Text that is not a version-1 record is never an empty record. */
 export function parseSinceRecord(text: string): SinceRead {
-  if (text.trim() === "") return { missing: true };
+  if (text.trim() === "") return { unreadable: "the sweep record is empty" };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -158,7 +158,9 @@ const PLAIN_PATH = /^\/[\w./-]+$/;
 export function readSinceLive(transport: (command: string, options?: { capture?: boolean; }) => string = sshToControlPlane, path: string = SINCE_RECORD_PATH): SinceRead {
   try {
     if (!PLAIN_PATH.test(path)) throw new Error(`the sweep record path is not a plain absolute path: ${path}`);
-    return parseSinceRecord(transport(`if [ -f ${path} ]; then cat ${path}; fi`, { capture: true }));
+    // `cat` is guarded by `-f`, so no output is no file: that is a first run. An existing file that is empty is corruption (`parseSinceRecord`).
+    const text = transport(`if [ -f ${path} ]; then cat ${path}; fi`, { capture: true });
+    return text === "" ? { missing: true } : parseSinceRecord(text);
   } catch (cause) {
     return { unreadable: `the sweep record could not be read: ${cause instanceof Error ? cause.message : String(cause)}` };
   }
