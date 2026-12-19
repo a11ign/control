@@ -1745,3 +1745,40 @@ test("A11-205: the advice names the manifest, never the newest build, and does n
   const together = await statusOver(fleetOf({ 2: { nvda: "2025.3" }, 3: { nvda: "2025.3" } }));
   assert.match(driftAdvice(together.drift, together.buildSplit), /NVDA: `npm run fleet:provision` installs/);
 });
+
+// A11-731: a trial has an owner and a start, and fleet:status names the boxes on a trial nobody owns.
+test("A11-731: fleet:status prints a TRIAL line per trial box, TRIAL ORPHANED for one nobody owns, and carries `trials` in its JSON", async () => {
+  const NOW = Date.parse("2026-12-19T12:00:00Z");
+  const ago = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
+  const trial = (box: string, owner: string, startedAt: string) => ({ box, owner, release: "@a11ign/screenreader-worker@0.19.0", code: "trialcode0019", core: "c".repeat(40), startedAt });
+  const workers = [2, 3, 4].map((n) => ({ name: `a11y-worker-${n}`, url: `http://a11y-worker-${n}:8765` }));
+  const status = await fleetStatus({
+    workers: () => workers,
+    probe: async (w) => fakeProbe(w.name, "ready"),
+    linkRead: () => new Map(),
+    now: () => NOW,
+    trialsRead: () => ({ records: [trial("a11y-worker-2", "A11-724", ago(30)), trial("a11y-worker-3", "A11-731", ago(30)), trial("a11y-worker-4", "A11-731", ago(1))] }),
+    ownerJobs: (owner) => (owner === "A11-724" ? [{ state: "done", finishedAt: ago(9) }] : [{ state: "running", finishedAt: null }]),
+  });
+  assert.deepEqual(status.trialLines, [
+    "TRIAL ORPHANED a11y-worker-2: A11-724 has had no fleet job for 9 h 0 min; put it back with pnpm run fleet:deploy",
+    `TRIAL a11y-worker-3: @a11ign/screenreader-worker@0.19.0 for A11-731 since ${ago(30)}`,
+    `TRIAL a11y-worker-4: @a11ign/screenreader-worker@0.19.0 for A11-731 since ${ago(1)}`,
+  ]);
+  const json = JSON.parse(JSON.stringify(status.trials));
+  assert.deepEqual(json.map((t: { box: string; owned: boolean }) => [t.box, t.owned]), [["a11y-worker-2", false], ["a11y-worker-3", true], ["a11y-worker-4", true]]);
+  assert.equal(json[0].unownedSince, ago(7), "the owner's last job ended 9 h ago, so ownership lapsed 2 h after that");
+  assert.equal(json[1].unownedSince, null);
+  assert.deepEqual(Object.keys(json[0]).filter((key) => ["box", "owner", "release", "startedAt", "owned", "unownedSince"].includes(key)).sort(), ["box", "owned", "owner", "release", "startedAt", "unownedSince"]);
+  assert.equal(status.trialsUnread, null);
+});
+
+test("A11-731: a trial record that cannot be read is named, not read as no trials", async () => {
+  const status = await fleetStatus({
+    workers: () => [{ name: "a11y-worker-2", url: "http://a11y-worker-2:8765" }], probe: async (w) => fakeProbe(w.name, "ready"), linkRead: () => new Map(),
+    trialsRead: () => ({ unreadable: "ssh exit 255" }),
+  });
+  assert.deepEqual(status.trials, []);
+  assert.equal(status.trialsUnread, "ssh exit 255");
+  assert.match(status.trialLines[0]!, /^TRIAL records unread: ssh exit 255/);
+});

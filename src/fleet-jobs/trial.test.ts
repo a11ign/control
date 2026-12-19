@@ -1,10 +1,10 @@
 /** A11-673: a trial is a candidate worker release on named boxes, for one run. The decisions are pure, and the release is read through injected npm. */
 import { test } from "node:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { parseTrialSpec, trialBoxRefusal, trialBoxesRefusal, trialOf, TRIAL_MAX_BOXES } from "./trial.ts";
+import { parseOwner, parseTrialSpec, readyTrialBoxes, subsetWarning, trialBoxRefusal, trialBoxesRefusal, trialOf, trialTargets } from "./trial.ts";
 import { candidatePins, trialFromStaged, trialOfRelease } from "./trial-release.ts";
 import { submitRefusal, withResolvedTrial } from "./remote.ts";
 import { renderView, viewJob } from "./view.ts";
@@ -21,21 +21,45 @@ test("a trial spec is the worker layer at an exact release, and nothing else", (
   }
 });
 
-test("a trial deploy takes up to eight named boxes and refuses a ninth, naming the cap (A11-699)", () => {
-  const boxes = Array.from({ length: 9 }, (_, i) => `a11y-worker-${i + 2}`);
-  assert.equal(TRIAL_MAX_BOXES, 8);
-  assert.equal(trialBoxesRefusal(boxes.slice(0, 8), boxes), null);
-  assert.match(trialBoxesRefusal(boxes, boxes) ?? "", /at most 8 boxes, and --limit names 9/);
+test("a trial deploy takes any number of named boxes in the inventory, with no cap (A11-731)", () => {
+  const boxes = Array.from({ length: 16 }, (_, i) => `a11y-worker-${i + 2}`);
+  assert.equal(trialBoxesRefusal(boxes, boxes), null, "sixteen boxes: the old cap was eight");
+  assert.equal(trialBoxesRefusal(["a11y-worker-6"], boxes), null);
+  assert.match(trialBoxesRefusal(undefined, boxes) ?? "", /names no box/);
+  assert.match(trialBoxesRefusal([], boxes) ?? "", /names no box/);
+  assert.match(trialBoxesRefusal(["a11y-worker-6", "a11y-worker-99"], boxes) ?? "", /not boxes in the inventory: a11y-worker-99/);
 });
 
-test("a trial deploy names one or two boxes, all in the inventory", () => {
-  const inventory = ["a11y-worker-6", "a11y-worker-13", "a11y-worker-8"];
-  assert.equal(trialBoxesRefusal(["a11y-worker-6", "a11y-worker-13"], inventory), null);
-  assert.equal(trialBoxesRefusal(["a11y-worker-6"], inventory), null);
-  assert.match(trialBoxesRefusal(undefined, inventory) ?? "", /needs --limit/);
-  assert.match(trialBoxesRefusal([], inventory) ?? "", /needs --limit/);
-  assert.match(trialBoxesRefusal([...inventory, ...inventory, ...inventory], inventory) ?? "", new RegExp(`at most ${TRIAL_MAX_BOXES} boxes`));
-  assert.match(trialBoxesRefusal(["a11y-worker-6", "a11y-worker-99"], inventory) ?? "", /not boxes in the inventory: a11y-worker-99/);
+test("with no --limit a trial goes to every ready box; busy, warming and unreachable boxes are left out and named with their state (A11-731)", () => {
+  const probes = [{ name: "w2", state: "ready" }, { name: "w3", state: "busy" }, { name: "w4", state: "ready" }, { name: "w5", state: "warming" }, { name: "w6", state: "unreachable" }];
+  assert.deepEqual(readyTrialBoxes(probes), { boxes: ["w2", "w4"], leftOut: [{ name: "w3", state: "busy" }, { name: "w5", state: "warming" }, { name: "w6", state: "unreachable" }] });
+});
+
+test("no ready box at all is a refusal that names each box's state (A11-731)", () => {
+  const refusal = readyTrialBoxes([{ name: "w2", state: "busy" }, { name: "w3", state: "unreachable" }]);
+  assert.ok("refusal" in refusal);
+  assert.match(refusal.refusal, /no box is ready.*w2 busy, w3 unreachable/);
+});
+
+test("a trial on a subset prints a WARNING naming the ready boxes it leaves out, and none when it takes them all (A11-731)", () => {
+  assert.equal(subsetWarning({ chosen: ["w2", "w3"], ready: ["w2", "w3", "w4", "w5"] }), "WARNING: trial on 2 of 4 ready boxes; left out: w4, w5");
+  assert.equal(subsetWarning({ chosen: ["w2", "w3"], ready: ["w2", "w3"] }), null);
+});
+
+test("trialTargets: no --limit is every ready box; --limit is a subset with the warning; an unknown box or no ready box is refused (A11-732)", () => {
+  const probes = [{ name: "w2", state: "ready" }, { name: "w3", state: "busy" }, { name: "w4", state: "ready" }];
+  assert.deepEqual(trialTargets({ limit: undefined, probes }), { boxes: ["w2", "w4"], warning: null, leftOut: [{ name: "w3", state: "busy" }] });
+  const subset = trialTargets({ limit: ["w2"], probes });
+  assert.ok(!("refusal" in subset));
+  assert.deepEqual(subset.boxes, ["w2"]);
+  assert.equal(subset.warning, "WARNING: trial on 1 of 2 ready boxes; left out: w4");
+  assert.match((trialTargets({ limit: ["w9"], probes }) as { refusal: string }).refusal, /not boxes in the inventory: w9/);
+  assert.match((trialTargets({ limit: undefined, probes: [{ name: "w3", state: "busy" }] }) as { refusal: string }).refusal, /no box is ready/);
+});
+
+test("an owner is a ticket key, and anything else is refused (A11-731)", () => {
+  assert.deepEqual(parseOwner("A11-731"), { owner: "A11-731" });
+  for (const bad of ["", "731", "A11", "A11-", "a b-1", "A11-731; rm -rf /", undefined, 5]) assert.ok("refusal" in parseOwner(bad), String(bad));
 });
 
 test("a box may take a trial job only when it serves the trial's code and differs in nothing but the worker code", () => {
@@ -102,17 +126,17 @@ test("withResolvedTrial replaces the spec by the release's own code, drops a tri
 const SUBMIT = { label: "A11-673", pages: ["https://x.test/a"], boxes: { kind: "named" as const, names: ["w2", "w3"] }, passes: 2, body: { steps: 600 }, freeze: null, submittedBy: "t@h" };
 const NOW = Date.parse("2026-12-17T12:00:00Z");
 
-test("a submit with a trial needs named boxes and a release that was resolved to a code", () => {
+test("a submit with a trial takes names, a count or `ready`, and needs a release that was resolved to a code (A11-731)", () => {
   const check = (over: object) => submitRefusal({ ...SUBMIT, ...over }, { now: NOW, known: null });
   assert.equal(check({ trial: TRIAL }), null);
-  assert.match(check({ trial: TRIAL, boxes: { kind: "ready" } }) ?? "", /--trial needs --boxes <name,name>/);
-  assert.match(check({ trial: TRIAL, boxes: { kind: "count", count: 2 } }) ?? "", /--trial needs --boxes <name,name>/);
+  assert.equal(check({ trial: TRIAL, boxes: { kind: "ready" } }), null);
+  assert.equal(check({ trial: TRIAL, boxes: { kind: "count", count: 2 } }), null);
   assert.match(check({ trialSpec: "nvda-worker@0.19.0" }) ?? "", /was not resolved to a release's code/);
   assert.match(check({ trial: { ...TRIAL, code: "" } }) ?? "", /not a layer, package, exact version and worker code/);
   assert.match(check({ trial: TRIAL, cases: [], groups: {} }) ?? "", /a job of cases takes no --trial/);
 });
 
-test("fleet capture submit --trial sends the spec and the named boxes, and refuses a count or `ready` before it reaches the service", async () => {
+test("fleet capture submit --trial sends the spec and the named boxes, and accepts a count or `ready` as well (A11-731)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "trial-cli-"));
   const sentFile = join(dir, "sent.json");
   const transport: Transport = () => ({ file: process.execPath, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(sentFile)}, require("fs").readFileSync(0, "utf8")); process.stdout.write('{"id":"fj-x"}')`] });
@@ -129,11 +153,13 @@ test("fleet capture submit --trial sends the spec and the named boxes, and refus
     assert.equal(sent.trialSpec, "nvda-worker@0.19.0");
     assert.deepEqual(sent.boxes, { kind: "named", names: ["w2", "w3"] });
     rmSync(sentFile);
-    for (const boxes of ["2", "ready"]) {
-      const refused = await run(["--boxes", boxes, "--trial", "nvda-worker@0.19.0"]);
-      assert.notEqual(refused.code, 0);
-      assert.match(refused.err, /--trial needs --boxes <name,name>/);
-      assert.equal(existsSync(sentFile), false, "nothing was sent to the service");
+    for (const [boxes, kind] of [["2", "count"], ["ready", "ready"]]) {
+      rmSync(sentFile, { force: true });
+      const accepted = await run(["--boxes", boxes, "--trial", "nvda-worker@0.19.0"]);
+      assert.equal(accepted.code, 0, accepted.err);
+      const sentNow = JSON.parse(readFileSync(sentFile, "utf8"));
+      assert.equal(sentNow.boxes.kind, kind);
+      assert.equal(sentNow.trialSpec, "nvda-worker@0.19.0");
     }
     assert.match((await run(["--boxes", "w2,w3", "--trial", "nvda-worker@next"])).err, /exact x\.y\.z/);
     const plain = await run(["--boxes", "w2,w3"]);

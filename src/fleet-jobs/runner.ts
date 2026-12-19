@@ -211,13 +211,15 @@ export class Runner {
   private async boxesFor(request: JobRequest, standing: Availability): Promise<{ boxes: Box[]; notes: string[] } | { wait: true } | { fail: string }> {
     const drifting = this.driftFor(request);
     if (drifting === null) return { wait: true };
-    if (request.trial && request.boxes.kind !== "named") return { fail: "a trial job names its boxes: it is tried on the boxes that carry the release, never a count or `ready`" };
     const held = Object.keys(standing.excluded);
+    // A trial job asked for by count or `ready` (A11-731) is chosen from the boxes that carry the release, so the others are left out of its pool, not failed.
+    const notTrial = request.trial && request.boxes.kind !== "named" ? await this.leaveOutOfTrial(request, drifting) : [];
+    if (notTrial === null) return { wait: true };
     const named = request.boxes.kind === "named" ? request.boxes.names.filter((name) => drifting[name]) : [];
     if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
     const waitOr = (reason: string) => held.length ? { wait: true as const } : { fail: reason };
 
-    const choice = await this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting)]));
+    const choice = await this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting), ...notTrial]));
     if (choice === null) return { wait: true };
     if ("refusal" in choice) return waitOr(choice.refusal);
     const { boxes, short, notes } = choice.chosen;
@@ -229,6 +231,32 @@ export class Runner {
     if (refusal) return { fail: refusal };
     if (!this.d.claims.take(request.id, boxes.map((b) => b.name)).claimed) return { wait: true };
     return { boxes, notes };
+  }
+
+  /**
+   * The boxes a trial job of a count or `ready` may not use: every inventory box `trialBoxRefusal` does not accept. A box the trial accepts is also taken
+   * out of `drifting`, since its worker code is the difference it came to try. Null when the drift record or the inventory cannot be read: the job stays queued.
+   */
+  private async leaveOutOfTrial(request: JobRequest, drifting: Record<string, string>): Promise<string[] | null> {
+    const { trial } = request;
+    if (!trial) return [];
+    let fields: Record<string, string[]>;
+    let inventory: Box[];
+    try {
+      fields = this.d.driftFields();
+      const names = await this.d.boxes.known();
+      inventory = (await this.d.boxes.locate(names)).found;
+    } catch (error) {
+      this.d.log(`${request.id}: the trial job stays queued: ${(error as Error).message}`);
+      return null;
+    }
+    const readings = await Promise.all(inventory.map(async (box) => [box, await this.read(box)] as const));
+    const out: string[] = [];
+    for (const [box, reading] of readings) {
+      if (reading !== null && trialBoxRefusal({ box: box.name, fields: fields[box.name] ?? [], code: reading.code ?? null, trial }) === null) delete drifting[box.name];
+      else out.push(box.name);
+    }
+    return out;
   }
 
   /**

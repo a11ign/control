@@ -76,11 +76,14 @@ import { refuseUnknownFlags, flagValue, WORKER_GROUP, groupPerLine } from "./wor
 import { LAYER_PINNED, installedLayersJudged, installedLayersRead, manifestOf, layerCheckoutMove, layerCommitsExtraVars, layerPinsFor, layerRefValues } from "./layer-checkouts.ts";
 import { makeStage, readDeployPins, resolvePublished, type GitRun } from "./layer-pins.ts";
 // #1204: the guests' own report of their OS, the same reading `fleet:status` takes.
-import { fleetToProbe, probeWorker, fleetStatus } from "./fleet-status.ts";
+import { fleetToProbe, probeWorker, fleetStatus, stateOf } from "./fleet-status.ts";
 // A11-205: what `patch.yml` upgrades Windows to is `deploy-pins.json`'s, read by `fleet-pins.ts` alone.
 import { readFleetPins } from "./fleet-pins.ts";
-import { TRIAL_MAX_BOXES, parseTrialSpec, trialBoxesRefusal } from "./fleet-jobs/trial.ts";
-import { trialEnding } from "./fleet-jobs/trial-recap.ts";
+import { parseOwner, parseTrialSpec, trialTargets } from "./fleet-jobs/trial.ts";
+import { trialCoreRefusal } from "./checkout-converge.ts";
+import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, withTrials, writeTrialsCommand } from "./fleet-trials.ts";
+import type { TrialRecord } from "./fleet-trials.ts";
+import { trialEnding, trialOutcome } from "./fleet-jobs/trial-recap.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
 import type { Trial } from "./fleet-jobs/trial.ts";
 import { readFleetDrift } from "./fleet-drift.ts";
@@ -127,7 +130,7 @@ export { inventorySources, inventoryReadScript, parseInventoryReads };
  */
 refuseUnknownFlags(
   ["--playbook=", "--ref=", "--limit=", "--serial=", "--allow-protocol-change", "--allow-edge-downgrade", "--apply", "--preflight",
-    "--allow-offline=", "--allow-hold=", "--trial=", "--trial-core=",
+    "--allow-offline=", "--allow-hold=", "--trial=", "--trial-core=", "--owner=",
     "--display-mode=", "--layer-ref="],
   { entry: import.meta.url, command: "npm run fleet:deploy" });
 
@@ -607,36 +610,52 @@ function flagCombinationRefusal({ chosen, serialFlag, allowEdgeDowngrade, apply,
   return null;
 }
 
-/** What `--trial` and `--trial-core` ask for: a candidate worker release, and the core commit whose lockfile resolves it. */
-export type TrialAsked = { version: string; core: string };
+/** What `--trial`, `--trial-core` and `--owner` ask for: a candidate worker release, the core commit whose lockfile resolves it, and the ticket that owns the trial. */
+export type TrialAsked = { version: string; core: string; owner: string };
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
 /**
- * THE TRIAL FLAGS (A11-673), judged by shape before anything is asked of npm, the control plane or a box. A trial puts a candidate worker release on
- * up to TRIAL_MAX_BOXES NAMED boxes and leaves `deploy-pins.json` and the rest of the fleet as they are. The boxes get the candidate through the core commit their
- * lockfile resolves it from, so the commit is named too (`--trial-core`): the pin's own `core.commit` resolves the pinned release.
+ * THE TRIAL FLAGS (A11-673, A11-732), judged by shape before anything is asked of npm, the control plane or a box. A trial puts a candidate worker release on
+ * every ready box, or on the boxes `--limit` names, and leaves `deploy-pins.json` as it is. The boxes get the candidate through the core commit their
+ * lockfile resolves it from, so the commit is named too (`--trial-core`): the pin's own `core.commit` resolves the pinned release. The trial is booked
+ * under a ticket (`--owner`), so `fleet:status` can say whose it is. `pin` and `lsRemote`, when given, hold the core to a NAMED commit: the pin or a branch tip.
  */
-export function trialFlagsRefusal({ chosen, trial, trialCore, limitFlag, layerRefs }: {
-  chosen: string; trial: string | undefined; trialCore: string | undefined; limitFlag: string | undefined; layerRefs: string[];
+export function trialFlagsRefusal({ chosen, trial, trialCore, owner, limitFlag, layerRefs, pin, lsRemote }: {
+  chosen: string; trial: string | undefined; trialCore: string | undefined; owner?: string | undefined; limitFlag: string | undefined; layerRefs: string[];
+  pin?: string; lsRemote?: () => string;
 }): string | null {
-  if (trial === undefined && trialCore === undefined) return null;
+  if (trial === undefined && trialCore === undefined && owner === undefined) return null;
   if (chosen !== "deploy.yml") return `refusing --trial with --playbook=${chosen}: only deploy.yml puts a worker release on a box.`;
   if (trial === undefined || trialCore === undefined) return "refusing --trial-core without --trial, and --trial without --trial-core: a trial is a release and the core commit that resolves it.";
   const spec = parseTrialSpec(trial);
   if ("refusal" in spec) return `refusing ${spec.refusal}`;
   if (!FULL_SHA.test(trialCore)) return `refusing --trial-core=${trialCore}: a full commit, 40 lowercase hex digits.`;
   if (layerRefs.length) return "refusing --trial with --layer-ref: a trial's layer commits come from its own release.";
-  if (limitFlag === undefined || limitFlag === "a11y_workers") return "refusing --trial without --limit=<box>[,<box>,...]: a trial is tried on named boxes, never the fleet.";
-  const named = limitFlag.split(",").length;
-  return named > TRIAL_MAX_BOXES ? `refusing --trial on ${named} boxes: a trial is tried on at most ${TRIAL_MAX_BOXES}.` : null;
+  const parsedOwner = parseOwner(owner);
+  if ("refusal" in parsedOwner) return `refusing ${parsedOwner.refusal}`;
+  if (limitFlag === "a11y_workers") return "refusing --limit=a11y_workers with --trial: leave --limit out for every ready box, or name the boxes.";
+  const named = pin !== undefined && lsRemote !== undefined ? trialCoreRefusal({ target: trialCore, pin, lsRemote }) : null;
+  return named === null ? null : `refusing ${named}`;
+}
+
+/** The pin and the core's own `ls-remote --heads`, for the named-commit check: what a trial core may be (A11-732). Read only when a trial core is given. */
+function liveCoreNames(): { pin: string; lsRemote: () => string } {
+  const { core } = readDeployPins();
+  if (core === undefined) return { pin: "", lsRemote: () => { throw new Error("deploy-pins.json declares no core"); } };
+  return { pin: core.commit, lsRemote: () => {
+    const run = sandboxedGit(["ls-remote", "--heads", core.remote]);
+    if (run.status !== 0) throw new Error(run.stderr.trim().split("\n")[0] || `git ls-remote exited ${run.status}`);
+    return run.stdout;
+  } };
 }
 
 /** The trial the flags ask for, once `trialFlagsRefusal` passed: null when none. */
-export function trialAsked({ trial, trialCore }: { trial: string | undefined; trialCore: string | undefined }): TrialAsked | null {
+export function trialAsked({ trial, trialCore, owner }: { trial: string | undefined; trialCore: string | undefined; owner?: string | undefined }): TrialAsked | null {
   if (trial === undefined || trialCore === undefined) return null;
   const spec = parseTrialSpec(trial);
-  return "refusal" in spec ? null : { version: spec.version, core: trialCore };
+  const parsedOwner = parseOwner(owner);
+  return "refusal" in spec || "refusal" in parsedOwner ? null : { version: spec.version, core: trialCore, owner: parsedOwner.owner };
 }
 
 /** What a trial adds to the deploy's `-e`: the release the boxes must be on after the install, and the code it serves. Both are held to a shape, since they reach a remote shell. */
@@ -690,9 +709,10 @@ function parseArgs(): {
   if (displayModeIssue) refuse(displayModeIssue);
   const ref = argOf("ref") ?? localBranch();
   if (!validRef(ref)) refuse(`refusing --ref=${ref}: a commit or simple branch name only.`);
-  const trialIssue = trialFlagsRefusal({ chosen, trial: argOf("trial"), trialCore: argOf("trial-core"), limitFlag, layerRefs: layerRefValues(process.argv) });
+  const trialIssue = trialFlagsRefusal({ chosen, trial: argOf("trial"), trialCore: argOf("trial-core"), owner: argOf("owner"), limitFlag, layerRefs: layerRefValues(process.argv),
+    ...(argOf("trial-core") === undefined ? {} : liveCoreNames()) });
   if (trialIssue) refuse(trialIssue);
-  const trial = trialAsked({ trial: argOf("trial"), trialCore: argOf("trial-core") });
+  const trial = trialAsked({ trial: argOf("trial"), trialCore: argOf("trial-core"), owner: argOf("owner") });
   // A trial stages its own candidate release, so the pinned releases are not fetched for it: `main` resolves the trial's pair.
   const { layerCommits, publishedWorkerDir } = trial ? { layerCommits: {}, publishedWorkerDir: null } : layerCommitsOrRefuse({ chosen, refuse });
 
@@ -1448,7 +1468,7 @@ function layerCommitsOrRefuse({ chosen, refuse }: { chosen: string; refuse: (mes
  * candidate's tags name. The worker's code is read from the release itself, so the boxes are judged against what it will answer. Exits 2 with the refusal.
  */
 async function stageTrialOrExit(asked: TrialAsked, limitFlag: string | undefined): Promise<{
-  layerCommits: Record<string, string>; publishedWorkerDir: string; trial: Trial & { core: string };
+  layerCommits: Record<string, string>; publishedWorkerDir: string; trial: Trial & { core: string }; limitFlag: string;
 }> {
   const fail = (message: string): never => {
     process.stderr.write(`REFUSING deploy.yml --trial: ${message}\n`);
@@ -1456,8 +1476,16 @@ async function stageTrialOrExit(asked: TrialAsked, limitFlag: string | undefined
   };
   const fleet = readControlPlaneFleet();
   if (fleet.refusal) fail(`could not learn which boxes are in the inventory (${fleet.refusal}). Could not ask is not may proceed.`);
-  const boxes = trialBoxesRefusal(limitFlag?.split(","), fleet.workers.map((worker) => worker.name));
-  if (boxes) fail(boxes);
+  // ONE READING of the fleet, `fleet:status`'s own (A11-732): ready is what it says, read once at the start of the deploy.
+  const probes = await Promise.all(fleet.workers.map((worker) => probeWorker(worker)));
+  const targets = trialTargets({ limit: limitFlag?.split(","), probes: probes.map((probe) => ({ name: probe.name, state: stateOf(probe) })) });
+  if ("refusal" in targets) return fail(targets.refusal);
+  if (targets.warning) process.stdout.write(`  ${targets.warning}\n`);
+  if (limitFlag === undefined) {
+    process.stdout.write(`  trial on every ready box (${targets.boxes.length}): ${targets.boxes.join(", ")}\n`
+      + targets.leftOut.map((box) => `  left out: ${box.name} (${box.state})\n`).join(""));
+  }
+  const limit = targets.boxes.join(",");
   const candidate = candidatePins({ version: asked.version });
   if ("refusal" in candidate) return fail(candidate.refusal);
   const stage = makeStage();
@@ -1467,8 +1495,8 @@ async function stageTrialOrExit(asked: TrialAsked, limitFlag: string | undefined
   const dir = resolved.dirs["nvda-worker"]!;
   const trial = await trialFromStaged({ version: asked.version, pkg: candidate.package, dir, codeOf: releaseCode });
   if ("refusal" in trial) return fail(trial.refusal);
-  process.stdout.write(`  trial: ${trial.package}@${trial.version} (worker code ${trial.code}) on ${limitFlag}, core ${asked.core.slice(0, 12)}; deploy-pins.json and the other boxes are left as they are\n`);
-  return { layerCommits: resolved.commits, publishedWorkerDir: dir, trial: { ...trial, core: asked.core } };
+  process.stdout.write(`  trial: ${trial.package}@${trial.version} (worker code ${trial.code}) for ${asked.owner} on ${limit}, core ${asked.core.slice(0, 12)}; deploy-pins.json and the other boxes are left as they are\n`);
+  return { layerCommits: resolved.commits, publishedWorkerDir: dir, trial: { ...trial, core: asked.core }, limitFlag: limit };
 }
 
 /**
@@ -2330,11 +2358,56 @@ async function enforcePatchGate({ chosen, limitFlag, apply, preflight }: { chose
  * A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box. Prints the
  * per-box report and exits 6 when the trial was partial; returns when the ordinary ending stands (every box took it, or none did).
  */
-function reportTrialDeploy(trial: Pick<Trial, "package" | "version" | "code">, limitFlag: string | undefined, log: string): void {
+function reportTrialDeploy(trial: Pick<Trial, "package" | "version" | "code"> & { core: string }, limitFlag: string | undefined, log: string, owner: string): void {
   if (!limitFlag) return;
-  const ending = trialEnding({ boxes: limitFlag.split(","), log, release: `${trial.package}@${trial.version}`, code: trial.code });
+  const boxes = limitFlag.split(",");
+  const ending = trialEnding({ boxes, log, release: `${trial.package}@${trial.version}`, code: trial.code });
   process.stdout.write(`\n${ending.report}\n`);
+  const deployed = trialOutcome({ boxes, log }).deployed;
+  if (deployed.length) {
+    const added = recordsForDeploy({ boxes: deployed, owner, release: `${trial.package}@${trial.version}`, code: trial.code, core: trial.core, startedAt: new Date().toISOString() });
+    updateTrialRecords((records) => withTrials(records, added), `recording the trial of ${deployed.join(", ")} for ${owner}`);
+  }
   if (ending.exit !== null) process.exit(ending.exit);
+}
+
+/** What the run uses once a trial is staged: a trial with no `--limit` goes to every ready box, so the boxes it chose are the limit from here on (A11-732), and its release's layers stand in for the pinned ones. */
+function effectiveTarget(parsed: ReturnType<typeof parseArgs>, staged: Awaited<ReturnType<typeof stageTrialOrExit>> | null): {
+  limitFlag: string | undefined; layerCommits: Record<string, string>; publishedWorkerDir: string | null;
+} {
+  return {
+    limitFlag: staged?.limitFlag ?? parsed.limitFlag,
+    layerCommits: staged?.layerCommits ?? parsed.layerCommits,
+    publishedWorkerDir: staged?.publishedWorkerDir ?? parsed.publishedWorkerDir,
+  };
+}
+
+/**
+ * THE TRIAL RECORDS ON THE CONTROL PLANE, read, changed and written back (A11-732). A record that cannot be read or written ends the command with 1 and says so:
+ * a trial nobody recorded is the one `fleet:status` cannot name.
+ */
+function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], what: string): void {
+  const read = parseTrials(ssh(readTrialsCommand(), { capture: true }));
+  if ("unreadable" in read) {
+    process.stderr.write(`\n  NOT ${what}: ${read.unreadable}. Fix the file, then re-run.\n`);
+    process.exit(1);
+  }
+  ssh(writeTrialsCommand(change(read.records)));
+}
+
+/**
+ * A DEPLOY WITHOUT --trial IS THE PUT-BACK (A11-732): each box the recap shows deployed is on the manifest's core and its worker code (`deploy.yml` reads both
+ * back and fails the box otherwise), so its trial record goes. A box that failed or was outside `--limit` keeps its record, so a partial put-back names exactly what is still on trial.
+ */
+function putBackRecords(log: string): void {
+  const after = putBackFromText(ssh(readTrialsCommand(), { capture: true }), log);
+  if ("unreadable" in after) {
+    process.stderr.write(`\n  NOT clearing trial records after the put-back: ${after.unreadable}. Fix the file, then re-run.\n`);
+    process.exit(1);
+  }
+  if (after.cleared.length === 0) return;
+  ssh(writeTrialsCommand(after.records));
+  process.stdout.write(`  trial put back: ${after.cleared.join(", ")} read back on the manifest; their trial records are cleared\n`);
 }
 
 async function main() {
@@ -2342,10 +2415,9 @@ async function main() {
   CONTROL_PLANE = requireControlPlaneHost();
   requireControlPlaneKey(); // same, for A11Y_PVE_KEY -- see #85
   const parsed = parseArgs();
-  const { chosen, limitFlag, serialFlag, ref, allowEdgeDowngrade, apply, preflight, displayMode } = parsed;
-  const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, limitFlag) : null;
-  const layerCommits = staged?.layerCommits ?? parsed.layerCommits;
-  const publishedWorkerDir = staged?.publishedWorkerDir ?? parsed.publishedWorkerDir;
+  const { chosen, serialFlag, ref, allowEdgeDowngrade, apply, preflight, displayMode } = parsed;
+  const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, parsed.limitFlag) : null;
+  const { limitFlag, layerCommits, publishedWorkerDir } = effectiveTarget(parsed, staged);
   await guardProtocolChange(chosen, { readLocal: () => readLocalProtocol({ publishedDir: publishedWorkerDir }) });
   const { moved } = await enforceLinkGate(chosen);
   await enforceSequenceHold(chosen, { limitFlag });
@@ -2409,7 +2481,17 @@ async function main() {
   // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
   endFleetLock(chosen);
 
-  if (staged) reportTrialDeploy(staged.trial, limitFlag, outcome.log);
+  finishRun({ chosen, outcome, limitFlag, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null });
+}
+
+/**
+ * HOW A FINISHED RUN ENDS: the trial report and records (or the put-back's), then Ansible's own status, then the no-hosts refusal. Exits non-zero on any of them.
+ */
+function finishRun({ chosen, outcome, limitFlag, trial }: {
+  chosen: string; outcome: { status: number; log: string }; limitFlag: string | undefined; trial: { staged: Awaited<ReturnType<typeof stageTrialOrExit>>["trial"]; owner: string } | null;
+}): void {
+  if (trial) reportTrialDeploy(trial.staged, limitFlag, outcome.log, trial.owner);
+  else if (chosen === "deploy.yml") putBackRecords(outcome.log); // also after a failed run: the recap names the boxes that did reach the manifest
 
   if (outcome.status !== 0) {
     process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${outcome.status}). The PLAY RECAP above `

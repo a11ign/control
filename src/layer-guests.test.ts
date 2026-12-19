@@ -59,6 +59,8 @@ const playsMovingTheCore = ymlFiles(ANSIBLE)
 /** What each kind of play must carry. A play pins ONE kind: the merge plays pin the commit, the origin plays the remote. */
 const BLOCKS: Record<string, string[]> = {
   "deploy.yml": ["tasks/layer-checkouts.yml"],
+  // A task file, not a play: `deploy.yml` includes it, and `deploy.yml` carries the layer block (A11-732).
+  "tasks/converge-checkout.yml": [],
   "provision.yml": ["tasks/layer-checkouts.yml"],
   "provision-role.yml": ["tasks/layer-checkouts.yml"],
   "reset-checkout.yml": ["tasks/layer-origins.yml", "tasks/require-layer-origin-names.yml"],
@@ -81,7 +83,7 @@ function layerBlockMissing(file: string, source: string): string | null {
 test("the plays that move a guest's core checkout are the ones this file knows (the control of every loop below)", () => {
   assert.deepEqual(playsMovingTheCore, [
     "deploy.yml", "provision-role.yml", "provision.yml", "reset-checkout.yml", "roles/worker/tasks/packages.yml",
-    "update-origin-remote.yml"]);
+    "tasks/converge-checkout.yml", "update-origin-remote.yml"]);
 });
 
 test("every play that moves the core has a block for each layer, and one without it is refused", () => {
