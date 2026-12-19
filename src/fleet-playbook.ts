@@ -2358,7 +2358,7 @@ async function enforcePatchGate({ chosen, limitFlag, apply, preflight }: { chose
  * A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box. Prints the
  * per-box report and exits 6 when the trial was partial; returns when the ordinary ending stands (every box took it, or none did).
  */
-function reportTrialDeploy(trial: Pick<Trial, "package" | "version" | "code" | "core">, limitFlag: string | undefined, log: string, owner: string): void {
+function reportTrialDeploy(trial: Pick<Trial, "package" | "version" | "code"> & { core: string }, limitFlag: string | undefined, log: string, owner: string): void {
   if (!limitFlag) return;
   const boxes = limitFlag.split(",");
   const ending = trialEnding({ boxes, log, release: `${trial.package}@${trial.version}`, code: trial.code });
