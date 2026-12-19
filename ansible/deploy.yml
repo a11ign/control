@@ -157,63 +157,11 @@
         timeout: 300
         sleep: 10
 
-    - name: Fetch and fast-forward the guest checkout
-      # --ff-only, so a guest that somebody committed on fails loudly here instead of silently diverging
-      # from the fleet and producing evidence under a code version nothing else has.
-      #
-      # IT DID NOT FAIL LOUDLY, AND THAT COMMENT WAS THE ONLY PLACE THE GUARANTEE EXISTED. PowerShell does
-      # not abort on a failed NATIVE command, so a `checkout` that cannot find the branch and a `merge`
-      # that cannot fast-forward both carried on to `git rev-parse`, which succeeded — and
-      # `changed_when: true` then reported "changed" whatever had happened. Measured 2026-08-26: five
-      # guests reported `changed` on every deploy while sitting on `main`, serving 0e91c290cc1f1ea0
-      # against a checkout of 1204c829ff371a12, through a restart AND a reboot. The verify step caught
-      # the SYMPTOM every time and named the wrong cause — "the files on the box are not the ones you
-      # think" — because the step that was supposed to put them there had already reported success.
-      #
-      # `$LASTEXITCODE` after each git call is what makes the intent real: PowerShell's own
-      # `$ErrorActionPreference` does not cover native executables, which is exactly the trap here.
-      ansible.windows.win_shell: |
-        $ErrorActionPreference = "Stop"
-        # `-c core.hooksPath=` ON EVERY GUEST-SIDE GIT CALL. A WORKER IS AN APPLIANCE, and this repo's
-        # hooks are written for a developer's machine: `post-checkout` is `#!/usr/bin/env bash` and these
-        # guests have no bash, so `git checkout` there exits 127 and the deploy fails permanently.
-        #
-        # Measured 2026-09-07 on a11y-worker-2, the one box that had completed a full deploy at the commit
-        # that added the hook: `/usr/bin/env: 'bash': No such file or directory` / `git checkout failed
-        # with 127`. `prepare` runs `install-git-hooks.mjs`, so the guest's own `npm install` -- a step of
-        # the deploy -- sets `core.hooksPath` on the guest and ARMS this for the NEXT deploy. One box had
-        # got there; the other nine had not, which is the only reason the whole fleet did not fail at once.
-        #
-        # The fix is here rather than in `install-git-hooks.mjs` because a deploy must not depend on the
-        # guest's hook configuration AT ALL: every git operation on a guest is performed BY this playbook,
-        # on a checkout nobody authors in, so a repository hook has no work to do there and only failure
-        # modes. Disabling them at the call site is unconditional; not installing them is a state that can
-        # drift. `guest-git-runs-no-hooks.test.ts` pins it across every playbook that runs git on a guest.
-        #
-        # The value is a path that does not exist rather than empty: git resolves an EMPTY `core.hooksPath`
-        # relative to the working directory, so `post-checkout` would still be found in a checkout root
-        # that happened to contain one. A non-existent directory makes every hook unfindable, which is what
-        # "no hooks" has to mean.
-        function Run($what) { & git -c core.hooksPath=a11y-no-hooks @args; if ($LASTEXITCODE -ne 0) { throw "git $what failed with $LASTEXITCODE" } }
-        Run "fetch" fetch --quiet origin
-        # A WORKER IS AN APPLIANCE: git is the source of truth there and nothing is authored on a guest,
-        # so a modified TRACKED file is dirt and it blocks every fast-forward for ever. Measured
-        # 2026-08-26: `packages/scorer/bin/fetch-encoder.mjs` was modified on all five boxes, so every
-        # deploy since had aborted its merge and reported success anyway.
-        #
-        # REPORTED before it is discarded, and only tracked files — the same containment `lab:reset`
-        # uses, for the opposite reason. On the LAB a dirty file may be work that exists nowhere else and
-        # is refused; on a WORKER it cannot be, so it is named and cleared rather than blocking the fleet.
-        # Untracked files are never touched.
-        $dirty = git -c core.hooksPath=a11y-no-hooks status --porcelain --untracked-files=no
-        if ($dirty) { Write-Output "discarding local modifications on this guest:"; Write-Output $dirty; Run "checkout" checkout -- . }
-        Run "checkout" -c advice.detachedHead=false checkout --quiet {{ a11y_git_ref | default('main') }}
-        Run "merge" merge --ff-only --quiet {{ a11y_expected_commit | default('origin/' ~ (a11y_git_ref | default('main'))) }}
-        git -c core.hooksPath=a11y-no-hooks rev-parse HEAD
-      args:
-        chdir: "{{ a11y_repo_path }}"
-      register: guest_head
-      changed_when: true
+    - name: Fetch, and move the guest checkout to the commit it was told to be on
+      # `tasks/converge-checkout.yml` holds the move and the reasoning (A11-731). It is a fast-forward when the commit is ahead of the box, as it always was,
+      # and a CONVERGE (`checkout --detach` + `branch --force`) when it is not ahead and is the manifest's pin or a branch tip on the core's origin: the
+      # put-back of a trial, and a box that diverged. A box holding commits that exist nowhere else is still refused, loudly. It registers `guest_head`.
+      ansible.builtin.include_tasks: tasks/converge-checkout.yml
 
     - name: The guest is ON the commit it was told to be on
       # ASSERTED, not assumed from the step above having exited 0. Verification that shares a failure mode
@@ -397,7 +345,7 @@
 # job's pool (`docs/fleet-jobs.md`, A11-673), so a partial trial splits nothing and a box left behind is named by `fleet:deploy`'s per-box report.
 # Ansible takes a failed host out of the remaining tasks, so the boxes that did not fail finish. Every per-host gate above (busy, reachable, the
 # fast-forward, the layer read-back, `/health.code` against `a11y_trial_code`) is in the shared body and still fails only its own box. No `serial`,
-# and `forks = 20` in ansible.cfg, so the named boxes (at most TRIAL_MAX_BOXES) deploy side by side.
+# and `forks = 20` in ansible.cfg, so every box a trial names deploys side by side.
 - <<: *deploy_play
   name: Deploy a trial worker release to the named boxes, dropping any that fails
   hosts: "a11y_workers{{ '' if a11y_trial_version is defined else ':!a11y_workers' }}"

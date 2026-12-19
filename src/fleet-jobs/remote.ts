@@ -25,7 +25,7 @@ import { CHANNELS, diffOfPage, passesOfJob, selfAgreementOf } from "./self-agree
 import type { SelfAgreement } from "./self-agreement.ts";
 import { HEARTBEAT_STALE_MS, viewJob } from "./view.ts";
 import type { JobView, ServiceBeat } from "./view.ts";
-import { TRIAL_NEEDS_NAMED_BOXES, parseTrialSpec, trialOf } from "./trial.ts";
+import { parseTrialSpec, trialOf } from "./trial.ts";
 import type { Trial } from "./trial.ts";
 import { trialOfRelease } from "./trial-release.ts";
 import { CASE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
@@ -109,11 +109,10 @@ function caseJobRefusal(p: SubmitPayload, known: (() => string[]) | null): strin
   return casesRefusal(p.cases, p.groups) ?? boxesRefusal(p, known);
 }
 
-/** The first thing wrong with the trial a submit asks for, or null: it is for page jobs on named boxes, and its release must have been resolved to a code. */
+/** The first thing wrong with the trial a submit asks for, or null: it is for page jobs, and its release must have been resolved to a code. */
 function trialRefusal(p: SubmitPayload): string | null {
   if (p.trial === undefined && p.trialSpec === undefined) return null;
   if (p.cases !== undefined) return "a job of cases takes no --trial: it is a measurement of pages on the boxes that carry the release";
-  if (p.boxes.kind !== "named") return TRIAL_NEEDS_NAMED_BOXES;
   if (p.trialSpec !== undefined) return "--trial was not resolved to a release's code, so the job was not accepted";
   return trialOf(p.trial) === null ? "the trial in this submit is not a layer, package, exact version and worker code" : null;
 }

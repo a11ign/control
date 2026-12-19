@@ -10,18 +10,8 @@
 /** The one layer a trial may try: the worker release is what the self-agreement gate (ADR 0001's amendment) is about. */
 export const TRIAL_LAYER = "nvda-worker";
 
-/**
- * The most boxes a trial puts a candidate on: eight, which is what a worker trial gate uses (A11-673, A11-696, A11-699: a 2-pass job across 8 boxes).
- * More would take more of the fleet off the manifest, so the cap stays.
- */
-export const TRIAL_MAX_BOXES = 8;
-
 /** The drift field a trial box is allowed to differ in, as `fleet-pins.ts` names it. */
 const WORKER_CODE_FIELD = "Worker code";
-
-/** What a submit says when `--trial` comes with a number of boxes or `ready`: the CLI and the service refuse it in the same words. */
-export const TRIAL_NEEDS_NAMED_BOXES =
-  "--trial needs --boxes <name,name>: a trial job names the boxes that carry the release, never a number or `ready`";
 
 const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 
@@ -39,12 +29,41 @@ export function parseTrialSpec(text: unknown): { layer: typeof TRIAL_LAYER; vers
   return { layer: TRIAL_LAYER, version };
 }
 
-/** The first thing wrong with the boxes a trial deploy names, or null: named boxes only, in the inventory, and at most `TRIAL_MAX_BOXES`. */
+/**
+ * The first thing wrong with the boxes a trial deploy names with `--limit`, or null: in the inventory, and at least one. There is no cap (A11-731): a trial always
+ * ends with a put-back and has an owner, and a cap is what left boxes idle while a gate ran on eight.
+ */
 export function trialBoxesRefusal(names: string[] | undefined, inventory: string[]): string | null {
-  if (names === undefined || names.length === 0) return "a trial needs --limit=<box>[,<box>,...]: it is tried on named boxes, never the fleet";
-  if (names.length > TRIAL_MAX_BOXES) return `a trial is tried on at most ${TRIAL_MAX_BOXES} boxes, and --limit names ${names.length}`;
+  if (names === undefined || names.length === 0) return "--limit names no box: give --limit=<box>[,<box>,...], or leave it out for every ready box";
   const unknown = names.filter((name) => !inventory.includes(name));
   return unknown.length ? `not boxes in the inventory: ${unknown.join(", ")}` : null;
+}
+
+/** A box as `fleet:status` reads it: its name and `stateOf` (`ready`, `busy`, `warming` or `unreachable`). */
+export type BoxState = { name: string; state: string };
+
+/**
+ * THE BOXES A TRIAL DEPLOY GOES TO WHEN NO `--limit` NAMES THEM (A11-731): every box `fleet:status` reads as `ready`. A busy box is left out because `deploy.yml`
+ * refuses a capturing box anyway; a warming or unreachable one cannot take the release. No ready box at all is a refusal naming each box's state.
+ */
+export function readyTrialBoxes(probes: BoxState[]): { boxes: string[]; leftOut: BoxState[] } | { refusal: string } {
+  const boxes = probes.filter((probe) => probe.state === "ready").map((probe) => probe.name);
+  const leftOut = probes.filter((probe) => probe.state !== "ready");
+  if (boxes.length) return { boxes, leftOut };
+  const states = leftOut.map((probe) => `${probe.name} ${probe.state}`).join(", ");
+  return { refusal: `no box is ready, so a trial has nowhere to go${states ? ` (${states})` : ""}` };
+}
+
+/** The line a trial on a subset prints before the deploy starts: the boxes `--limit` left out of the ready ones, named. */
+export function subsetWarning({ chosen, ready }: { chosen: string[]; ready: string[] }): string | null {
+  const leftOut = ready.filter((name) => !chosen.includes(name));
+  return leftOut.length ? `WARNING: trial on ${chosen.length} of ${ready.length} ready boxes; left out: ${leftOut.join(", ")}` : null;
+}
+
+/** `--owner=A11-731`: the ticket key a trial is booked under, the shape of a fleet job's `--label` (`label.ts`). */
+export function parseOwner(text: unknown): { owner: string } | { refusal: string } {
+  if (typeof text !== "string" || !/^[A-Za-z][A-Za-z0-9]*-[0-9]+$/.test(text)) return { refusal: `--owner=${String(text ?? "")}: the owner is the ticket key the trial is for, e.g. A11-731` };
+  return { owner: text };
 }
 
 /**

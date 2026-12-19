@@ -35,7 +35,7 @@ import type { Invocation } from "../control-plane-fleet.ts";
 import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { parseCasesFile } from "./cases.ts";
 import { parsePages } from "./pages.ts";
-import { TRIAL_NEEDS_NAMED_BOXES, parseTrialSpec } from "./trial.ts";
+import { parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
 import { CONTROL_TSX_LOADER, SERVICE_CHECKOUT } from "./paths.ts";
 import { REMOTE_EXIT } from "./remote.ts";
@@ -222,14 +222,13 @@ function casesPayload(values: Record<string, string | string[] | undefined>, pos
   return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups };
 }
 
-/** `--trial nvda-worker@0.19.0`: the spec as given, or the refusal; a trial job names its boxes, so a count or `ready` beside it is refused here and again by the service. */
+/** `--trial nvda-worker@0.19.0`: the spec as given, or the refusal. `--boxes` may be names, a count or `ready` (A11-731): a trial job's pool is the boxes that carry the release. */
 function trialSpecOf(trial: string | undefined, boxes: string): { spec: string } | { refusal: string } | null {
   if (trial === undefined) return null;
   const parsed = parseTrialSpec(trial);
   if ("refusal" in parsed) return parsed;
   const asked = parseBoxes(boxes);
-  if ("refusal" in asked) return asked;
-  return asked.kind === "named" ? { spec: trial } : { refusal: TRIAL_NEEDS_NAMED_BOXES };
+  return "refusal" in asked ? asked : { spec: trial };
 }
 
 function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: string } {

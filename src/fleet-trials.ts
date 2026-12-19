@@ -1,0 +1,122 @@
+/**
+ * WHO OWNS A TRIAL, AND SINCE WHEN (A11-731). A trial puts a candidate worker release on boxes before the manifest moves. Nothing recorded that a trial was
+ * on a box, whose it was, or since when, so a trial whose ticket had finished was invisible until somebody wondered why a box was off the manifest
+ * (A11-729 found boxes 12 and 16 like that 15 h later).
+ *
+ * The record is a control-plane file, one entry per box that took the release: the job store and the lease ledger live there too, and `fleet:status` already
+ * makes one ssh to it. This file is the only place that spells its path and its shape. The reading and writing commands are built here and run over the
+ * ssh the caller already has, so everything below is pure and tested on text.
+ *
+ * Ownership is read from fleet job activity under the owner's ticket key, because the control plane cannot read the tracker. A trial is OWNED while any of:
+ * it started less than `OWNER_GRACE_MS` ago, the owner has a job queued or running, or the owner had a job end less than `OWNER_GRACE_MS` ago.
+ */
+
+export const TRIALS_DIR = "/var/lib/a11y-fleet-trials";
+export const TRIALS_PATH = `${TRIALS_DIR}/trials.json`;
+
+/** How long a trial stays owned after its start or after its owner's last job ended, and how long it then stays unowned before `fleet:status` calls it orphaned. */
+export const OWNER_GRACE_MS = 2 * 60 * 60 * 1000;
+
+export type TrialRecord = { box: string; owner: string; release: string; code: string; core: string; startedAt: string };
+
+/** The fields of a job `fleet job list --label <owner>` gives that ownership reads. */
+export type OwnerJob = { state: string; submittedAt?: string | null; finishedAt?: string | null };
+
+export type Ownership = {
+  /** `null` when the owner's jobs could not be read: the status then says "owner unread", never "owned". */
+  owned: boolean | null;
+  /** When ownership lapsed (the latest of the times above, plus the grace), or null while owned or unread. */
+  unownedSince: string | null;
+  /** The last time the owner was seen working: the trial's start, or the end of its latest job, or now while a job is live. */
+  lastSeen: string | null;
+};
+
+const isRecord = (value: unknown): value is TrialRecord => {
+  if (typeof value !== "object" || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return ["box", "owner", "release", "code", "core", "startedAt"].every((key) => typeof r[key] === "string" && r[key] !== "") && !Number.isNaN(Date.parse(r.startedAt as string));
+};
+
+/** The records a file holds. An absent file is none; text that is not a list of whole records is `unreadable`, never read as none. */
+export function parseTrials(text: string): { records: TrialRecord[] } | { unreadable: string } {
+  if (text.trim() === "") return { records: [] };
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch (error) { return { unreadable: `${TRIALS_PATH} is not JSON (${(error as Error).message})` }; }
+  if (!Array.isArray(parsed) || !parsed.every(isRecord)) return { unreadable: `${TRIALS_PATH} is not a list of { box, owner, release, code, core, startedAt }` };
+  return { records: parsed };
+}
+
+/** The records with these boxes' entries replaced by the new ones (a box is on one trial at a time), in box order. */
+export function withTrials(records: TrialRecord[], added: TrialRecord[]): TrialRecord[] {
+  const boxes = new Set(added.map((record) => record.box));
+  return [...records.filter((record) => !boxes.has(record.box)), ...added].sort((a, b) => a.box.localeCompare(b.box, "en", { numeric: true }));
+}
+
+/** The records without these boxes: a put-back removes each box that reads back on the manifest, so a partial one leaves exactly the boxes still on trial. */
+export function withoutBoxes(records: TrialRecord[], boxes: string[]): TrialRecord[] {
+  return records.filter((record) => !boxes.includes(record.box));
+}
+
+const BOX = /^[A-Za-z0-9._-]+$/;
+
+/** The shell command that prints the file, or nothing when there is none. Run on the control plane. */
+export const readTrialsCommand = (): string => `cat ${TRIALS_PATH} 2>/dev/null || true`;
+
+/** The shell command that writes the records atomically (a temporary file in the same directory, then a rename). The content travels as base64, so it holds no shell syntax. */
+export function writeTrialsCommand(records: TrialRecord[]): string {
+  if (!records.every((record) => BOX.test(record.box))) throw new Error("a trial record names a box that is not a box name");
+  const encoded = Buffer.from(`${JSON.stringify(records, null, 2)}\n`, "utf8").toString("base64");
+  return `mkdir -p ${TRIALS_DIR} && echo ${encoded} | base64 -d > ${TRIALS_PATH}.tmp && mv ${TRIALS_PATH}.tmp ${TRIALS_PATH}`;
+}
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+/**
+ * Is this trial owned at `now`? `jobs` are the owner's fleet jobs (`fleet job list --label <owner>`), or null when that could not be read.
+ * Not owned: the owner has none live, and the latest of (its start, the end of its latest job) is more than `OWNER_GRACE_MS` ago.
+ */
+export function ownershipOf({ record, jobs, now }: { record: TrialRecord; jobs: OwnerJob[] | null; now: number }): Ownership {
+  if (jobs === null) return { owned: null, unownedSince: null, lastSeen: null };
+  if (jobs.some((job) => job.state === "queued" || job.state === "running")) return { owned: true, unownedSince: null, lastSeen: iso(now) };
+  const times = [Date.parse(record.startedAt), ...jobs.map((job) => Date.parse(job.finishedAt ?? "")).filter((ms) => !Number.isNaN(ms))];
+  const lastSeen = Math.max(...times);
+  const lapsed = lastSeen + OWNER_GRACE_MS;
+  return lapsed > now ? { owned: true, unownedSince: null, lastSeen: iso(lastSeen) } : { owned: false, unownedSince: iso(lapsed), lastSeen: iso(lastSeen) };
+}
+
+export type TrialStatus = { box: string; owner: string; release: string; startedAt: string } & Ownership & { orphaned: boolean };
+
+/** Every record with its ownership. `jobsOf` answers per owner, null when that owner's jobs could not be read. An unowned trial is ORPHANED once it has been unowned for `OWNER_GRACE_MS`. */
+export function trialStatuses({ records, jobsOf, now }: { records: TrialRecord[]; jobsOf: (owner: string) => OwnerJob[] | null; now: number }): TrialStatus[] {
+  const cache = new Map<string, OwnerJob[] | null>();
+  const jobs = (owner: string): OwnerJob[] | null => {
+    if (!cache.has(owner)) cache.set(owner, jobsOf(owner));
+    return cache.get(owner)!;
+  };
+  return records.map((record) => {
+    const ownership = ownershipOf({ record, jobs: jobs(record.owner), now });
+    const orphaned = ownership.owned === false && ownership.unownedSince !== null && now - Date.parse(ownership.unownedSince) > OWNER_GRACE_MS;
+    return { box: record.box, owner: record.owner, release: record.release, startedAt: record.startedAt, ...ownership, orphaned };
+  });
+}
+
+const hours = (ms: number): string => {
+  const minutes = Math.round(ms / 60_000);
+  return minutes >= 120 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
+};
+
+/** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
+export function trialLines(statuses: TrialStatus[], now: number): string[] {
+  return statuses.map((status) => {
+    if (status.orphaned) {
+      return `TRIAL ORPHANED ${status.box}: ${status.owner} has had no fleet job for ${hours(now - Date.parse(status.lastSeen!))}; put it back with pnpm run fleet:deploy`;
+    }
+    const note = status.owned === null ? " (owner unread: the fleet job service could not be asked)" : status.owned ? "" : " (unowned)";
+    return `TRIAL ${status.box}: ${status.release} for ${status.owner} since ${status.startedAt}${note}`;
+  });
+}
+
+/** The records one trial deploy writes: one per box that took the release. */
+export function recordsForDeploy({ boxes, owner, release, code, core, startedAt }: { boxes: string[]; owner: string; release: string; code: string; core: string; startedAt: string }): TrialRecord[] {
+  return boxes.map((box) => ({ box, owner, release, code, core, startedAt }));
+}

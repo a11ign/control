@@ -400,13 +400,31 @@ test("A11-673: a trial job waits for a box that does not answer yet, instead of 
   t.done();
 });
 
-test("A11-673: a trial job that names no boxes fails at start", async () => {
-  const t = harness({ health: onTrialCode });
-  const id = t.submit({ kind: "count", count: 2 }, { passes: 2, trial: TRIAL });
+test("A11-731: a trial job of `ready` takes every box that carries the release, and leaves out one that serves other code or differs in more than the worker code", async () => {
+  // w2 and w3 carry the trial; w4 is on the manifest's code and so is not on the trial (trialBoxRefusal says so).
+  const drift = { w2: CODE_DRIFT, w3: CODE_DRIFT };
+  const fields = { w2: ["Worker code"], w3: ["Worker code"] };
+  const health = async (box: { name: string }) => ({ busy: false, code: box.name === "w4" ? "manifestcode15" : TRIAL.code, environment: {}, policy: {} });
+  const t = harness({ drift: () => drift, driftFields: () => fields, health });
+  const id = t.submit({ kind: "ready" }, { passes: 2, trial: TRIAL });
   await t.drain();
-  assert.equal(t.state(id).state, "failed");
-  assert.match(t.state(id).reason ?? "", /a trial job names its boxes/);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
+  assert.deepEqual([...t.state(id).boxes].sort(), ["w2", "w3"]);
   t.done();
+});
+
+test("A11-731: a trial job of a count never takes a box that is not on the trial, and with none on it fails naming why", async () => {
+  const none = harness({ health: async () => ({ busy: false, code: "manifestcode15", environment: {}, policy: {} }) });
+  const id = none.submit({ kind: "count", count: 2 }, { passes: 2, trial: TRIAL });
+  await none.drain();
+  assert.equal(none.state(id).state, "failed");
+  none.done();
+  const drift = { w2: CODE_DRIFT };
+  const some = harness({ drift: () => drift, driftFields: () => ({ w2: ["Worker code"] }), health: async (box: { name: string }) => ({ busy: false, code: box.name === "w2" ? TRIAL.code : "manifestcode15", environment: {}, policy: {} }) });
+  const one = some.submit({ kind: "count", count: 1 }, { passes: 1, trial: TRIAL });
+  await some.drain();
+  assert.deepEqual(some.state(one).boxes, ["w2"]);
+  some.done();
 });
 
 test("A11-673: a trial box that gains another difference while the job runs leaves it, and one that keeps only the worker code stays", async () => {

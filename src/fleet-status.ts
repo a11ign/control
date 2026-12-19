@@ -68,6 +68,9 @@ import type { ExpectedFleet, DriftField } from "./fleet-pins.ts";
 import { normaliseMac } from "./fleet-discover.ts";
 // #3242: where each worker is and whether it is on, from the switch's read-only SNMP. Never throws.
 import { readSwitchLive } from "./fleet-switch.ts";
+import { main as fleetCli, realDeps as fleetCliDeps } from "./fleet-jobs/cli.ts";
+import { parseTrials, readTrialsCommand, trialLines, trialStatuses } from "./fleet-trials.ts";
+import type { OwnerJob, TrialRecord } from "./fleet-trials.ts";
 
 /**
  * as `doctor`.
@@ -1314,6 +1317,25 @@ export function driftAdvice(drift: FleetDrift, split: BuildSplit): string {
   return `${advice.join("\n")}\n`;
 }
 
+/** The trial records the control plane holds, or why they could not be read. Never throws, for the reason `probeWorker` does not. */
+export function readTrialsLive({ run = spawnSync, controlPlane = controlPlaneFromEnvironment }: { run?: typeof spawnSync; controlPlane?: () => { host: string; key: string; }; } = {}): { records: TrialRecord[] } | { unreadable: string } {
+  let target: { host: string; key: string; };
+  try { target = controlPlane(); } catch (error) { return { unreadable: `this shell was never told where the control plane is (${String((error as Error).message ?? error).split(" -- ")[0]})` }; }
+  const result = run("ssh", ["-i", target.key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=10", `root@${target.host}`, readTrialsCommand()],
+    { encoding: "utf8", timeout: NEIGHBOUR_READ_TIMEOUT_MS });
+  const failed = failedRead(result);
+  if (failed) return { unreadable: failed.detail };
+  return parseTrials(String(result.stdout ?? ""));
+}
+
+/** An owner's fleet jobs as `fleet job list --label <owner> --json` prints them, or null when the job service could not be asked. */
+export async function readOwnerJobsLive(owner: string): Promise<OwnerJob[] | null> {
+  let out = "";
+  const code = await fleetCli(["job", "list", "--label", owner, "--json"], { ...fleetCliDeps(), out: (text) => { out += text; }, err: () => {} });
+  if (code !== 0) return null;
+  try { const rows = JSON.parse(out) as unknown; return Array.isArray(rows) ? (rows as OwnerJob[]) : null; } catch { return null; }
+}
+
 /**
  *   injectable ONLY so a
  *   test can drive THIS FUNCTION rather than the pure one below it. #1029's defect was never inside
@@ -1330,6 +1352,11 @@ export async function fleetStatus(deps?: {
             import("./fleet-switch.ts").SwitchReport | Promise<import("./fleet-switch.ts").SwitchReport>;
         /** What the manifest wants of every box. Absent, it is `deploy-pins.json` and the pinned worker release (`readExpectedFleet`). */
         expected?: () => ExpectedFleet | Promise<ExpectedFleet>;
+        /** The trial records on the control plane (A11-731). */
+        trialsRead?: () => { records: TrialRecord[] } | { unreadable: string } | Promise<{ records: TrialRecord[] } | { unreadable: string }>;
+        /** An owner's fleet jobs, or null when the job service cannot be asked. */
+        ownerJobs?: (owner: string) => OwnerJob[] | null | Promise<OwnerJob[] | null>;
+        now?: () => number;
     }) {
   const workers = (deps?.workers ?? fleetToProbe)();
   const probe = deps?.probe ?? probeWorker;
@@ -1346,6 +1373,7 @@ export async function fleetStatus(deps?: {
   // changes `reachable`, so a switch that does not answer cannot hide the capture-port reading above.
   const switchReading = await (deps?.switchRead ?? readSwitchLive)(workers);
   const expectation = await expectationOf(deps?.expected ?? readExpectedFleet);
+  const trials = await trialsOf({ read: deps?.trialsRead ?? readTrialsLive, jobs: deps?.ownerJobs ?? readOwnerJobsLive, now: (deps?.now ?? Date.now)() });
   const guests = probes
     .filter((p) => p.reachable)
     // `policy: undefined`, not null. `fleetConsistency` takes `policy?: Record<string, unknown>` -- an
@@ -1379,7 +1407,7 @@ export async function fleetStatus(deps?: {
   const verdict = consistencyVerdict({ consistent, compared, total: workers.length, mismatches, rows,
     fields, reportedOnly });
   return { rows, linkLayer, switch: switchReading, comparedAgree: consistent, verdict, mismatches, codes, compared, fields,
-    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift: driftOf(probes, expectation), reachable: guests.length, total: workers.length,
+    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift: driftOf(probes, expectation), trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, reachable: guests.length, total: workers.length,
     // DEPRECATED, kept one release for scripts reading `fleet:status --json` from outside this repo.
     //
     // Removing it outright fails SILENTLY: `undefined` is falsy, so `if (status.consistent)` would read
@@ -1388,6 +1416,20 @@ export async function fleetStatus(deps?: {
     // true only when every box in the inventory was compared and they agree. A legacy consumer gets the
     // fix without changing a line, which is the one thing a compatibility field should do.
     consistent: verdict.state === "CONSISTENT" };
+}
+
+/**
+ * THE TRIALS ON THE BOXES (A11-731), each with its owner and whether anybody still owns it. A record that cannot be read is named, never read as "no trials"; an owner whose jobs
+ * cannot be read is "owner unread", never "owned". `fleet:status --json` carries `trials: [{ box, owner, release, startedAt, owned, unownedSince, ... }]`.
+ */
+async function trialsOf({ read, jobs, now }: { read: NonNullable<Parameters<typeof fleetStatus>[0]>["trialsRead"]; jobs: (owner: string) => OwnerJob[] | null | Promise<OwnerJob[] | null>; now: number }) {
+  const records = await read!();
+  if ("unreadable" in records) return { statuses: [], lines: [`TRIAL records unread: ${records.unreadable}`], unread: records.unreadable };
+  const owners = [...new Set(records.records.map((record) => record.owner))];
+  const answers = new Map<string, OwnerJob[] | null>();
+  for (const owner of owners) answers.set(owner, await jobs(owner));
+  const statuses = trialStatuses({ records: records.records, jobsOf: (owner) => answers.get(owner) ?? null, now });
+  return { statuses, lines: trialLines(statuses, now), unread: null as string | null };
 }
 
 /** The manifest's expectation, or why there is none: a read that throws is a result the drift check reports, and does not take the whole report down. */
@@ -1470,6 +1512,7 @@ async function main() {
     process.stdout.write(buildSplitAdvice(status.buildSplit));
     for (const line of status.drift.lines) process.stdout.write(`  ${line}\n`);
     process.stdout.write(driftAdvice(status.drift, status.buildSplit));
+    for (const line of status.trialLines) process.stdout.write(`  ${line}\n`);
     const degraded = degradedAdvice(status.rows);
     if (degraded) process.stdout.write(degraded);
     const warming = warmingAdvice(status.rows);
