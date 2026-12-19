@@ -131,3 +131,9 @@ export function afterPutBack(records: TrialRecord[], log: string): { records: Tr
   const { deployed } = trialOutcome({ boxes: records.map((record) => record.box), log });
   return { records: withoutBoxes(records, deployed), cleared: deployed };
 }
+
+/** The put-back from the file's text: the records left and the boxes cleared, or why the file could not be read. A file that cannot be read is never "no records" (review of #183). */
+export function putBackFromText(text: string, log: string): { records: TrialRecord[]; cleared: string[] } | { unreadable: string } {
+  const read = parseTrials(text);
+  return "unreadable" in read ? read : afterPutBack(read.records, log);
+}

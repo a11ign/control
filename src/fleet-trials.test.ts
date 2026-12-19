@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterPutBack, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
+import { afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
 import type { OwnerJob, TrialRecord } from "./fleet-trials.ts";
 
 const HOUR = 3_600_000;
@@ -117,4 +117,14 @@ test("a trials file that exists and cannot be read fails the read, and is not re
     const command = readTrialsCommand().split(TRIALS_PATH).join(join(dir, "trials.json"));
     assert.throws(() => execFileSync("sh", ["-c", command], { encoding: "utf8", stdio: "pipe" }), "cat of a directory fails, so the exit status is non-zero");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a put-back reads the trials file whole or fails: unreadable text is not no records (review of #183)", () => {
+  const log = ["PLAY RECAP *********", "w2 : ok=20 changed=3 unreachable=0 failed=0"].join("\n");
+  assert.ok("unreadable" in putBackFromText("{not json", log));
+  assert.deepEqual(putBackFromText("", log), { records: [], cleared: [] });
+  const text = JSON.stringify([record("w2", ago(HOUR)), record("w3", ago(HOUR))]);
+  const after = putBackFromText(text, log);
+  assert.ok(!("unreadable" in after));
+  assert.deepEqual(after.cleared, ["w2"]);
 });

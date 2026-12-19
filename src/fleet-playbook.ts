@@ -81,7 +81,7 @@ import { fleetToProbe, probeWorker, fleetStatus, stateOf } from "./fleet-status.
 import { readFleetPins } from "./fleet-pins.ts";
 import { parseOwner, parseTrialSpec, trialTargets } from "./fleet-jobs/trial.ts";
 import { trialCoreRefusal } from "./checkout-converge.ts";
-import { afterPutBack, parseTrials, readTrialsCommand, recordsForDeploy, withTrials, writeTrialsCommand } from "./fleet-trials.ts";
+import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, withTrials, writeTrialsCommand } from "./fleet-trials.ts";
 import type { TrialRecord } from "./fleet-trials.ts";
 import { trialEnding, trialOutcome } from "./fleet-jobs/trial-recap.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
@@ -2400,12 +2400,14 @@ function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], w
  * back and fails the box otherwise), so its trial record goes. A box that failed or was outside `--limit` keeps its record, so a partial put-back names exactly what is still on trial.
  */
 function putBackRecords(log: string): void {
-  const read = parseTrials(ssh(readTrialsCommand(), { capture: true }));
-  if ("unreadable" in read || read.records.length === 0) return;
-  const { records, cleared } = afterPutBack(read.records, log);
-  if (cleared.length === 0) return;
-  ssh(writeTrialsCommand(records));
-  process.stdout.write(`  trial put back: ${cleared.join(", ")} read back on the manifest; their trial records are cleared\n`);
+  const after = putBackFromText(ssh(readTrialsCommand(), { capture: true }), log);
+  if ("unreadable" in after) {
+    process.stderr.write(`\n  NOT clearing trial records after the put-back: ${after.unreadable}. Fix the file, then re-run.\n`);
+    process.exit(1);
+  }
+  if (after.cleared.length === 0) return;
+  ssh(writeTrialsCommand(after.records));
+  process.stdout.write(`  trial put back: ${after.cleared.join(", ")} read back on the manifest; their trial records are cleared\n`);
 }
 
 async function main() {

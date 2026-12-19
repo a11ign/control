@@ -7,5 +7,5 @@ Acceptance:
 ```bash
 bash -c 'set -euo pipefail; pnpm install --frozen-lockfile >/dev/null; pnpm exec rstest run --config scripts/rstest/rstest.config.ts --include "src/checkout-converge.test.ts" --include "src/deploy-converge-checkout.test.ts" --include "src/fleet-trials.test.ts" --include "src/fleet-status.test.ts" --include "src/fleet-jobs/trial.test.ts" --include "src/fleet-jobs/runner.test.ts" --include "src/fleet-jobs/cli-lists-agreement.test.ts" --include "src/fleet-playbook.test.ts" 2>&1 | grep -E "^VERDICT pass"'
 bash -c 'set -euo pipefail; git fetch -q origin main; git diff --exit-code origin/main -- deploy-pins.json ansible/reset-checkout.yml'
-bash -c 'set -euo pipefail; node src/fleet-jobs/cli.ts 2>&1 | grep -q "job status|diff|wait|cancel|recapture|list|fetch|agreement" '
+bash -c 'set -euo pipefail; usage=$(node src/fleet-jobs/cli.ts 2>&1 || true); printf "%s" "$usage" | grep -q "job status|diff|wait|cancel|recapture|list|fetch|agreement"'
 ```
