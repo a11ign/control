@@ -5,5 +5,5 @@ Acceptance:
 ```bash
 bash -c 'set -euo pipefail; node -e "const p=require(\"./deploy-pins.json\"); if(p.layers[\"nvda-worker\"].version!==\"0.22.13\"||p.core.commit!==\"c08b67e5c82de175d032d8d801816e1e45b33969\")process.exit(1)"'
 bash -c 'set -euo pipefail; test "$(npm view @a11ign/screenreader-worker@0.22.13 dist.integrity)" = "$(node -p "require(\"./deploy-pins.json\").layers[\"nvda-worker\"].integrity")"'
-bash -c 'set -euo pipefail; pnpm exec rstest run --config scripts/rstest/rstest.config.ts src/control-has-no-dependencies.test.ts'
+bash -c 'set -euo pipefail; pnpm exec rstest run --config scripts/rstest/rstest.config.ts --include src/control-has-no-dependencies.test.ts --include src/worker-release-gate.test.ts'
 ```
