@@ -123,6 +123,14 @@ export function sinceLines(overdue: Overdue[], record: { sweptAt: string; }, now
 const isFieldList = (value: unknown): value is DriftField[] =>
   Array.isArray(value) && value.every((field) => DRIFT_FIELDS.some((known) => known === field));
 
+/** One box's entry, or `null` when it is not a pair of times and a list of known fields. */
+function boxSinceOf(entry: unknown): BoxSince | null {
+  if (!isObject(entry)) return null;
+  const { unreachableSince, offBuildSince, offBuildFields } = entry;
+  if (!(unreachableSince === null || isTime(unreachableSince)) || !(offBuildSince === null || isTime(offBuildSince)) || !isFieldList(offBuildFields)) return null;
+  return { unreachableSince, offBuildSince, offBuildFields: DRIFT_FIELDS.filter((field) => offBuildFields.includes(field)) };
+}
+
 /** The record out of its file's text, or why it is not one. Text that is not a version-1 record is never an empty record. */
 export function parseSinceRecord(text: string): SinceRead {
   if (text.trim() === "") return { missing: true };
@@ -136,12 +144,9 @@ export function parseSinceRecord(text: string): SinceRead {
   if (!isTime(parsed.sweptAt) || !isObject(parsed.boxes)) return { unreadable: "the sweep record has no sweptAt time or no boxes" };
   const boxes: Record<string, BoxSince> = {};
   for (const [box, entry] of Object.entries(parsed.boxes)) {
-    if (!isObject(entry) || !(entry.unreachableSince === null || isTime(entry.unreachableSince))
-      || !(entry.offBuildSince === null || isTime(entry.offBuildSince)) || !isFieldList(entry.offBuildFields)) {
-      return { unreadable: `the sweep record's entry for ${box} is not a record of times` };
-    }
-    boxes[box] = { unreachableSince: entry.unreachableSince, offBuildSince: entry.offBuildSince,
-      offBuildFields: DRIFT_FIELDS.filter((field) => entry.offBuildFields.includes(field)) };
+    const since = boxSinceOf(entry);
+    if (since === null) return { unreadable: `the sweep record's entry for ${box} is not a record of times` };
+    boxes[box] = since;
   }
   return { record: { version: 1, sweptAt: parsed.sweptAt, boxes } };
 }
