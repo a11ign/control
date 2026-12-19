@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { parseOwner, parseTrialSpec, readyTrialBoxes, subsetWarning, trialBoxRefusal, trialBoxesRefusal, trialOf } from "./trial.ts";
+import { parseOwner, parseTrialSpec, readyTrialBoxes, subsetWarning, trialBoxRefusal, trialBoxesRefusal, trialOf, trialTargets } from "./trial.ts";
 import { candidatePins, trialFromStaged, trialOfRelease } from "./trial-release.ts";
 import { submitRefusal, withResolvedTrial } from "./remote.ts";
 import { renderView, viewJob } from "./view.ts";
@@ -44,6 +44,17 @@ test("no ready box at all is a refusal that names each box's state (A11-731)", (
 test("a trial on a subset prints a WARNING naming the ready boxes it leaves out, and none when it takes them all (A11-731)", () => {
   assert.equal(subsetWarning({ chosen: ["w2", "w3"], ready: ["w2", "w3", "w4", "w5"] }), "WARNING: trial on 2 of 4 ready boxes; left out: w4, w5");
   assert.equal(subsetWarning({ chosen: ["w2", "w3"], ready: ["w2", "w3"] }), null);
+});
+
+test("trialTargets: no --limit is every ready box; --limit is a subset with the warning; an unknown box or no ready box is refused (A11-732)", () => {
+  const probes = [{ name: "w2", state: "ready" }, { name: "w3", state: "busy" }, { name: "w4", state: "ready" }];
+  assert.deepEqual(trialTargets({ limit: undefined, probes }), { boxes: ["w2", "w4"], warning: null, leftOut: [{ name: "w3", state: "busy" }] });
+  const subset = trialTargets({ limit: ["w2"], probes });
+  assert.ok(!("refusal" in subset));
+  assert.deepEqual(subset.boxes, ["w2"]);
+  assert.equal(subset.warning, "WARNING: trial on 1 of 2 ready boxes; left out: w4");
+  assert.match((trialTargets({ limit: ["w9"], probes }) as { refusal: string }).refusal, /not boxes in the inventory: w9/);
+  assert.match((trialTargets({ limit: undefined, probes: [{ name: "w3", state: "busy" }] }) as { refusal: string }).refusal, /no box is ready/);
 });
 
 test("an owner is a ticket key, and anything else is refused (A11-731)", () => {

@@ -60,6 +60,21 @@ export function subsetWarning({ chosen, ready }: { chosen: string[]; ready: stri
   return leftOut.length ? `WARNING: trial on ${chosen.length} of ${ready.length} ready boxes; left out: ${leftOut.join(", ")}` : null;
 }
 
+/**
+ * WHERE A TRIAL DEPLOY GOES (A11-732): the boxes `--limit` names (checked against the inventory, with the subset warning when they leave a ready box out), or, with no
+ * `--limit`, every ready box. `probes` are every inventory box as `fleet:status` reads it.
+ */
+export function trialTargets({ limit, probes }: { limit: string[] | undefined; probes: BoxState[] }): { boxes: string[]; warning: string | null; leftOut: BoxState[] } | { refusal: string } {
+  if (limit === undefined) {
+    const ready = readyTrialBoxes(probes);
+    return "refusal" in ready ? ready : { boxes: ready.boxes, warning: null, leftOut: ready.leftOut };
+  }
+  const refusal = trialBoxesRefusal(limit, probes.map((probe) => probe.name));
+  if (refusal) return { refusal };
+  const ready = probes.filter((probe) => probe.state === "ready").map((probe) => probe.name);
+  return { boxes: limit, warning: subsetWarning({ chosen: limit, ready }), leftOut: probes.filter((probe) => !limit.includes(probe.name)) };
+}
+
 /** `--owner=A11-731`: the ticket key a trial is booked under, the shape of a fleet job's `--label` (`label.ts`). */
 export function parseOwner(text: unknown): { owner: string } | { refusal: string } {
   if (typeof text !== "string" || !/^[A-Za-z][A-Za-z0-9]*-[0-9]+$/.test(text)) return { refusal: `--owner=${String(text ?? "")}: the owner is the ticket key the trial is for, e.g. A11-731` };

@@ -11,6 +11,8 @@
  * it started less than `OWNER_GRACE_MS` ago, the owner has a job queued or running, or the owner had a job end less than `OWNER_GRACE_MS` ago.
  */
 
+import { trialOutcome } from "./fleet-jobs/trial-recap.ts";
+
 export const TRIALS_DIR = "/var/lib/a11y-fleet-trials";
 export const TRIALS_PATH = `${TRIALS_DIR}/trials.json`;
 
@@ -119,4 +121,13 @@ export function trialLines(statuses: TrialStatus[], now: number): string[] {
 /** The records one trial deploy writes: one per box that took the release. */
 export function recordsForDeploy({ boxes, owner, release, code, core, startedAt }: { boxes: string[]; owner: string; release: string; code: string; core: string; startedAt: string }): TrialRecord[] {
   return boxes.map((box) => ({ box, owner, release, code, core, startedAt }));
+}
+
+/**
+ * THE PUT-BACK (A11-732): a deploy without `--trial` reads each box back on the manifest's core and worker code, so a box its recap shows deployed has left the trial.
+ * The records of the boxes that failed, or were outside `--limit`, stay: a partial put-back names exactly what is still on trial.
+ */
+export function afterPutBack(records: TrialRecord[], log: string): { records: TrialRecord[]; cleared: string[] } {
+  const { deployed } = trialOutcome({ boxes: records.map((record) => record.box), log });
+  return { records: withoutBoxes(records, deployed), cleared: deployed };
 }

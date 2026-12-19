@@ -459,7 +459,7 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
     deps.err(`${(error as Error).message}\n`);
     return EXIT.USAGE;
   }
-  deps.err("usage: fleet capture submit ... | fleet job status|wait|cancel|recapture|list|fetch ... | fleet lease list | fleet facts submit|show ...  (see the header of src/fleet-jobs/cli.ts)\n");
+  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ...  (see the header of src/fleet-jobs/cli.ts)\n");
   return EXIT.USAGE;
 }
 

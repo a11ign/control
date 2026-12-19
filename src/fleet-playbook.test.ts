@@ -2319,25 +2319,37 @@ test("#5556 an unreadable plane stops the first write too", () => {
 
 const TRIAL_CORE = "c".repeat(40);
 const trialFlags = (over: Partial<Parameters<typeof trialFlagsRefusal>[0]> = {}) => trialFlagsRefusal({
-  chosen: "deploy.yml", trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE, limitFlag: "a11y-worker-6,a11y-worker-13", layerRefs: [], ...over });
+  chosen: "deploy.yml", trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE, owner: "A11-732", limitFlag: "a11y-worker-6,a11y-worker-13", layerRefs: [], ...over });
 
 test("A11-673: a trial deploy is accepted on one or two named boxes, with its release and its core commit", () => {
   assert.equal(trialFlags(), null);
   assert.equal(trialFlags({ limitFlag: "a11y-worker-6" }), null);
   assert.equal(trialFlagsRefusal({ chosen: "deploy.yml", trial: undefined, trialCore: undefined, limitFlag: undefined, layerRefs: [] }), null, "no trial is not a refusal");
-  assert.deepEqual(trialAsked({ trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE }), { version: "0.19.0", core: TRIAL_CORE });
+  assert.deepEqual(trialAsked({ trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE, owner: "A11-732" }), { version: "0.19.0", core: TRIAL_CORE, owner: "A11-732" });
   assert.equal(trialAsked({ trial: undefined, trialCore: undefined }), null);
 });
 
-test("A11-673: a trial deploy is refused without --limit, on more than 2 boxes, or on the group", () => {
-  assert.match(trialFlags({ limitFlag: undefined }) ?? "", /without --limit/);
-  assert.match(trialFlags({ limitFlag: "a11y_workers" }) ?? "", /without --limit/);
+test("A11-732: a trial deploy without --limit is accepted (every ready box), any number of named boxes is accepted, and the group is refused", () => {
+  assert.equal(trialFlags({ limitFlag: undefined }), null, "no --limit means every ready box");
   const boxes = (n: number) => Array.from({ length: n }, (_, i) => `a11y-worker-${i + 2}`).join(",");
-  assert.match(trialFlags({ limitFlag: boxes(9) }) ?? "", /on 9 boxes: a trial is tried on at most 8/);
+  assert.equal(trialFlags({ limitFlag: boxes(8) }), null);
+  assert.equal(trialFlags({ limitFlag: boxes(16) }), null, "the old cap of eight is gone");
+  assert.match(trialFlags({ limitFlag: "a11y_workers" }) ?? "", /leave --limit out for every ready box/);
 });
 
-test("A11-699: a trial deploy is accepted on eight named boxes, the number a worker trial gate uses", () => {
-  assert.equal(trialFlags({ limitFlag: Array.from({ length: 8 }, (_, i) => `a11y-worker-${i + 2}`).join(",") }), null);
+test("A11-732: a trial deploy is refused without an owner, or with one that is not a ticket key", () => {
+  assert.match(trialFlags({ owner: undefined }) ?? "", /--owner=: the owner is the ticket key/);
+  assert.match(trialFlags({ owner: "not a key" }) ?? "", /--owner=not a key/);
+  assert.equal(trialAsked({ trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE, owner: "A11-732" })?.owner, "A11-732");
+});
+
+test("A11-732: a --trial-core that is neither the pin nor a branch tip is refused, with an injected ls-remote", () => {
+  const pin = "1".repeat(40);
+  const tip = "2".repeat(40);
+  const lsRemote = () => `${tip}\trefs/heads/main\n`;
+  assert.equal(trialFlags({ trialCore: tip, pin, lsRemote }), null);
+  assert.equal(trialFlags({ trialCore: pin, pin, lsRemote }), null);
+  assert.match(trialFlags({ trialCore: TRIAL_CORE, pin, lsRemote }) ?? "", /neither the manifest's pin .* nor the tip of a branch/);
 });
 
 test("A11-673: a trial is refused on another play, with one flag of the pair, another layer, a short or non-hex core, or --layer-ref", () => {

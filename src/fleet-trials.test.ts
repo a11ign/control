@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
+import { afterPutBack, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
 import type { OwnerJob, TrialRecord } from "./fleet-trials.ts";
 
 const HOUR = 3_600_000;
@@ -93,4 +93,12 @@ test("an unowned trial is ORPHANED once it has been unowned for more than 2 h, a
   const lines = trialLines(statuses, NOW);
   assert.equal(lines[0], "TRIAL ORPHANED w2: A11-724 has had no fleet job for 6 h 0 min; put it back with pnpm run fleet:deploy");
   assert.match(lines[2]!, /^TRIAL w4: .* for A11-731 since .*\(unowned\)$/);
+});
+
+test("a put-back clears the records of the boxes its recap shows deployed, and keeps a failed box and a box outside --limit (A11-732)", () => {
+  const record = (box: string): TrialRecord => ({ box, owner: "A11-732", release: "nvda-worker@0.19.0", code: "c", core: "d".repeat(40), startedAt: "2026-12-19T08:00:00.000Z" });
+  const log = ["PLAY RECAP *********", "w2 : ok=20 changed=3 unreachable=0 failed=0", "w3 : ok=5 changed=0 unreachable=0 failed=1"].join("\n");
+  const after = afterPutBack([record("w2"), record("w3"), record("w4")], log);
+  assert.deepEqual(after.cleared, ["w2"]);
+  assert.deepEqual(after.records.map((r) => r.box), ["w3", "w4"]);
 });
