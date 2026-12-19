@@ -1,0 +1,80 @@
+/**
+ * THE AGENTS HOST'S `fleet` COMMAND (A11-734): the play that keeps it on control's ref, and the CLI it installs.
+ *
+ * The host's checkout was placed by hand in October and never moved, so it answered `usage: fleet job status|wait|cancel|list|fetch` to `fleet job agreement`. The play is how it
+ * stays current; the second half of this file runs the CLI in this checkout the way the play's read-back runs it on the host.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+const ROOT = new URL("../", import.meta.url);
+const PLAY = readFileSync(new URL("ansible/fleet-cli-agents-install.yml", ROOT), "utf8");
+const TASKS = PLAY.replace(/^\s*#.*$/gm, "");
+const CLI = new URL("src/fleet-jobs/cli.ts", ROOT).pathname;
+
+const fleet = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: { ...process.env, A11Y_CONTROL_HOST: "", A11Y_PVE_KEY: "" } });
+
+test("the play runs on the agents host itself, over a local connection", () => {
+  assert.match(TASKS, /hosts: localhost\n\s+connection: local/);
+});
+
+test("the checkout defaults to ~/.agent-org/fleet-cli at ref main, and the wrapper stays at ~/.local/bin/fleet", () => {
+  assert.match(TASKS, /fleet_cli_ref: main/);
+  assert.match(TASKS, /fleet_cli_dir: "\{\{ lookup\('ansible\.builtin\.env', 'HOME'\) \}\}\/\.agent-org\/fleet-cli"/);
+  assert.match(TASKS, /fleet_cli_wrapper: "\{\{ lookup\('ansible\.builtin\.env', 'HOME'\) \}\}\/\.local\/bin\/fleet"/);
+});
+
+test("it moves the checkout to the fetched commit, detached, and never pulls", () => {
+  assert.match(TASKS, /'fetch', '--force', 'origin', fleet_cli_ref/);
+  assert.match(TASKS, /'checkout', '--detach', fleet_cli_target\.stdout \| trim/);
+  assert.match(TASKS, /'branch', '--force', fleet_cli_ref/);
+  assert.ok(!/'pull'|\bgit pull\b|'merge'/.test(TASKS), "a pull can stop on a merge; the checkout is an appliance");
+});
+
+test("its git calls disable repository hooks, because this checkout is an appliance too", () => {
+  assert.match(TASKS, /fleet_cli_git: \[git, -c, core\.hooksPath=a11y-no-hooks, -C/);
+});
+
+test("it installs the lockfile alone, with no install script", () => {
+  assert.match(TASKS, /--frozen-lockfile, --ignore-scripts/);
+  const argvs = [...TASKS.matchAll(/^\s*argv: (.*)$/gm)].map((match) => match[1]!);
+  assert.deepEqual(argvs.filter((argv) => /\bnpm\b|\bnpx\b|pnpm, (add|dlx|update)/.test(argv)), [], "nothing installs but the lockfile");
+});
+
+test("it writes the two-line wrapper the host has always had", () => {
+  assert.match(TASKS, /dest: "\{\{ fleet_cli_wrapper \}\}"/);
+  assert.match(PLAY, /^\s+#!\/bin\/sh\n\s+#[^\n]*\n\s+exec node "\$HOME\/\.agent-org\/fleet-cli\/src\/fleet-jobs\/cli\.ts" "\$@"$/m);
+});
+
+test("it reads back `fleet job agreement` against exit 2 and the `needs --dir` text, and `fleet lease list --json` as JSON", () => {
+  assert.match(TASKS, /argv: \["\{\{ fleet_cli_wrapper \}\}", job, agreement\]/);
+  assert.match(TASKS, /fleet_cli_agreement\.rc == 2/);
+  assert.match(TASKS, /'fleet job agreement needs --dir' in fleet_cli_agreement\.stderr/);
+  assert.match(TASKS, /argv: \["\{\{ fleet_cli_wrapper \}\}", lease, list, --json\]/);
+  assert.match(TASKS, /fleet_cli_leases\.stdout \| from_json is mapping/);
+});
+
+test("when the read-back fails it moves the checkout back to the recorded commit and fails naming both", () => {
+  const rescue = TASKS.slice(TASKS.indexOf("rescue:"));
+  assert.match(rescue, /'checkout', '--detach', fleet_cli_before\.stdout \| trim/);
+  assert.match(rescue, /'branch', '--force', fleet_cli_ref, fleet_cli_before\.stdout \| trim/, "the local branch goes back too");
+  assert.match(rescue, /--frozen-lockfile, --ignore-scripts/, "the old commit gets its own lockfile's dependencies back");
+  assert.match(rescue, /ansible\.builtin\.fail:/);
+  assert.match(rescue, /fleet_cli_target\.stdout \| trim/);
+  assert.match(rescue, /fleet_cli_before\.stdout \| trim/);
+  assert.ok(TASKS.indexOf("block:") < TASKS.indexOf("--frozen-lockfile") && TASKS.indexOf("--frozen-lockfile") < TASKS.indexOf("rescue:"), "the install and both read-backs sit inside the block the rescue covers");
+});
+
+test("the CLI lists `agreement` in its usage line, the line the host's old CLI answered without it", () => {
+  const result = fleet("job", "nonsense", "fj-20261219T052956Z-25f83f");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /^usage: fleet job [^\n]*\bagreement\b/);
+});
+
+test("`fleet job agreement` with no --dir exits 2 and says `needs --dir`, the play's read-back", () => {
+  const result = fleet("job", "agreement");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /fleet job agreement needs --dir/);
+});
