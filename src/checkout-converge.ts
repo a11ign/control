@@ -73,7 +73,7 @@ export function parseLsRemoteHeads(text: string): Record<string, string> {
 export function trialCoreRefusal({ target, pin, lsRemote }: { target: string; pin: string; lsRemote: () => string }): string | null {
   let tips: Record<string, string>;
   try { tips = parseLsRemoteHeads(lsRemote()); } catch (error) {
-    return `could not read the core's branch tips (${error instanceof Error ? error.message : String(error)}); could not ask is not may proceed`;
+    return `could not read the core's branch tips (${error instanceof Error ? error.message : String(error)}). Could not ask is not may proceed`;
   }
   return namedCommit({ target, pin, branchTips: tips }) === null
     ? `--trial-core=${target} is neither the manifest's pin (${short(pin)}) nor the tip of a branch on the core's origin: a trial core is a named commit`

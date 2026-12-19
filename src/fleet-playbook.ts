@@ -2472,7 +2472,7 @@ async function main() {
   endFleetLock(chosen);
 
   if (staged) reportTrialDeploy(staged.trial, limitFlag, outcome.log, parsed.trial!.owner);
-  else if (chosen === "deploy.yml" && outcome.status === 0) putBackRecords(outcome.log);
+  else if (chosen === "deploy.yml") putBackRecords(outcome.log); // also after a failed run: the recap names the boxes that did reach the manifest
 
   if (outcome.status !== 0) {
     process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${outcome.status}). The PLAY RECAP above `
