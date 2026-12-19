@@ -1,0 +1,185 @@
+---
+# Put the agents host's `fleet` command on control's current ref, and prove it carries `fleet job agreement`. A11-734.
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml -e fleet_cli_ref=<branch|tag>   # another ref, to prove a branch before it merges
+#
+# Run it ON the agents host (it targets localhost over a local connection), again after any change to `src/fleet-jobs/cli.ts` merges, and after `fleet:jobs-install` moves the service.
+# Before this play the host's checkout was placed by hand (A11-247) and nothing ever moved it, so it missed every CLI change since (`fleet job agreement` among them).
+#
+# ## What it does
+#
+# 1. Fetches control at `fleet_cli_ref` into `fleet_cli_dir` and moves the checkout to that commit (`checkout --detach`, never `pull`), recording the commit it was on.
+# 2. Installs the checkout's lockfile alone (`--frozen-lockfile --ignore-scripts`, as `fleet-jobs-install.yml` and `fleet-jobs-lab-access.yml` do).
+# 3. Writes `~/.local/bin/fleet`, the same two lines it has always had, so the board's wait reads and the workers' notes keep working.
+# 4. Reads back, and fails if either read fails: `fleet job agreement` with no `--dir` exits 2 and says `needs --dir` (the installed CLI carries the command), and `fleet lease list --json`
+#    answers JSON (the newer client still talks to the job service). If the second fails the checkout goes back to the commit recorded in step 1, and the play fails naming both commits.
+- name: The agents host's fleet command is on control's ref and carries `fleet job agreement` (A11-734)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fleet_cli_ref: main
+    fleet_cli_repo_url: https://github.com/a11ign/control.git
+    fleet_cli_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.agent-org/fleet-cli"
+    fleet_cli_wrapper: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/fleet"
+    fleet_cli_corepack: /usr/bin/corepack
+    # An appliance checkout: no repository hook runs on it (`guest-git-runs-no-hooks.test.ts` gives the reason for the guests).
+    fleet_cli_git: [git, -c, core.hooksPath=a11y-no-hooks, -C, "{{ fleet_cli_dir }}"]
+  tasks:
+    - name: The checkout is control's
+      ansible.builtin.command:
+        argv: "{{ fleet_cli_git + ['remote', 'get-url', 'origin'] }}"
+      register: fleet_cli_origin
+      changed_when: false
+
+    - name: Refuse a directory whose origin is not control, rather than move someone else's checkout
+      ansible.builtin.assert:
+        that: fleet_cli_origin.stdout | trim == fleet_cli_repo_url
+        fail_msg: "{{ fleet_cli_dir }} has origin {{ fleet_cli_origin.stdout | trim }}, not {{ fleet_cli_repo_url }}. Nothing was moved."
+
+    - name: The commit the checkout is on now
+      ansible.builtin.command:
+        argv: "{{ fleet_cli_git + ['rev-parse', 'HEAD'] }}"
+      register: fleet_cli_before
+      changed_when: false
+
+    - name: Fetch the ref asked for
+      ansible.builtin.command:
+        argv: "{{ fleet_cli_git + ['fetch', '--force', 'origin', fleet_cli_ref] }}"
+      changed_when: false
+
+    - name: The commit that ref names
+      ansible.builtin.command:
+        argv: "{{ fleet_cli_git + ['rev-parse', 'FETCH_HEAD^{commit}'] }}"
+      register: fleet_cli_target
+      changed_when: false
+
+    - name: Move the checkout to it
+      ansible.builtin.command:
+        argv: "{{ fleet_cli_git + ['checkout', '--detach', fleet_cli_target.stdout | trim] }}"
+      changed_when: fleet_cli_target.stdout | trim != fleet_cli_before.stdout | trim
+
+    # Keep a local branch of that name where it exists, so `git status` in the checkout tells the truth about where it is.
+    - name: Is there a local branch of that name
+      ansible.builtin.command:
+        argv: "{{ fleet_cli_git + ['show-ref', '--verify', '--quiet', 'refs/heads/' ~ fleet_cli_ref] }}"
+      register: fleet_cli_local_branch
+      changed_when: false
+      failed_when: fleet_cli_local_branch.rc not in [0, 1]
+
+    - name: Put that branch on the same commit
+      ansible.builtin.command:
+        argv: "{{ fleet_cli_git + ['branch', '--force', fleet_cli_ref, fleet_cli_target.stdout | trim] }}"
+      when: fleet_cli_local_branch.rc == 0
+      changed_when: false
+
+    - name: Install the checkout, prove it, and put it back if the proof fails
+      block:
+        - name: Read the pnpm version that checkout's package.json pins
+          ansible.builtin.slurp:
+            src: "{{ fleet_cli_dir }}/package.json"
+          register: fleet_cli_manifest
+
+        - name: The pin must be one exact pnpm version
+          ansible.builtin.set_fact:
+            fleet_cli_pnpm_pin: "{{ (fleet_cli_manifest.content | b64decode | from_json).packageManager | default('', true) }}"
+
+        - name: Refuse a manifest that pins no exact pnpm, rather than install whichever is newest
+          ansible.builtin.assert:
+            that: fleet_cli_pnpm_pin is match('^pnpm@[0-9]+[.][0-9]+[.][0-9]+$')
+            fail_msg: "{{ fleet_cli_dir }}/package.json has packageManager \"{{ fleet_cli_pnpm_pin }}\", which is not an exact pnpm version (`pnpm@X.Y.Z`). Nothing has been installed."
+
+        - name: Activate that pnpm through corepack
+          ansible.builtin.command:
+            argv: ["{{ fleet_cli_corepack }}", prepare, "{{ fleet_cli_pnpm_pin }}", --activate]
+          environment:
+            COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+          changed_when: false
+
+        # THE ONE INSTALL ADR 0012 allows as amended by ADR 0045 cut 9: the lockfile decides and no install script runs.
+        - name: Install the checkout's dependencies, from the lockfile alone
+          ansible.builtin.command:
+            argv: ["{{ fleet_cli_corepack }}", pnpm, install, --frozen-lockfile, --ignore-scripts]
+            chdir: "{{ fleet_cli_dir }}"
+          environment:
+            COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+          register: fleet_cli_install
+          changed_when: "'Already up to date' not in fleet_cli_install.stdout"
+
+        - name: The directory for the command exists
+          ansible.builtin.file:
+            path: "{{ fleet_cli_wrapper | dirname }}"
+            state: directory
+            mode: "0755"
+
+        - name: The fleet command
+          ansible.builtin.copy:
+            dest: "{{ fleet_cli_wrapper }}"
+            content: |
+              #!/bin/sh
+              # The fleet job service's CLI (control's src/fleet-jobs/cli.ts), for workers and for the board's wait reads (A11-247). Installed by ansible/fleet-cli-agents-install.yml (A11-734).
+              exec node "$HOME/.agent-org/fleet-cli/src/fleet-jobs/cli.ts" "$@"
+            mode: "0755"
+
+        # READ BACK, by running the command: the old CLI answered `usage: fleet job status|wait|cancel|list|fetch` here and exited 2 too, so the text is what tells them apart.
+        - name: The installed CLI carries `fleet job agreement`
+          ansible.builtin.command:
+            argv: ["{{ fleet_cli_wrapper }}", job, agreement]
+          register: fleet_cli_agreement
+          changed_when: false
+          failed_when: false
+
+        - name: It answered the agreement command, not the old usage line
+          ansible.builtin.assert:
+            that:
+              - fleet_cli_agreement.rc == 2
+              - "'fleet job agreement needs --dir' in fleet_cli_agreement.stderr"
+            fail_msg: >-
+              `fleet job agreement` on the installed CLI exited {{ fleet_cli_agreement.rc }} with stderr {{ fleet_cli_agreement.stderr | truncate(200) }}, not exit 2 with
+              `fleet job agreement needs --dir`: that CLI does not carry the command.
+            success_msg: "{{ fleet_cli_agreement.stderr | trim }}"
+
+        - name: The newer client still reaches the job service
+          ansible.builtin.command:
+            argv: ["{{ fleet_cli_wrapper }}", lease, list, --json]
+          register: fleet_cli_leases
+          changed_when: false
+
+        - name: The answer is the lease ledger
+          ansible.builtin.assert:
+            that:
+              - fleet_cli_leases.stdout | from_json is mapping
+              - "'leases' in (fleet_cli_leases.stdout | from_json)"
+              - "'queue' in (fleet_cli_leases.stdout | from_json)"
+            fail_msg: "`fleet lease list --json` answered {{ fleet_cli_leases.stdout | truncate(200) }}, which is not the lease ledger."
+            success_msg: "the service answers: {{ (fleet_cli_leases.stdout | from_json).leases | length }} lease(s) held"
+
+      rescue:
+        - name: Move the checkout back to the commit it was on
+          ansible.builtin.command:
+            argv: "{{ fleet_cli_git + ['checkout', '--detach', fleet_cli_before.stdout | trim] }}"
+          changed_when: true
+
+        - name: Put the local branch back too
+          ansible.builtin.command:
+            argv: "{{ fleet_cli_git + ['branch', '--force', fleet_cli_ref, fleet_cli_before.stdout | trim] }}"
+          when: fleet_cli_local_branch.rc == 0
+          changed_when: true
+
+        # The old commit must run on its own lockfile's dependencies, not the failed commit's. This is tried, not required: the message below says if it did not work.
+        - name: Reinstall the old commit's dependencies
+          ansible.builtin.command:
+            argv: ["{{ fleet_cli_corepack }}", pnpm, install, --frozen-lockfile, --ignore-scripts]
+            chdir: "{{ fleet_cli_dir }}"
+          environment:
+            COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+          register: fleet_cli_reinstall
+          changed_when: true
+          failed_when: false
+
+        - name: Say which commits, and stop
+          ansible.builtin.fail:
+            msg: >-
+              The CLI at {{ fleet_cli_target.stdout | trim }} ({{ fleet_cli_ref }}) failed its read-back, so {{ fleet_cli_dir }} was moved back to {{ fleet_cli_before.stdout | trim }}
+              {{ 'and its dependencies were reinstalled from that commit' if fleet_cli_reinstall.rc == 0 else 'but reinstalling its dependencies failed (' ~ (fleet_cli_reinstall.stderr | default('') | truncate(200)) ~ '): run pnpm install --frozen-lockfile --ignore-scripts there' }}.
