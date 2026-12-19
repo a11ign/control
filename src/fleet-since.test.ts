@@ -124,6 +124,9 @@ test("readSinceLive: a record reads back; an empty answer is missing; non-JSON, 
   assert.ok("unreadable" in readSinceLive(() => "not json {"));
   assert.ok("unreadable" in readSinceLive(() => JSON.stringify({ ...record, version: 2 })));
   assert.ok("unreadable" in readSinceLive(() => JSON.stringify({ version: 1, sweptAt: "x", boxes: {} })));
+  const bogus = { ...record, boxes: { "a11y-worker-3": { unreachableSince: null, offBuildSince: T0.toISOString(), offBuildFields: ["bogus"] } } };
+  assert.ok("unreadable" in readSinceLive(() => JSON.stringify(bogus)), "an unknown field name is a corrupt record, not an empty field list");
+  assert.ok("record" in readSinceLive(() => JSON.stringify({ ...bogus, boxes: { "a11y-worker-3": { ...bogus.boxes["a11y-worker-3"], offBuildFields: ["Edge"] } } })), "negative control: a known field reads");
   const thrown = readSinceLive(() => { throw new Error("ssh: connect timed out"); });
   assert.ok("unreadable" in thrown && /timed out/.test(thrown.unreadable));
   assert.ok("unreadable" in readSinceLive(() => "", "/var/lib/x; rm -rf /"), "a path that is not plain is refused");

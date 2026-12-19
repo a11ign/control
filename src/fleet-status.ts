@@ -1379,7 +1379,7 @@ export async function fleetStatus(deps?: {
   const expectation = await expectationOf(deps?.expected ?? readExpectedFleet);
   const trials = await trialsOf(deps);
   const drift = driftOf(probes, expectation);
-  const since = sinceReport(await (deps?.sinceRead ?? readSinceLive)(), { rows, drift }, new Date((deps?.now ?? Date.now)()));
+  const since = await sinceOf(deps, { rows, drift });
   const guests = probes
     .filter((p) => p.reachable)
     // `policy: undefined`, not null. `fleetConsistency` takes `policy?: Record<string, unknown>` -- an
@@ -1422,6 +1422,12 @@ export async function fleetStatus(deps?: {
     // true only when every box in the inventory was compared and they agree. A legacy consumer gets the
     // fix without changing a line, which is the one thing a compatibility field should do.
     consistent: verdict.state === "CONSISTENT" };
+}
+
+/** The sweep's record crossed with this reading (A11-735): `fleet:status --json`'s `since`. */
+async function sinceOf(deps: Parameters<typeof fleetStatus>[0], reading: Parameters<typeof sinceReport>[1]) {
+  const read = deps?.sinceRead ?? readSinceLive;
+  return sinceReport(await read(), reading, new Date((deps?.now ?? Date.now)()));
 }
 
 /**

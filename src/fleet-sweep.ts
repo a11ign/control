@@ -29,7 +29,7 @@ refuseUnknownFlags(["--now", "--dry-run"], { entry: import.meta.url, command: "n
 const DAY_MS = 24 * 3_600_000;
 const ENDED_STATES = ["done", "failed", "cancelled"];
 
-/** When each ended fleet job finished, or why the job store could not be read at all. A job whose state cannot be read is skipped. */
+/** When each ended fleet job finished, or why the job store could not be read. One job whose state cannot be read is named, never read as "no job ended". */
 export type JobEnds = { endedAt: string[]; } | { unreadable: string; };
 
 export function readJobEnds(store: JobStore = new JobStore(storeDirFromEnv())): JobEnds {
@@ -37,7 +37,8 @@ export function readJobEnds(store: JobStore = new JobStore(storeDirFromEnv())): 
     const endedAt: string[] = [];
     for (const id of store.list()) {
       const read = store.readState(id);
-      const state = read !== null && read.ok ? read.value : null;
+      if (read !== null && !read.ok) return { unreadable: `${id}: ${read.reason}` };
+      const state = read === null ? null : read.value;
       if (state !== null && ENDED_STATES.includes(state.state) && typeof state.finishedAt === "string") endedAt.push(state.finishedAt);
     }
     return { endedAt };

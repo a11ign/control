@@ -30,7 +30,7 @@ test("due rules: no record, 24 h, a job ended since the sweep; not due for a job
   assert.equal(sweepDue({ record: record(ago(25)), jobs: { unreadable: "EACCES" }, now: NOW }), true, "and the daily rule still fires");
 });
 
-test("readJobEnds reads finishedAt of done, failed and cancelled jobs from a real store, and skips running and unreadable ones", () => {
+test("readJobEnds reads finishedAt of done, failed and cancelled jobs from a real store, skips running ones, and names an unreadable one", () => {
   const dir = mkdtempSync(join(tmpdir(), "sweep-store-"));
   try {
     const store = new JobStore(dir);
@@ -41,6 +41,9 @@ test("readJobEnds reads finishedAt of done, failed and cancelled jobs from a rea
     store.writeState("fj-20261219T030000Z-cccccc", state("cancelled", "2026-12-19T03:30:00.000Z"));
     store.writeState("fj-20261219T040000Z-dddddd", state("failed", "2026-12-19T04:30:00.000Z"));
     writeFileSync(join(store.jobDir("fj-20261219T040000Z-dddddd"), "state.json"), "{not json");
+    const unreadable = readJobEnds(store);
+    assert.ok("unreadable" in unreadable && /fj-20261219T040000Z-dddddd/.test(unreadable.unreadable), "an unreadable job state is named, not read as no job");
+    rmSync(store.jobDir("fj-20261219T040000Z-dddddd"), { recursive: true, force: true });
     assert.deepEqual(readJobEnds(store), { endedAt: ["2026-12-19T01:30:00.000Z", "2026-12-19T03:30:00.000Z"] });
     assert.ok("unreadable" in readJobEnds({ list: () => { throw new Error("EACCES"); } } as unknown as JobStore));
   } finally {
@@ -92,7 +95,7 @@ test("a reading in which no box answered is still written, and an overdue box is
   const h = harness({ readings: [rows({ "a11y-worker-2": "unreachable" })], previous: () => ({ record: previous }) });
   assert.equal(await sweep(h.deps), 0);
   assert.equal(h.written[0]?.boxes["a11y-worker-2"]?.unreachableSince, ago(53));
-  assert.ok(h.lines.some((line) => /^a11y-worker-2  unreachable 53 h/.test(line)), h.lines.join("\n"));
+  assert.ok(h.lines.some((line) => /^a11y-worker-2 {2}unreachable 53 h/.test(line)), h.lines.join("\n"));
 });
 
 test("not due: nothing is read, woken or written, and it says so", async () => {

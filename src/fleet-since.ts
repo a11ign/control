@@ -119,6 +119,10 @@ export function sinceLines(overdue: Overdue[], record: { sweptAt: string; }, now
   return lines;
 }
 
+/** A list of drift fields and nothing else: an unknown name is a corrupt record, not a field to drop. */
+const isFieldList = (value: unknown): value is DriftField[] =>
+  Array.isArray(value) && value.every((field) => DRIFT_FIELDS.some((known) => known === field));
+
 /** The record out of its file's text, or why it is not one. Text that is not a version-1 record is never an empty record. */
 export function parseSinceRecord(text: string): SinceRead {
   if (text.trim() === "") return { missing: true };
@@ -133,11 +137,11 @@ export function parseSinceRecord(text: string): SinceRead {
   const boxes: Record<string, BoxSince> = {};
   for (const [box, entry] of Object.entries(parsed.boxes)) {
     if (!isObject(entry) || !(entry.unreachableSince === null || isTime(entry.unreachableSince))
-      || !(entry.offBuildSince === null || isTime(entry.offBuildSince)) || !Array.isArray(entry.offBuildFields)) {
+      || !(entry.offBuildSince === null || isTime(entry.offBuildSince)) || !isFieldList(entry.offBuildFields)) {
       return { unreadable: `the sweep record's entry for ${box} is not a record of times` };
     }
     boxes[box] = { unreachableSince: entry.unreachableSince, offBuildSince: entry.offBuildSince,
-      offBuildFields: DRIFT_FIELDS.filter((field) => (entry.offBuildFields as unknown[]).includes(field)) };
+      offBuildFields: DRIFT_FIELDS.filter((field) => entry.offBuildFields.includes(field)) };
   }
   return { record: { version: 1, sweptAt: parsed.sweptAt, boxes } };
 }
