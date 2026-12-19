@@ -174,7 +174,14 @@ test("the fleet sweep wakes and READS: its program starts no process and runs no
   assert.deepEqual(execsOf(unit).filter(({ key }) => key === "ExecStart").map(({ command }) => command),
     ["/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts"]);
   assert.match(unit, /^StateDirectory=a11y-fleet-sweep$/m);
-  assert.match(unit, /^ExecStartPre=/m, "it follows main first");
+  const flat = unit.replace(/\s*\\\n\s*/g, " ");
+  assert.match(flat, /^ExecStartPre=.*git merge --ff-only/m, "it follows main first");
+  assert.doesNotMatch(flat, /^ExecStartPre=.*exit 0/m, "an ExecStartPre that exits 0 does not skip a oneshot");
+  const condition = flat.match(/^ExecCondition=.*$/m)?.[0] ?? "";
+  for (const play of ["deploy", "provision-role", "patch", "freeze", "freeze-proof", "recover", "os-rollback"]) {
+    assert.ok(condition.includes(`a11y-fleet-${play}.service`), `the running-play guard is an ExecCondition naming ${play}`);
+  }
+  assert.match(condition, /\|\| exit 1; test -z .*exit 1/, "a running play, or an unreadable answer, is a false condition");
   assert.match(read("ansible/files/a11y-fleet-sweep.timer"), /^OnCalendar=\*-\*-\* \*:05\/15:00$/m, "every 15 minutes, at :05, :20, :35 and :50");
   const derived = deriveShippedUnits({ playbooks: () => readdirSync(ANSIBLE).filter((name) => name.endsWith(".yml")).map((name) => read(`ansible/${name}`)) });
   assert.ok("units" in derived && derived.units.includes("a11y-fleet-sweep.timer") && derived.units.includes("a11y-fleet-sweep.service"), "control-unit-drift derives the pair as shipped");

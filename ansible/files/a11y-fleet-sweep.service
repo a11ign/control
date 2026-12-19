@@ -13,11 +13,11 @@ WorkingDirectory=/root/control
 StateDirectory=a11y-fleet-sweep
 # The loader is a host fact, named by absolute path, as `a11y-fleet-auto-off.service` does: the file is TypeScript and `/usr/bin/node` strips types only from 24.
 ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts
-# The checkout follows `main` first, with no `-`, as the drift unit's: a sweep must not compare boxes with a manifest the fleet has left. Not while a play that
-# moves control's checkout is running: that branch exits 0 and leaves the checkout alone. `--ff-only`, never a checkout.
-ExecStartPre=/bin/sh -c 'playing=$$(systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
+# NOT WHILE A PLAY THAT MOVES CONTROL'S CHECKOUT IS RUNNING. `ExecCondition` skips the run (exit 1 is "condition false", not a failure; an `ExecStartPre` that
+# exits 0 would still let `ExecStart` run) and the next firing is the retry. An unreadable answer fails the condition (the play is assumed to be running).
+ExecCondition=/bin/sh -c 'playing=$$(systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
     a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
-    a11y-fleet-recover.service a11y-fleet-os-rollback.service) && \
-  { test -z "$$playing" || { echo "follow main: a play is running ($$playing), checkout left alone"; exit 0; }; } && \
-  { find .git/FETCH_HEAD -mmin -1 2>/dev/null | grep -q . || git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main; } && \
-  git merge --ff-only --quiet origin/main'
+    a11y-fleet-recover.service a11y-fleet-os-rollback.service) || exit 1; \
+  test -z "$$playing" || { echo "sweep: a play is running ($$playing), not now"; exit 1; }'
+# The checkout follows `main` first, with no `-`, as the drift unit's: a sweep must not compare boxes with a manifest the fleet has left. `--ff-only`, never a checkout.
+ExecStartPre=/bin/sh -c '{ find .git/FETCH_HEAD -mmin -1 2>/dev/null | grep -q . || git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main; } && git merge --ff-only --quiet origin/main'
