@@ -12,7 +12,7 @@ const T0 = new Date("2026-12-19T00:00:00.000Z");
 const after = (ms: number): Date => new Date(T0.getTime() + ms);
 const HOUR = 3_600_000;
 
-const reading = (rows: Record<string, string>, differences: { box: string; field: "Windows" | "Edge" | "NVDA" | "Worker code"; }[] = [], unreadable: string | null = null): SinceReading =>
+const reading = (rows: Record<string, string>, differences: { box: string; field: "Windows" | "Edge" | "NVDA" | "Worker code" | "Display"; }[] = [], unreadable: string | null = null): SinceReading =>
   ({ rows: Object.entries(rows).map(([name, state]) => ({ name: `${name}  192.0.2.9`, state })), drift: { unreadable, differences } });
 
 test("unreachableSince: first seen is now, carried while it lasts, cleared the moment the box answers in any state", () => {
@@ -86,13 +86,15 @@ test("an unreachable box gets only the unreachable line, even with an off-build 
 
 test("the action names the right command per field, each once, and the unreachable action is power/network", () => {
   const long = new Date(T0.getTime() - 5 * HOUR).toISOString();
-  const fields = (list: ("Windows" | "Edge" | "NVDA" | "Worker code")[]) => {
+  const fields = (list: ("Windows" | "Edge" | "NVDA" | "Worker code" | "Display")[]) => {
     const record = recordOf({ "a11y-worker-12": { unreachableSince: null, offBuildSince: long, offBuildFields: list } });
     return overdueOf(record, reading({ "a11y-worker-12": "ready" }, list.map((field) => ({ box: "a11y-worker-12", field }))), T0)[0]?.action;
   };
   assert.match(fields(["Worker code"]) ?? "", /^converge: pnpm run fleet:deploy/);
   assert.match(fields(["Edge"]) ?? "", /^converge: pnpm run fleet:provision/);
   assert.match(fields(["Windows"]) ?? "", /^converge: pnpm run fleet:patch/);
+  assert.equal(fields(["Display"]), "converge: pnpm run fleet:provision (across the whole fleet)", "A11-762: a box on the wrong display is put back by the provision play");
+  assert.equal(fields(["Edge", "Display"]), "converge: pnpm run fleet:provision (across the whole fleet)", "and the command is said once beside another provision field");
   assert.equal(fields(["Edge", "NVDA"]), "converge: pnpm run fleet:provision (across the whole fleet)");
   assert.match(fields(["Worker code", "Windows"]) ?? "", /fleet:patch; pnpm run fleet:deploy/);
   const silent = recordOf({ "a11y-worker-3": { unreachableSince: new Date(T0.getTime() - 53 * HOUR).toISOString(), ...never } });

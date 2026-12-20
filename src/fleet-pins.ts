@@ -27,8 +27,8 @@ export type FleetPins = {
   node: { version: string; sha256: { x64: string; arm64: string; }; };
 };
 
-/** The four things `fleet:status` reads off every box, named as its lines name them, with what the manifest wants of each. */
-export const DRIFT_FIELDS = ["Windows", "Edge", "NVDA", "Worker code"] as const;
+/** The five things `fleet:status` reads off every box, named as its lines name them, with what the manifest wants of each. */
+export const DRIFT_FIELDS = ["Windows", "Edge", "NVDA", "Worker code", "Display"] as const;
 export type DriftField = (typeof DRIFT_FIELDS)[number];
 export type ExpectedFleet = Record<DriftField, string>;
 
@@ -120,10 +120,35 @@ export function readFleetPins(path: string = DEPLOY_PINS_PATH): FleetPins {
 
 /**
  * What `fleet:status` wants of every box. The worker code is derived from the pinned `nvda-worker` release, not written down, and a hash that
- * cannot be derived THROWS: a drift check with no expected code would pass every box.
+ * cannot be derived THROWS: a drift check with no expected code would pass every box. The display is read from the worker role's defaults, and a
+ * `worker_display_mode` that cannot be read THROWS for the same reason (A11-762: a box on 1024x768 captured the narrow layout of two pages).
  */
-export async function expectedFleetOf(pins: FleetPins, codeOf: (layer: string) => Promise<string> = layerCodeVersion): Promise<ExpectedFleet> {
-  return { Windows: pins.windows.build, Edge: pins.edge.version, NVDA: pins.nvda.version, "Worker code": await codeOf("nvda-worker") };
+export async function expectedFleetOf(pins: FleetPins, codeOf: (layer: string) => Promise<string> = layerCodeVersion,
+  displayOf: () => string = readWorkerDisplayMode): Promise<ExpectedFleet> {
+  return { Windows: pins.windows.build, Edge: pins.edge.version, NVDA: pins.nvda.version, "Worker code": await codeOf("nvda-worker"), Display: displayOf() };
+}
+
+/** The worker role's defaults: the one place the fleet's display mode is written (`worker_display_mode`). */
+export const WORKER_DEFAULTS_PATH = fileURLToPath(new URL("../ansible/roles/worker/defaults/main.yml", import.meta.url));
+
+/**
+ * The display every box is pinned to, as `<width>x<height>` (the form a box's `/health` `displayMode` reports), or the refusal naming what is wrong with
+ * `worker_display_mode`. It is READ from the role's defaults and never restated: that file is what the provision stamp hashes and what `display.yml` applies.
+ */
+export function parseWorkerDisplayMode(text: string): { display: string; } | { refusal: string; } {
+  const block = /^worker_display_mode:[ \t]*\r?\n((?:[ \t]+\S.*\r?\n?)+)/m.exec(text)?.[1];
+  if (block === undefined) return { refusal: "ansible/roles/worker/defaults/main.yml declares no `worker_display_mode`: the fleet's display is written there and nowhere else" };
+  const width = /^[ \t]+width:[ \t]*(\d+)[ \t]*(?:#.*)?$/m.exec(block)?.[1];
+  const height = /^[ \t]+height:[ \t]*(\d+)[ \t]*(?:#.*)?$/m.exec(block)?.[1];
+  if (width === undefined || height === undefined) return { refusal: "ansible/roles/worker/defaults/main.yml `worker_display_mode` must declare a numeric `width` and `height`" };
+  return { display: `${Number(width)}x${Number(height)}` };
+}
+
+/** `parseWorkerDisplayMode` over the file, throwing the refusal: a drift check with no expected display would pass every box. */
+export function readWorkerDisplayMode(path: string = WORKER_DEFAULTS_PATH): string {
+  const read = parseWorkerDisplayMode(readFileSync(path, "utf8"));
+  if ("refusal" in read) throw new Error(read.refusal);
+  return read.display;
 }
 
 const ROOT = layersRootOf(fileURLToPath(new URL("../", import.meta.url)));

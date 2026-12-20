@@ -258,8 +258,8 @@ const OK: StepResult = { status: 0, output: RECAP({ "a11y-worker-2": {}, "a11y-w
 
 const reading = (n: number, ...[edge]: [string?]): WorkerProbe => ({
   name: `a11y-worker-${n}`, url: `http://192.0.2.${n}:8765`, reachable: true,
-  health: { code: "c0de", environment: { browserVersion: edge ?? "156.0.4314.42", screenReaderVersion: "2026.1.1", windowsBuild: "26300.9711" } } });
-const EXPECTED = { Windows: "26300.9711", Edge: "156.0.4314.42", NVDA: "2026.1.1", "Worker code": "c0de" };
+  health: { code: "c0de", environment: { browserVersion: edge ?? "156.0.4314.42", screenReaderVersion: "2026.1.1", windowsBuild: "26300.9711", displayMode: "1920x1080" } } });
+const EXPECTED = { Windows: "26300.9711", Edge: "156.0.4314.42", NVDA: "2026.1.1", "Worker code": "c0de", Display: "1920x1080" };
 const recordOver = async (probes: WorkerProbe[]) => {
   const { readFleetDrift } = await import("./fleet-drift.ts");
   return driftRecordOf({ ...await readFleetDrift({ workers: () => probes.map(({ name, url }) => ({ name, url })),

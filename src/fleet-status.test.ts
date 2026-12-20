@@ -1427,8 +1427,8 @@ test("#4944: a box that answers the first time is asked ONCE per path -- the ret
 // A11-183: the build split. One Edge, one NVDA and one Windows build, and the Edge updater held, or fleet:status exits 3.
 // ---------------------------------------------------------------------------------------------------------------------
 
-type BoxReading = { edge?: string; nvda?: string; windows?: string; code?: string; guard?: unknown; };
-const AGREED = { edge: "156.0.4314.42", nvda: "2026.1", windows: "26300.9711", code: "47dcd71db00697b3", guard: { state: "ok" } };
+type BoxReading = { edge?: string; nvda?: string; windows?: string; code?: string; display?: string; guard?: unknown; };
+const AGREED = { edge: "156.0.4314.42", nvda: "2026.1", windows: "26300.9711", code: "47dcd71db00697b3", display: "1920x1080", guard: { state: "ok" } };
 const boxName = (n: number) => `a11y-worker-${n}`;
 
 /** A reachable probe whose `/health.environment` carries exactly the readings given; a key left out is a field the box did not report. */
@@ -1437,6 +1437,7 @@ function reading(n: number, box: BoxReading): Parameters<typeof buildSplitOf>[0]
   if (box.edge !== undefined) environment.browserVersion = box.edge;
   if (box.nvda !== undefined) environment.screenReaderVersion = box.nvda;
   if (box.windows !== undefined) environment.windowsBuild = box.windows;
+  if (box.display !== undefined) environment.displayMode = box.display;
   if (box.guard !== undefined) environment.edgeUpdaterGuard = box.guard;
   return { name: `${boxName(n)}  http://REDACTED-INTERNAL-ADDRESS`, url: `http://REDACTED-INTERNAL-ADDRESS:8765`, reachable: true,
     health: { ok: true, ready: true, busy: false, ...(box.code === undefined ? {} : { code: box.code }), environment } };
@@ -1445,7 +1446,7 @@ function reading(n: number, box: BoxReading): Parameters<typeof buildSplitOf>[0]
 const failureLines = (split: Parameters<typeof buildSplitAdvice>[0]) => split.lines.filter((line) => /^fleet (BUILD SPLIT|Edge updater NOT HELD)/.test(line));
 const fleetOf = (boxes: Record<number, BoxReading>) => Object.entries(boxes).map(([n, box]) => reading(Number(n), { ...AGREED, ...box }));
 /** What the manifest wants, for these tests: the fleet AGREED describes, so a case is clean unless it makes a box differ. (A11-205 tests below pass their own.) */
-const AGREED_EXPECTED = { Windows: AGREED.windows, Edge: AGREED.edge, NVDA: AGREED.nvda, "Worker code": AGREED.code };
+const AGREED_EXPECTED = { Windows: AGREED.windows, Edge: AGREED.edge, NVDA: AGREED.nvda, "Worker code": AGREED.code, Display: AGREED.display };
 /** The REAL fleetStatus over those probes, so `buildSplit` and the exit code are what the command computes. */
 const statusOver = (probes: ReturnType<typeof fleetOf>, expected: typeof AGREED_EXPECTED = AGREED_EXPECTED) => fleetStatus({
   expected: () => expected,
@@ -1457,9 +1458,9 @@ const statusOver = (probes: ReturnType<typeof fleetOf>, expected: typeof AGREED_
 test("A11-183: one value on every field and the updater held is clean, and exits 0 (the negative control)", async () => {
   const status = await statusOver(fleetOf({ 2: {}, 3: {}, 4: {} }));
   assert.equal(status.buildSplit.failed, false);
-  assert.deepEqual(status.buildSplit.fields.map(({ split }) => split), [false, false, false, false]);
+  assert.deepEqual(status.buildSplit.fields.map(({ split }) => split), [false, false, false, false, false]);
   assert.equal(exitCodeOf(status), EXIT.OK);
-  assert.match(status.buildSplit.lines.join("\n"), /^fleet builds AGREE — Edge: 156\.0\.4314\.42 on a11y-worker-2, a11y-worker-3, a11y-worker-4; NVDA: .*; Windows: .*; Worker code: 47dcd71db00697b3 on a11y-worker-2, a11y-worker-3, a11y-worker-4; Edge updater held on 3 of 3$/);
+  assert.match(status.buildSplit.lines.join("\n"), /^fleet builds AGREE — Edge: 156\.0\.4314\.42 on a11y-worker-2, a11y-worker-3, a11y-worker-4; NVDA: .*; Windows: .*; Worker code: 47dcd71db00697b3 on a11y-worker-2, a11y-worker-3, a11y-worker-4; Display: 1920x1080 on a11y-worker-2, a11y-worker-3, a11y-worker-4; Edge updater held on 3 of 3$/);
   assert.equal(buildSplitAdvice(status.buildSplit), "");
 });
 
@@ -1487,9 +1488,9 @@ test("A11-183: boxes are named by inventory name in numeric order, never by addr
 
 test("A11-183: a Windows-only split fails with NVDA and Edge agreeing, and names the fleet:patch remedy", async () => {
   const status = await statusOver(fleetOf({ 2: {}, 3: {}, 5: { windows: "22631.6199" } }));
-  assert.deepEqual(status.buildSplit.fields.map(({ field, split }) => [field, split]), [["Edge", false], ["NVDA", false], ["Windows", true], ["Worker code", false]]);
+  assert.deepEqual(status.buildSplit.fields.map(({ field, split }) => [field, split]), [["Edge", false], ["NVDA", false], ["Windows", true], ["Worker code", false], ["Display", false]]);
   assert.deepEqual(failureLines(status.buildSplit), ["fleet BUILD SPLIT — Windows: 26300.9711 on a11y-worker-2, a11y-worker-3; 22631.6199 on a11y-worker-5"]);
-  assert.match(status.buildSplit.lines.at(-1) ?? "", /^fleet builds agree on — Edge: 156\.0\.4314\.42 on a11y-worker-2, a11y-worker-3, a11y-worker-5; NVDA: 2026\.1 on a11y-worker-2, a11y-worker-3, a11y-worker-5; Worker code: 47dcd71db00697b3 on a11y-worker-2, a11y-worker-3, a11y-worker-5$/);
+  assert.match(status.buildSplit.lines.at(-1) ?? "", /^fleet builds agree on — Edge: 156\.0\.4314\.42 on a11y-worker-2, a11y-worker-3, a11y-worker-5; NVDA: 2026\.1 on a11y-worker-2, a11y-worker-3, a11y-worker-5; Worker code: 47dcd71db00697b3 on a11y-worker-2, a11y-worker-3, a11y-worker-5; Display: 1920x1080 on a11y-worker-2, a11y-worker-3, a11y-worker-5$/);
   assert.equal(exitCodeOf(status), 3);
   assert.match(buildSplitAdvice(status.buildSplit), /fleet:patch/);
 });
@@ -1581,7 +1582,7 @@ test("A11-204: one worker code on every box is not a split, and the agree line n
   assert.deepEqual(status.buildSplit.fields.find(({ field }) => field === "Worker code")?.values, { [PINNED_CODE]: [boxName(2), boxName(3), boxName(11)] });
   assert.equal(status.buildSplit.failed, false);
   assert.equal(exitCodeOf(status), EXIT.OK);
-  assert.match(status.buildSplit.lines.join("\n"), /; Worker code: 47dcd71db00697b3 on a11y-worker-2, a11y-worker-3, a11y-worker-11; Edge updater held on 3 of 3$/);
+  assert.match(status.buildSplit.lines.join("\n"), /; Worker code: 47dcd71db00697b3 on a11y-worker-2, a11y-worker-3, a11y-worker-11; Display: 1920x1080 on a11y-worker-2, a11y-worker-3, a11y-worker-11; Edge updater held on 3 of 3$/);
   assert.equal(buildSplitAdvice(status.buildSplit), "");
 });
 
@@ -1600,11 +1601,11 @@ test("A11-204: two worker codes are a split that names each box under its own ha
 test("A11-204: a worker code split ALONE fails with Edge, NVDA, Windows and the updater all agreeing (the regression)", async () => {
   const status = await statusOver(fleetOf({ 2: {}, 3: {}, 4: {}, 11: { code: ORPHAN_CODE } }));
   assert.deepEqual(status.buildSplit.fields.map(({ field, split }) => [field, split]),
-    [["Edge", false], ["NVDA", false], ["Windows", false], ["Worker code", true]]);
+    [["Edge", false], ["NVDA", false], ["Windows", false], ["Worker code", true], ["Display", false]]);
   assert.equal(status.buildSplit.updater.held, true);
   assert.equal(status.buildSplit.failed, true);
   assert.equal(exitCodeOf(status), 3);
-  assert.match(status.buildSplit.lines.at(-1) ?? "", /^fleet builds agree on — Edge: .*; NVDA: .*; Windows: [^;]*$/, "the three that agree are said beside the one that does not");
+  assert.match(status.buildSplit.lines.at(-1) ?? "", /^fleet builds agree on — Edge: .*; NVDA: .*; Windows: [^;]*; Display: [^;]*$/, "the three that agree are said beside the one that does not");
 });
 
 test("A11-204: the live fleet's shape, where the pinned release is the MINORITY, is a split too", async () => {
@@ -1647,7 +1648,7 @@ test("A11-205: a fleet on the manifest has no difference, says so, and exits 0 (
   assert.deepEqual(status.drift.differences, []);
   assert.deepEqual(status.drift.expected, AGREED_EXPECTED);
   assert.deepEqual(status.drift.lines,
-    ["fleet on the manifest — Windows: 26300.9711; Edge: 156.0.4314.42; NVDA: 2026.1; Worker code: 47dcd71db00697b3; all 3 boxes that answered"]);
+    ["fleet on the manifest — Windows: 26300.9711; Edge: 156.0.4314.42; NVDA: 2026.1; Worker code: 47dcd71db00697b3; Display: 1920x1080; all 3 boxes that answered"]);
   assert.equal(driftAdvice(status.drift, status.buildSplit), "");
   assert.equal(exitCodeOf(status), EXIT.OK);
 });
@@ -1662,6 +1663,9 @@ const KINDS: { kind: string; field: string; box: BoxReading; has: string | null;
     line: "fleet OFF THE MANIFEST — a11y-worker-5 NVDA has 2025.3, the manifest wants 2026.1" },
   { kind: "worker code", field: "Worker code", box: { code: ORPHAN_CODE }, has: ORPHAN_CODE, wants: PINNED_CODE,
     line: `fleet OFF THE MANIFEST — a11y-worker-5 Worker code has ${ORPHAN_CODE}, the manifest wants ${PINNED_CODE}` },
+  // A11-762: a box on 1024x768 captured the narrow layout of two pages; 1020 px is below the width at which both sites switch layout.
+  { kind: "display", field: "Display", box: { display: "1024x768" }, has: "1024x768", wants: "1920x1080",
+    line: "fleet OFF THE MANIFEST — a11y-worker-5 Display has 1024x768, the manifest wants 1920x1080" },
 ];
 
 for (const { kind, field, box: differing, has, wants, line } of KINDS) {
@@ -1685,6 +1689,28 @@ test("A11-205: a reachable box that reports no value for a field differs from th
     `fleet OFF THE MANIFEST — a11y-worker-3 Worker code unreported, the manifest wants ${PINNED_CODE}`,
   ]);
   assert.equal(exitCodeOf(status), 3);
+});
+
+test("A11-762: a box whose displayMode is `unknown` or absent reads as `unreported` and differs, and the advice names the remedy that puts the display back", async () => {
+  const status = await statusOver([reading(2, AGREED), reading(3, { ...AGREED, display: "unknown" }), reading(4, { ...AGREED, display: undefined })]);
+  assert.deepEqual(status.drift.differences, [
+    { box: boxName(3), field: "Display", has: null, wants: "1920x1080" },
+    { box: boxName(4), field: "Display", has: null, wants: "1920x1080" },
+  ]);
+  assert.deepEqual(driftLines(status.drift), [
+    "fleet OFF THE MANIFEST — a11y-worker-3 Display unreported, the manifest wants 1920x1080",
+    "fleet OFF THE MANIFEST — a11y-worker-4 Display unreported, the manifest wants 1920x1080",
+  ]);
+  assert.equal(exitCodeOf(status), 3);
+  assert.match(buildSplitAdvice(status.buildSplit), /Display: `pnpm run fleet:provision -- --limit=<box>`/, "the boxes also split (unreported against 1920x1080), so the split's advice carries it");
+});
+
+test("A11-762: one box on another display is a Display split too, and the split advice names the same remedy once", async () => {
+  const status = await statusOver(fleetOf({ 2: {}, 3: {}, 11: { display: "1024x768" } }));
+  assert.deepEqual(failureLines(status.buildSplit), ["fleet BUILD SPLIT — Display: 1920x1080 on a11y-worker-2, a11y-worker-3; 1024x768 on a11y-worker-11"]);
+  const advice = buildSplitAdvice(status.buildSplit);
+  assert.match(advice, /Display: `pnpm run fleet:provision -- --limit=<box>`/);
+  assert.equal(driftAdvice(status.drift, status.buildSplit).includes("Display:"), false, "said once, with the split's advice");
 });
 
 test("A11-205: a fleet whose boxes all AGREE but not with the manifest fails: agreement among boxes is not the manifest (the regression this exists for)", async () => {
@@ -1732,7 +1758,7 @@ test("A11-205: --json carries `drift` beside `buildSplit`, which is kept for the
   assert.deepEqual(json.drift.differences, [{ box: boxName(5), field: "Windows", has: "22631.6199", wants: "26300.9711" }]);
   assert.equal(json.drift.failed, true);
   assert.equal(json.buildSplit.failed, true, "buildSplit is still there, with the fields it had");
-  assert.deepEqual(json.buildSplit.fields.map(({ field }: { field: string }) => field), ["Edge", "NVDA", "Windows", "Worker code"]);
+  assert.deepEqual(json.buildSplit.fields.map(({ field }: { field: string }) => field), ["Edge", "NVDA", "Windows", "Worker code", "Display"]);
 });
 
 test("A11-205: the advice names the manifest, never the newest build, and does not say a split field's remedy twice", async () => {
@@ -1791,7 +1817,7 @@ const sinceDeps = (sinceRead: NonNullable<Parameters<typeof fleetStatus>[0]>["si
   workers: () => [{ name: "a11y-worker-3", url: "http://192.0.2.3:8765" }],
   probe: async (worker: { name: string; url: string; }) => ({ ...worker, reachable: false, error: "timed out" }),
   linkRead: () => new Map(), macRead: () => new Map(), switchRead: () => ({ lines: [] }) as never,
-  expected: () => ({ Windows: "1", Edge: "2", NVDA: "3", "Worker code": "4" }),
+  expected: () => ({ Windows: "1", Edge: "2", NVDA: "3", "Worker code": "4", Display: "1920x1080" }),
   trialsRead: () => ({ records: [] }), now: () => SINCE_NOW.getTime(), sinceRead,
 });
 

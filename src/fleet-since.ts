@@ -79,6 +79,7 @@ const ACTION_FOR_FIELD: Record<DriftField, string> = {
   Edge: "pnpm run fleet:provision",
   NVDA: "pnpm run fleet:provision",
   Windows: "pnpm run fleet:patch",
+  Display: "pnpm run fleet:provision",
 };
 export const UNREACHABLE_ACTION = "power/network: check the box is on and cabled; fleet:wake did not raise it";
 
