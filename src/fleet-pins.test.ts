@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
-import { parseFleetPins, parseEdgePin, readFleetPins, expectedFleetOf, installedReleaseRefusal, DRIFT_FIELDS } from "./fleet-pins.ts";
+import { parseFleetPins, parseEdgePin, parseWorkerDisplayMode, readWorkerDisplayMode, readFleetPins, expectedFleetOf, installedReleaseRefusal, DRIFT_FIELDS } from "./fleet-pins.ts";
 import type { FleetPins } from "./fleet-pins.ts";
 
 const CONTROL = resolve(import.meta.dirname, "..");
@@ -70,11 +70,54 @@ test("text that is not JSON, and JSON that is not an object, are refused", () =>
 
 test("what a box is expected to run is the manifest's, and the worker code is DERIVED from the pinned release and not written down", async () => {
   const asked: string[] = [];
-  const expected = await expectedFleetOf(PINS, async (layer) => { asked.push(layer); return "0123456789abcdef"; });
-  assert.deepEqual(expected, { Windows: PINS.windows.build, Edge: PINS.edge.version, NVDA: PINS.nvda.version, "Worker code": "0123456789abcdef" });
+  const expected = await expectedFleetOf(PINS, async (layer) => { asked.push(layer); return "0123456789abcdef"; }, () => "1920x1080");
+  assert.deepEqual(expected, { Windows: PINS.windows.build, Edge: PINS.edge.version, NVDA: PINS.nvda.version, "Worker code": "0123456789abcdef", Display: "1920x1080" });
   assert.deepEqual(asked, ["nvda-worker"], "the one hasher deploy.yml reads back, over the pinned worker layer");
   assert.deepEqual(Object.keys(expected), [...DRIFT_FIELDS]);
   assert.equal(JSON.stringify(PINS).includes("0123456789abcdef"), false);
+});
+
+// ---- the display is read from the worker role's defaults (A11-762) --------------------------------------------------------------------------------
+
+const DEFAULTS_TEXT = readFileSync(join(CONTROL, "ansible/roles/worker/defaults/main.yml"), "utf8");
+/** The defaults file's own width and height, found independently of the reader under test. */
+const declaredMode = () => {
+  const block = DEFAULTS_TEXT.split("worker_display_mode:")[1] ?? "";
+  return `${/width:\s*(\d+)/.exec(block)?.[1]}x${/height:\s*(\d+)/.exec(block)?.[1]}`;
+};
+
+test("the expected Display is `<width>x<height>` from `worker_display_mode` in the role's defaults, and no copy of it is written in control's source", async () => {
+  const display = readWorkerDisplayMode();
+  assert.match(display, /^\d+x\d+$/);
+  assert.equal(display, declaredMode(), "the value read is the one the defaults file declares");
+  assert.equal((await expectedFleetOf(PINS, async () => "c0de")).Display, display, "expectedFleetOf reads it from the file by default");
+  assert.equal(readFileSync(join(CONTROL, "src/fleet-pins.ts"), "utf8").includes("1920"), false, "no literal width lives in the reader");
+});
+
+for (const [name, text, expected] of [
+  ["declares no `worker_display_mode`", "worker_other: 1\n", "declares no `worker_display_mode`"],
+  ["has no height", "worker_display_mode:\n  width: 1920\n", "numeric `width` and `height`"],
+  ["has a non-numeric width", "worker_display_mode:\n  width: wide\n  height: 1080\n", "numeric `width` and `height`"],
+] as const) {
+  test(`a \`worker_display_mode\` that ${name} is refused, so the manifest is unreadable and no box passes by default`, () => {
+    const read = parseWorkerDisplayMode(text);
+    assert.ok("refusal" in read, "refused");
+    assert.ok(read.refusal.includes(expected), read.refusal);
+  });
+}
+
+test("a defaults file with a refused display makes `readWorkerDisplayMode` THROW, and so `expectedFleetOf`", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-pins-display-"));
+  try {
+    const path = join(dir, "main.yml");
+    writeFileSync(path, "worker_display_mode:\n  width: 1920\n");
+    assert.throws(() => readWorkerDisplayMode(path), /numeric `width` and `height`/);
+    await assert.rejects(expectedFleetOf(PINS, async () => "c0de", () => readWorkerDisplayMode(path)), /numeric `width` and `height`/);
+    writeFileSync(path, "worker_display_mode:\n  width: 1280\n  height: 720\n");
+    assert.equal(readWorkerDisplayMode(path), "1280x720");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a worker code that cannot be derived THROWS: a drift check with no expected code would pass every box", async () => {

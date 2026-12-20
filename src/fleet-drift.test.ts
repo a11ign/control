@@ -17,8 +17,8 @@ import type { WorkerProbe } from "./fleet-status.ts";
 import { LeaseLedger } from "./fleet-leases/ledger.ts";
 import { rmSync, writeFileSync } from "node:fs";
 
-const EXPECTED = { Windows: "26300.9711", Edge: "156.0.4314.42", NVDA: "2026.1.1", "Worker code": "47dcd71db00697b3" };
-const ON_MANIFEST = { windows: "26300.9711", edge: "156.0.4314.42", nvda: "2026.1.1", code: "47dcd71db00697b3" };
+const EXPECTED = { Windows: "26300.9711", Edge: "156.0.4314.42", NVDA: "2026.1.1", "Worker code": "47dcd71db00697b3", Display: "1920x1080" };
+const ON_MANIFEST = { windows: "26300.9711", edge: "156.0.4314.42", nvda: "2026.1.1", code: "47dcd71db00697b3", display: "1920x1080" };
 type Reading = Partial<typeof ON_MANIFEST>;
 const NOW = new Date("2026-10-25T10:00:00.000Z");
 const LATER = new Date("2026-10-25T11:00:00.000Z");
@@ -34,6 +34,7 @@ function answering(n: number, box: Reading = {}, ...omit: (keyof Reading)[]): Wo
   if (reading.edge !== undefined) environment.browserVersion = reading.edge;
   if (reading.nvda !== undefined) environment.screenReaderVersion = reading.nvda;
   if (reading.windows !== undefined) environment.windowsBuild = reading.windows;
+  if (reading.display !== undefined) environment.displayMode = reading.display;
   return { ...workerOf(n), reachable: true, health: { ok: true, ready: true, busy: false, ...(reading.code === undefined ? {} : { code: reading.code }), environment } };
 }
 const silent = (n: number): WorkerProbe => ({ ...workerOf(n), reachable: false, error: "ETIMEDOUT" });
@@ -53,7 +54,7 @@ test("a fleet on the manifest has no difference, is exit 0, and says so (the neg
   assert.equal(record.reachable, 3);
   assert.equal(driftExitCode(record), 0);
   assert.deepEqual(driftLines(record),
-    ["fleet on the manifest — Windows: 26300.9711; Edge: 156.0.4314.42; NVDA: 2026.1.1; Worker code: 47dcd71db00697b3; all 3 boxes that answered"]);
+    ["fleet on the manifest — Windows: 26300.9711; Edge: 156.0.4314.42; NVDA: 2026.1.1; Worker code: 47dcd71db00697b3; Display: 1920x1080; all 3 boxes that answered"]);
 });
 
 // One case per kind of difference. In each, ONE box differs and the others sit on the manifest.
@@ -61,6 +62,7 @@ const KINDS: { kind: string; field: string; box: Reading; has: string; wants: st
   { kind: "Windows build", field: "Windows", box: { windows: "22631.6199" }, has: "22631.6199", wants: "26300.9711" },
   { kind: "Edge", field: "Edge", box: { edge: "157.0.1.1" }, has: "157.0.1.1", wants: "156.0.4314.42" },
   { kind: "NVDA", field: "NVDA", box: { nvda: "2025.3" }, has: "2025.3", wants: "2026.1.1" },
+  { kind: "display", field: "Display", box: { display: "1024x768" }, has: "1024x768", wants: "1920x1080" },
   { kind: "worker code", field: "Worker code", box: { code: "25bb45d9b38d7a62" }, has: "25bb45d9b38d7a62", wants: "47dcd71db00697b3" },
 ];
 for (const { kind, field, box, has, wants } of KINDS) {
@@ -188,6 +190,17 @@ test("a freeze record that is missing or malformed is no freeze lines, not a cra
   assert.equal(parseFreezeRun(JSON.stringify({ putBack: {} })), null, "no checkedAt, so it cannot be dated");
   assert.equal(FREEZE_RUN_PATH, "runs/fleet-freeze-last-run.json");
   assert.equal(FLEET_DRIFT_PATH, "runs/fleet-drift.json");
+});
+
+test("A11-762: a recorded Display difference round-trips through the file, and a record from before the field (no Display in `expected`) reads with no expectation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-display-"));
+  const path = join(dir, "runs", "fleet-drift.json");
+  const record = await recordOf([answering(2), answering(11, { display: "1024x768" })]);
+  assert.deepEqual(record.differences.map(({ box, field, has, wants }) => [box, field, has, wants]), [[boxName(11), "Display", "1024x768", "1920x1080"]]);
+  writeDriftRecord(path, record);
+  assert.deepEqual(parseDriftRecord(readFileSync(path, "utf8"))?.differences, record.differences);
+  const old = Object.fromEntries(Object.entries(record.expected as Record<string, string>).filter(([field]) => field !== "Display"));
+  assert.equal(parseDriftRecord(JSON.stringify({ ...record, expected: old }))?.expected, null);
 });
 
 test("a record written to disk reads back as the record, and a half-written or foreign file reads as no previous record", async () => {

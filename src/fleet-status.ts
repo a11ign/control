@@ -1155,12 +1155,16 @@ export type BuildSplit = {
 /** What one reachable box reported: its `/health.environment`, and the top-level `code`, which is not in it. */
 type BoxHealth = { box: string; environment: Record<string, unknown> | undefined; code: unknown; };
 
+/** The guest's desktop as `<width>x<height>`. "unknown" is the worker's word for a desktop it could not read: no reading. */
+const displayModeOf = ({ environment }: BoxHealth): unknown => (environment?.displayMode === "unknown" ? undefined : environment?.displayMode);
+
 /** The builds that must agree, and where in a box's `/health` each one is reported. */
 const BUILD_FIELDS: { field: DriftField; read: (health: BoxHealth) => unknown; }[] = [
   { field: "Edge", read: ({ environment }) => environment?.browserVersion },
   { field: "NVDA", read: ({ environment }) => environment?.screenReaderVersion },
   { field: "Windows", read: ({ environment }) => environment?.windowsBuild },
   { field: WORKER_CODE, read: ({ code }) => code },
+  { field: "Display", read: displayModeOf },
 ];
 
 const GUARD_HELD = "ok";
@@ -1228,6 +1232,8 @@ function buildSplitLines({ fields, notHeld, unread, boxes }: {
  * upgrades the whole fleet.
  */
 const REMEDY: Record<DriftField, string> = {
+  Display: "  Display: `pnpm run fleet:provision -- --limit=<box>` puts the box's desktop back on `worker_display_mode` (`ansible/roles/worker/defaults/main.yml`); "
+    + "a page below a width serves its narrow layout, so a capture from a box on another display is a capture of another page.",
   Edge: "  Edge: `npm run fleet:provision` installs the manifest's Edge (`edge` in `deploy-pins.json`); run it across the WHOLE fleet.",
   Windows: "  Windows: `npm run fleet:patch` moves a box's build; a box whose CPU the manifest's release does not support stays where it is, and stays named here.",
   NVDA: "  NVDA: `npm run fleet:provision` installs the build the core's lockfile carries (`nvda` in `deploy-pins.json` names it); run it across the WHOLE fleet.",

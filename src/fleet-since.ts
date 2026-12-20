@@ -74,16 +74,27 @@ export function advanceSince(previous: SinceRecord | null, reading: SinceReading
   return { version: 1, sweptAt: at, boxes };
 }
 
-const ACTION_FOR_FIELD: Record<DriftField, string> = {
+/** The fields whose remedy is the whole fleet's run. A box's display is put back by provisioning that box alone (`--limit=<box>`), so it is not one of them. */
+type FleetWideField = Exclude<DriftField, "Display">;
+const ACTION_FOR_FIELD: Record<FleetWideField, string> = {
   "Worker code": "pnpm run fleet:deploy",
   Edge: "pnpm run fleet:provision",
   NVDA: "pnpm run fleet:provision",
   Windows: "pnpm run fleet:patch",
 };
+const DISPLAY_ACTION = (box: string): string => `pnpm run fleet:provision -- --limit=${box}`;
 export const UNREACHABLE_ACTION = "power/network: check the box is on and cabled; fleet:wake did not raise it";
 
-const convergeAction = (fields: DriftField[]): string =>
-  `converge: ${[...new Set(fields.map((field) => ACTION_FOR_FIELD[field]))].join("; ")} (across the whole fleet)`;
+/**
+ * The fleet-wide commands for the fields that need one, then the one box's own provision for a display that is wrong. A fleet-wide provision already
+ * lays the display on every box, so it takes the per-box command's place.
+ */
+function convergeAction(fields: DriftField[], box: string): string {
+  const fleetWide = [...new Set(fields.filter((field): field is FleetWideField => field !== "Display").map((field) => ACTION_FOR_FIELD[field]))];
+  const display = fields.includes("Display") && !fleetWide.includes(ACTION_FOR_FIELD.Edge) ? [DISPLAY_ACTION(box)] : [];
+  const wide = fleetWide.length > 0 ? [`${fleetWide.join("; ")} (across the whole fleet)`] : [];
+  return `converge: ${[...wide, ...display].join("; ")}`;
+}
 
 /** The boxes over a threshold, by the record's times but only while the LIVE reading still shows the condition. An unreachable box gets only the unreachable line. */
 export function overdueOf(record: SinceRecord, live: SinceReading, now: Date): Overdue[] {
@@ -103,7 +114,7 @@ export function overdueOf(record: SinceRecord, live: SinceReading, now: Date): O
     if (fields.length === 0 || entry.offBuildSince === null) continue;
     const age = now.getTime() - Date.parse(entry.offBuildSince);
     if (age > OFF_BUILD_OVERDUE_MS) {
-      overdue.push({ box, kind: "off-build", since: entry.offBuildSince, hours: Math.floor(age / HOUR_MS), action: convergeAction(fields) });
+      overdue.push({ box, kind: "off-build", since: entry.offBuildSince, hours: Math.floor(age / HOUR_MS), action: convergeAction(fields, box) });
     }
   }
   return overdue.sort((a, b) => byBox(a.box, b.box));
