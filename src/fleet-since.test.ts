@@ -93,8 +93,9 @@ test("the action names the right command per field, each once, and the unreachab
   assert.match(fields(["Worker code"]) ?? "", /^converge: pnpm run fleet:deploy/);
   assert.match(fields(["Edge"]) ?? "", /^converge: pnpm run fleet:provision/);
   assert.match(fields(["Windows"]) ?? "", /^converge: pnpm run fleet:patch/);
-  assert.equal(fields(["Display"]), "converge: pnpm run fleet:provision (across the whole fleet)", "A11-762: a box on the wrong display is put back by the provision play");
-  assert.equal(fields(["Edge", "Display"]), "converge: pnpm run fleet:provision (across the whole fleet)", "and the command is said once beside another provision field");
+  assert.equal(fields(["Display"]), "converge: pnpm run fleet:provision -- --limit=a11y-worker-12", "A11-762: a box on the wrong display is put back by provisioning that box alone");
+  assert.equal(fields(["Edge", "Display"]), "converge: pnpm run fleet:provision (across the whole fleet)", "a fleet-wide provision already lays the display, so the per-box command is not said beside it");
+  assert.equal(fields(["Windows", "Display"]), "converge: pnpm run fleet:patch (across the whole fleet); pnpm run fleet:provision -- --limit=a11y-worker-12");
   assert.equal(fields(["Edge", "NVDA"]), "converge: pnpm run fleet:provision (across the whole fleet)");
   assert.match(fields(["Worker code", "Windows"]) ?? "", /fleet:patch; pnpm run fleet:deploy/);
   const silent = recordOf({ "a11y-worker-3": { unreachableSince: new Date(T0.getTime() - 53 * HOUR).toISOString(), ...never } });

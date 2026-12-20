@@ -199,7 +199,7 @@ test("A11-762: a recorded Display difference round-trips through the file, and a
   assert.deepEqual(record.differences.map(({ box, field, has, wants }) => [box, field, has, wants]), [[boxName(11), "Display", "1024x768", "1920x1080"]]);
   writeDriftRecord(path, record);
   assert.deepEqual(parseDriftRecord(readFileSync(path, "utf8"))?.differences, record.differences);
-  const { Display: _display, ...old } = record.expected as Record<string, string>;
+  const old = Object.fromEntries(Object.entries(record.expected as Record<string, string>).filter(([field]) => field !== "Display"));
   assert.equal(parseDriftRecord(JSON.stringify({ ...record, expected: old }))?.expected, null);
 });
 
