@@ -163,6 +163,8 @@ pnpm run fleet:jobs-install -- -e fleet_jobs_ref=<branch>     # a branch, to pro
 
 The service runs from its own checkout, `/root/fleet-jobs`, moved only by this play, so `/root/control`'s follow-`main` step cannot move a tree under a running process, and a branch can be proven without putting `/root/control` off `main`. The play reads the service back: `SubState=running`, then a heartbeat in `service.json` that is fresh and names the commit it just checked out. After a merge, `pnpm run fleet:jobs-install` with the default ref puts the service back on `main`.
 
+**Which play moves which code (A11-768).** A change to code the service runs (`src/fleet-jobs/remote.ts`, `runner.ts`, or anything they import, as opposed to `cli.ts`) reaches workers only after `pnpm run fleet:jobs-install`. `fleet-cli-agents-install.yml` moves only the agents' CLI checkout, never the service. A11-766 fixed the flush of long answers in `remote.ts` and reinstalled only the CLI, so the service kept answering cut at 8 KiB through a pipe and 16 KiB through ssh until it was deployed. Read the live commit with `fleet job status <id>`, which prints `service: …, commit …`, or `service.commit` in its `--json`.
+
 The service sends the workers' own `/capture` and changes nothing on any box. The fleet stays frozen (A11-205).
 
 ## From the lab (A11-263)

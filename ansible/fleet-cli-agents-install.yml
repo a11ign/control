@@ -5,6 +5,7 @@
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml -e fleet_cli_ref=<branch|tag>   # another ref, to prove a branch before it merges
 #
 # Run it ON the agents host (it targets localhost over a local connection), again after any change to `src/fleet-jobs/cli.ts` merges, and after `fleet:jobs-install` moves the service.
+# This play does NOT move the job service. A fix to the remote half (`remote.ts`, `runner.ts`, what they import) needs `pnpm run fleet:jobs-install` first; A11-766 is the example (A11-768).
 # Before this play the host's checkout was placed by hand (A11-247) and nothing ever moved it, so it missed every CLI change since (`fleet job agreement` among them).
 #
 # ## What it does
