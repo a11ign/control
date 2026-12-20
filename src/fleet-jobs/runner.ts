@@ -15,6 +15,7 @@ import { parseFacts } from "../fleet-facts/parse.ts";
 import type { PlayRead } from "../fleet-facts/play-result.ts";
 import type { BoxFacts, FactsRecord } from "../fleet-facts/types.ts";
 import { estimateFinish } from "./view.ts";
+import { formatDuration } from "./duration.ts";
 import { RENEW_EVERY_MS } from "../fleet-leases/types.ts";
 
 export type CaptureResult = { status: number; json?: unknown; text?: string };
@@ -33,6 +34,8 @@ export type RunnerDeps = {
   log?: (line: string) => void;
   /** How long a job that could not start waits before it asks again. Every ask can wake boxes, so it is not every tick. */
   retryQueuedMs?: number;
+  /** How long a `ready` or count job may wait with no box it can use and nothing held (A11-766) before it fails naming the last reason. */
+  noBoxWaitMs?: number;
   /** After a restart, how long to wait for a box still finishing the capture the dead service sent it. */
   busyWaitMs?: number;
   busyPollMs?: number;
@@ -50,6 +53,8 @@ export type RunnerDeps = {
   factsFile?: string;
 };
 
+/** Two hours: the `until` a worker declares on a fleet job, and the grace a trial's owner has, so a trial that ends normally frees its boxes inside it. */
+export const NO_BOX_WAIT_MS = 2 * 60 * 60 * 1000;
 export const RE_CAPTURED = "re-captured after a service restart";
 export { SKIPPED };
 
@@ -110,6 +115,8 @@ export class Runner {
   private lastRenewAt = Number.NEGATIVE_INFINITY;
   private renewDue = false;
   private readonly retryAt = new Map<string, number>();
+  /** When each queued job was first seen with no box it could use and nothing held. In memory: a restart only lengthens the wait. */
+  private readonly noBoxSince = new Map<string, number>();
   private stopping = false;
   private ticking = false;
   private readonly d: Required<RunnerDeps>;
@@ -117,7 +124,7 @@ export class Runner {
   constructor(deps: RunnerDeps) {
     this.d = {
       now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log: () => {},
-      retryQueuedMs: 15_000, busyWaitMs: 600_000, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), driftFields: () => ({}), renewEveryMs: RENEW_EVERY_MS,
+      retryQueuedMs: 15_000, noBoxWaitMs: NO_BOX_WAIT_MS, busyWaitMs: 600_000, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), driftFields: () => ({}), renewEveryMs: RENEW_EVERY_MS,
       readFacts: async () => { throw new Error("this service has no facts reader"); }, factsFile: factsFilePath(), ...deps,
     };
   }
@@ -177,7 +184,7 @@ export class Runner {
     }
     this.keepQueued(request);
     const standing = this.d.claims.availability(id);
-    if (!standing.grantable) return;
+    if (!standing.grantable) { this.noBoxSince.delete(id); return; }
     if ((this.retryAt.get(id) ?? 0) > this.d.now()) return;
     const outcome = await this.boxesFor(request, standing);
     if ("wait" in outcome) return this.later(id);
@@ -210,20 +217,21 @@ export class Runner {
    */
   private async boxesFor(request: JobRequest, standing: Availability): Promise<{ boxes: Box[]; notes: string[] } | { wait: true } | { fail: string }> {
     const drifting = this.driftFor(request);
-    if (drifting === null) return { wait: true };
+    if (drifting === null) return this.whenNoBoxChosen(request, true, "");
     const held = Object.keys(standing.excluded);
     // A trial job asked for by count or `ready` (A11-731) is chosen from the boxes that carry the release, so the others are left out of its pool, not failed.
     const notTrial = request.trial && request.boxes.kind !== "named" ? await this.leaveOutOfTrial(request, drifting) : [];
-    if (notTrial === null) return { wait: true };
+    if (notTrial === null) return this.whenNoBoxChosen(request, true, "");
     const named = request.boxes.kind === "named" ? request.boxes.names.filter((name) => drifting[name]) : [];
     if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
-    const waitOr = (reason: string) => held.length ? { wait: true as const } : { fail: reason };
+    const waitOr = (reason: string) => this.whenNoBoxChosen(request, held.length > 0, reason);
 
     const choice = await this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting), ...notTrial]));
-    if (choice === null) return { wait: true };
+    if (choice === null) return this.whenNoBoxChosen(request, true, "");
     if ("refusal" in choice) return waitOr(choice.refusal);
     const { boxes, short, notes } = choice.chosen;
-    if (short && held.length) return { wait: true };
+    if (short && held.length) return this.whenNoBoxChosen(request, true, "");
+    this.noBoxSince.delete(request.id);
     // The boxes `choose` woke are read now: a box that was asleep has no `/health` before it, and one that does not answer yet is waited for, not failed.
     const trialJudged = await this.trialJudgement(request, boxes);
     if (trialJudged) return trialJudged;
@@ -231,6 +239,22 @@ export class Runner {
     if (refusal) return { fail: refusal };
     if (!this.d.claims.take(request.id, boxes.map((b) => b.name)).claimed) return { wait: true };
     return { boxes, notes };
+  }
+
+  /**
+   * What a job does when `choose` gave it no box (or too few). With a box held by another lease it waits, as it always did. With nothing held, a named job
+   * and a trial job fail at once (their box, or their release on a box, does not come by waiting), while a `ready` or count job queues for `noBoxWaitMs` at
+   * most, since a box on another ticket's trial, busy, warming or asleep comes back (A11-766).
+   */
+  private whenNoBoxChosen(request: JobRequest, somethingHeld: boolean, reason: string): { wait: true } | { fail: string } {
+    const id = request.id;
+    if (somethingHeld) { this.noBoxSince.delete(id); return { wait: true }; }
+    if (request.boxes.kind === "named" || request.trial) return { fail: reason };
+    const since = this.noBoxSince.get(id) ?? this.d.now();
+    this.noBoxSince.set(id, since);
+    if (this.d.now() - since > this.d.noBoxWaitMs) { this.noBoxSince.delete(id); return { fail: `no box could be had for ${formatDuration(this.d.noBoxWaitMs)}: ${reason}` }; }
+    this.d.log(`${id}: the job stays queued: ${reason}`);
+    return { wait: true };
   }
 
   /**
@@ -323,6 +347,7 @@ export class Runner {
 
   /** A job that never started ends here, with a state that says why: it is never dropped from the list. */
   private endUnstarted(request: JobRequest, state: "failed" | "cancelled", reason: string): void {
+    this.noBoxSince.delete(request.id);
     const ended: JobStateFile = {
       version: request.version, state, reason, boxes: [], readings: {}, dropped: [], captures: [], notes: [],
       startedAt: null, finishedAt: this.iso(),

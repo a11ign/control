@@ -27,6 +27,7 @@ import { HEARTBEAT_STALE_MS, viewJob } from "./view.ts";
 import type { JobView, ServiceBeat } from "./view.ts";
 import { parseTrialSpec, trialOf } from "./trial.ts";
 import type { Trial } from "./trial.ts";
+import { exitWhenFlushed } from "./exit.ts";
 import { trialOfRelease } from "./trial-release.ts";
 import { CASE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
 import type { BoxRequest, CaseSpec, Freeze, GroupSpec, JobRequest, JobState, JobStateFile } from "./types.ts";
@@ -393,11 +394,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   if (argv[0] === "submit") {
     try { input = await withResolvedTrial(input); } catch (error) {
       process.stderr.write(`submit: ${(error as Error).message}\n`);
-      process.exit(REMOTE_EXIT.REFUSED);
+      await exitWhenFlushed(REMOTE_EXIT.REFUSED);
     }
   }
   const result = remote(argv, { store, known, ledger, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
-  process.exit(result.code);
+  await exitWhenFlushed(result.code);
 }
