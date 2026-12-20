@@ -17,6 +17,7 @@ import { storeDirFromEnv } from "../fleet-jobs/paths.ts";
 import { JobStore, newJobId } from "../fleet-jobs/store.ts";
 import { FACTS_STORE_VERSION } from "../fleet-jobs/types.ts";
 import type { BoxRequest, JobRequest } from "../fleet-jobs/types.ts";
+import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
 import { factsFilePath, readFactsFile } from "./facts-file.ts";
 
 /** What `submit` reads on stdin: a facts job names its boxes (`all` is every box in the inventory, named at submit) and has nothing else to say. */
@@ -114,5 +115,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const result = remote(process.argv.slice(2), { store: new JobStore(storeDirFromEnv()), known, stdin: () => readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
-  process.exit(result.code);
+  await exitWhenFlushed(result.code);
 }

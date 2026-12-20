@@ -34,6 +34,7 @@ import { controlPlaneInvocation } from "../control-plane-fleet.ts";
 import type { Invocation } from "../control-plane-fleet.ts";
 import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { parseCasesFile } from "./cases.ts";
+import { exitWhenFlushed } from "./exit.ts";
 import { parsePages } from "./pages.ts";
 import { parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
@@ -90,12 +91,14 @@ export type Deps = Io & {
   untar: (source: Invocation, dest: string) => Promise<number>;
 };
 
-type Status = { view: JobView } | { unknown: string } | { unreached: string };
+type Status = { view: JobView } | { unknown: string } | { unreached: string } | { unreadable: string };
 
 function statusOf(deps: Deps, id: string, timeoutMs: number = CALL_TIMEOUT_MS): Status {
   const reply = call(deps.transport, ["status", id], { timeoutMs });
   if (reply.reached && reply.code === REMOTE_EXIT.OK) {
-    try { return { view: JSON.parse(reply.stdout) as JobView }; } catch { return { unreached: `the service's answer was not JSON: ${reply.stdout.slice(0, 200)}` }; }
+    try { return { view: JSON.parse(reply.stdout) as JobView }; } catch (error) {
+      return { unreadable: `the fleet job service answered, but its answer is not whole JSON (${Buffer.byteLength(reply.stdout)} bytes; ${(error as Error).message}): ${reply.stdout.slice(0, 200)}` };
+    }
   }
   if (reply.reached && reply.code === REMOTE_EXIT.UNKNOWN_JOB) return { unknown: reply.stderr.trim() || `no job ${id}` };
   return { unreached: reply.stderr.trim() || `the control plane answered ${reply.code}` };
@@ -114,9 +117,10 @@ export async function waitForJob(deps: Deps, id: string, timeoutMs: number): Pro
   for (let first = true; ; first = false) {
     const status = statusOf(deps, id, Math.min(CALL_TIMEOUT_MS, Math.max(1000, deadline - deps.now())));
     if ("unknown" in status) { deps.err(`${status.unknown}\n`); return EXIT.USAGE; }
-    if ("unreached" in status) {
-      lastError = status.unreached;
-      if (first) { deps.err(`could not reach the fleet job service: ${lastError}\n`); return EXIT.USAGE; }
+    if ("unreached" in status || "unreadable" in status) {
+      const unreached = "unreached" in status;
+      lastError = unreached ? status.unreached : status.unreadable;
+      if (first) { deps.err(unreached ? `could not reach the fleet job service: ${lastError}\n` : `${lastError}\n`); return EXIT.USAGE; }
     } else {
       last = status.view;
       lastReached = deps.now();
@@ -308,6 +312,7 @@ function showStatus(id: string, options: JobOptions, deps: Deps): number {
   const status = statusOf(deps, id);
   if ("unknown" in status) { deps.err(`${status.unknown}\n`); return EXIT.USAGE; }
   if ("unreached" in status) { deps.err(`could not reach the fleet job service: ${status.unreached}\n`); return EXIT.USAGE; }
+  if ("unreadable" in status) { deps.err(`${status.unreadable}\n`); return EXIT.USAGE; }
   deps.out(options.json ? `${JSON.stringify(status.view)}\n` : `${renderView(status.view).join("\n")}\n`);
   return EXIT.OK;
 }
@@ -511,5 +516,5 @@ export const realDeps = (): Deps => ({
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   loadFleetEnv();
-  process.exit(await main(process.argv.slice(2), realDeps()));
+  await exitWhenFlushed(await main(process.argv.slice(2), realDeps()));
 }
