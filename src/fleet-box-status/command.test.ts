@@ -1,0 +1,90 @@
+/** The client half of `fleet status` (A11-784): its output, its exit codes, and the real `cli.ts` started as a process the way the host's wrapper starts it. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { statusCommand, tableOf } from "./command.ts";
+import type { StatusReply } from "./command.ts";
+
+const ANSWER = { readAt: "2026-12-21T02:00:00.000Z", sweptAt: "2026-12-21T01:50:00.000Z",
+  boxAlerts: [{ box: "a11y-worker-2", condition: "unreachable", since: "2026-12-20T00:00:00.000Z" }, { box: "a11y-worker-9", condition: "off-build", since: "2026-12-21T00:00:00.000Z" }] };
+const ok = (answer: unknown): StatusReply => ({ reached: true, code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" });
+
+function run(args: string[], reply: StatusReply) {
+  let out = "", err = "";
+  const code = statusCommand(args, { call: () => reply, out: (t) => { out += t; }, err: (t) => { err += t; } });
+  return { code, out, err };
+}
+
+test("--json prints the answer whole, and exits 0 with alerts present", () => {
+  const r = run(["--json"], ok(ANSWER));
+  assert.equal(r.code, 0);
+  assert.deepEqual(JSON.parse(r.out), ANSWER);
+  assert.equal(r.err, "");
+});
+
+test("without --json it prints one line per box (name, condition, hours, since) and the sweep's time", () => {
+  const r = run([], ok(ANSWER));
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.out.trimEnd().split("\n"), [
+    "a11y-worker-2  unreachable  26 h  since 2026-12-20T00:00:00.000Z",
+    "a11y-worker-9  off-build  2 h  since 2026-12-21T00:00:00.000Z",
+    "swept 2026-12-21T01:50:00.000Z",
+  ]);
+});
+
+test("an empty list prints that no box is over its threshold, and exits 0", () => {
+  assert.deepEqual(tableOf({ ...ANSWER, boxAlerts: [] }), ["no box is over its threshold", `swept ${ANSWER.sweptAt}`]);
+  assert.equal(run(["--json"], ok({ ...ANSWER, boxAlerts: [] })).code, 0);
+});
+
+const FAILURES: [string, StatusReply, RegExp][] = [
+  ["an unreached control plane", { reached: false, code: 255, stdout: "", stderr: "ssh: connect to host timed out\n" }, /^could not reach the control plane: ssh: connect/],
+  ["a refusal of the remote half", { reached: true, code: 1, stdout: "", stderr: "the box record is 30 h old\n" }, /^the box record is 30 h old/],
+  ["a cut answer", { reached: true, code: 0, stdout: JSON.stringify(ANSWER).slice(0, 40), stderr: "" }, /^the control plane answered, but its answer is not whole JSON/],
+  ["an answer with no boxAlerts", ok({ readAt: "x", sweptAt: "y" }), /^the control plane answered, but its answer has no boxAlerts list/],
+];
+for (const [name, reply, first] of FAILURES) {
+  test(`${name} exits 1 with nothing on stdout and the reason first on stderr`, () => {
+    const r = run(["--json"], reply);
+    assert.equal(r.code, 1);
+    assert.equal(r.out, "");
+    assert.match(r.err.split("\n")[0]!, first);
+  });
+}
+
+test("an unknown flag or a positional is refused with exit 2", () => {
+  for (const args of [["--yaml"], ["now"]]) {
+    const r = run(args, ok(ANSWER));
+    assert.equal(r.code, 2);
+    assert.equal(r.out, "");
+    assert.match(r.err, /usage: fleet status \[--json\]/);
+  }
+});
+
+test("the real client, started as a process through the control plane's ssh route, prints the answer (it does not deadlock on import)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-status-cli-"));
+  try {
+    const key = join(dir, "key");
+    writeFileSync(key, "");
+    writeFileSync(join(dir, "ssh"), `#!/bin/sh\necho '${JSON.stringify(ANSWER)}'\n`);
+    chmodSync(join(dir, "ssh"), 0o755);
+    const cli = new URL("../fleet-jobs/cli.ts", import.meta.url).pathname;
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, A11Y_CONTROL_HOST: "192.0.2.7", A11Y_PVE_KEY: key, HOME: dir };
+    const json = spawnSync(process.execPath, [cli, "status", "--json"], { encoding: "utf8", env, timeout: 60_000 });
+    assert.equal(json.status, 0, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout), ANSWER);
+    const table = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", env, timeout: 60_000 });
+    assert.equal(table.status, 0, table.stderr);
+    assert.match(table.stdout, /^a11y-worker-2 {2}unreachable/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a client that cannot even start the call (no control-plane address) exits 1 with the reason, not 2", () => {
+  let err = "";
+  const code = statusCommand(["--json"], { call: () => { throw new Error("A11Y_CONTROL_HOST is required and has no default"); }, out: () => {}, err: (t) => { err += t; } });
+  assert.equal(code, 1);
+  assert.match(err.split("\n")[0]!, /A11Y_CONTROL_HOST is required/);
+});

@@ -1,5 +1,5 @@
 ---
-# Put the agents host's `fleet` command on control's current ref, and prove it carries `fleet job agreement`. A11-734.
+# Put the agents host's `fleet` command on control's current ref, and prove it carries `fleet job agreement` and `fleet status`. A11-734, A11-784.
 #
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml -e fleet_cli_ref=<branch|tag>   # another ref, to prove a branch before it merges
@@ -155,6 +155,27 @@
               - "'queue' in (fleet_cli_leases.stdout | from_json)"
             fail_msg: "`fleet lease list --json` answered {{ fleet_cli_leases.stdout | truncate(200) }}, which is not the lease ledger."
             success_msg: "the service answers: {{ (fleet_cli_leases.stdout | from_json).leases | length }} lease(s) held"
+
+        # A11-784: the board reads `fleet status --json` every hour. The old client answered the usage line; a client that carries the command but meets a control plane that
+        # does not yet hold its remote half, or a record that cannot be trusted, says so on stderr with a non-zero exit, which is shown and does not roll the checkout back.
+        - name: The installed CLI answers `fleet status --json`
+          ansible.builtin.command:
+            argv: ["{{ fleet_cli_wrapper }}", status, --json]
+          register: fleet_cli_status
+          changed_when: false
+          failed_when: false
+
+        - name: It carries the status command, and a good answer has a boxAlerts list
+          ansible.builtin.assert:
+            that:
+              - "'usage: fleet' not in fleet_cli_status.stderr"
+              - fleet_cli_status.rc != 0 or ((fleet_cli_status.stdout | from_json).boxAlerts is sequence and (fleet_cli_status.stdout | from_json).boxAlerts is not string and (fleet_cli_status.stdout | from_json).boxAlerts is not mapping)
+            fail_msg: >-
+              `fleet status --json` on the installed CLI exited {{ fleet_cli_status.rc }} with stderr {{ fleet_cli_status.stderr | truncate(200) }} and stdout
+              {{ fleet_cli_status.stdout | truncate(200) }}: that CLI does not carry the command, or its answer has no boxAlerts list.
+            success_msg: >-
+              {{ ('boxAlerts: ' ~ ((fleet_cli_status.stdout | from_json).boxAlerts | map(attribute='box') | join(', ') or 'none')) if fleet_cli_status.rc == 0
+              else 'the command is carried; the read answered: ' ~ (fleet_cli_status.stderr | trim | truncate(200)) }}
 
       rescue:
         - name: Move the checkout back to the commit it was on
