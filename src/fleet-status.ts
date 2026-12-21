@@ -67,6 +67,7 @@ import type { ExpectedFleet, DriftField } from "./fleet-pins.ts";
 // two MAC parsers is how a colon-vs-dash disagreement becomes a resolution that silently never matches.
 import { normaliseMac } from "./fleet-discover.ts";
 // #3242: where each worker is and whether it is on, from the switch's read-only SNMP. Never throws.
+import type { KnownSilent } from "./fleet-known-silent.ts";
 import { readSwitchLive } from "./fleet-switch.ts";
 import { main as fleetCli, realDeps as fleetCliDeps } from "./fleet-jobs/cli.ts";
 import { readSinceLive, sinceReport, sinceReportLines } from "./fleet-since.ts";
@@ -1367,6 +1368,8 @@ export async function fleetStatus(deps?: {
         now?: () => number;
         /** The sweep's record of how long each box has been unreachable or off the build (A11-735). Absent, it is read from the control plane. */
         sinceRead?: () => SinceRead | Promise<SinceRead>;
+        /** Times a box is known to have been silent before the record began (fleet-known-silent.ts); a test names its own. */
+        knownSilent?: KnownSilent;
     }) {
   const workers = (deps?.workers ?? fleetToProbe)();
   const probe = deps?.probe ?? probeWorker;
@@ -1433,7 +1436,7 @@ export async function fleetStatus(deps?: {
 /** The sweep's record crossed with this reading (A11-735): `fleet:status --json`'s `since`. */
 async function sinceOf(deps: Parameters<typeof fleetStatus>[0], reading: Parameters<typeof sinceReport>[1]) {
   const read = deps?.sinceRead ?? readSinceLive;
-  return sinceReport(await read(), reading, new Date((deps?.now ?? Date.now)()));
+  return sinceReport(await read(), reading, new Date((deps?.now ?? Date.now)()), deps?.knownSilent);
 }
 
 /**

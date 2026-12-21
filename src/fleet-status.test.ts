@@ -1818,7 +1818,7 @@ const sinceDeps = (sinceRead: NonNullable<Parameters<typeof fleetStatus>[0]>["si
   probe: async (worker: { name: string; url: string; }) => ({ ...worker, reachable: false, error: "timed out" }),
   linkRead: () => new Map(), macRead: () => new Map(), switchRead: () => ({ lines: [] }) as never,
   expected: () => ({ Windows: "1", Edge: "2", NVDA: "3", "Worker code": "4", Display: "1920x1080" }),
-  trialsRead: () => ({ records: [] }), now: () => SINCE_NOW.getTime(), sinceRead,
+  trialsRead: () => ({ records: [] }), now: () => SINCE_NOW.getTime(), sinceRead, knownSilent: {},
 });
 
 test("A11-735: fleetStatus carries `since` with the overdue boxes, crossed with its own live reading", async () => {

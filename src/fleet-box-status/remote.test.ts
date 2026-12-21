@@ -17,7 +17,7 @@ const never = { offBuildSince: null, offBuildFields: [] as never[] };
 /** A reading as `fleetStatus` builds it: the record's `since` report over the live rows and drift. */
 function reading(read: SinceRead, states: Record<string, string>, { differences = [], unreadable = null, now = after(0) }: { differences?: { box: string; field: "Edge" }[]; unreadable?: string | null; now?: Date } = {}): Reading {
   const live = { rows: Object.entries(states).map(([name, state]) => ({ name, state })), drift: { unreadable, differences } };
-  return { since: sinceReport(read, live, now), drift: { unreadable } };
+  return { since: sinceReport(read, live, now, {}), drift: { unreadable } };
 }
 const recordOf = (boxes: SinceRecord["boxes"], sweptAt = T0): SinceRead => ({ record: { version: 1, sweptAt: sweptAt.toISOString(), boxes } });
 const alertsAt = (r: Reading, now: Date) => JSON.parse(boxStatusOf(r, now).stdout).boxAlerts as { box: string; condition: string; since: string }[];
@@ -99,11 +99,27 @@ test("the live reading takes the record from its file on this host, never over s
     delete process.env.A11Y_CONTROL_HOST;
     process.env.A11Y_CONTROL_HOST_FILE = join(dir, "absent");
     const result = await remote(() => readLive({ sincePath, workers: () => [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765" }],
-      probe: async ({ name, url }) => ({ name, url, reachable: false, error: "down" }) }));
+      probe: async ({ name, url }) => ({ name, url, reachable: false, error: "down" }), knownSilent: {} }));
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout).boxAlerts, [{ box: "a11y-worker-2", condition: "unreachable", since }]);
   } finally {
     for (const [key, value] of [["A11Y_CONTROL_HOST", saved.host], ["A11Y_CONTROL_HOST_FILE", saved.file]] as const) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("A11-784: on the first day of the record, boxes 2 to 5 are listed unreachable from the time known before it, through the real read", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "a11-784-known-"));
+  try {
+    const sincePath = join(dir, "since.json");
+    const names = ["a11y-worker-2", "a11y-worker-3", "a11y-worker-4", "a11y-worker-5"];
+    const swept = new Date(Date.now() - 3_600_000);
+    writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt: swept.toISOString(), boxes: Object.fromEntries(names.map((n) => [n, { unreachableSince: swept.toISOString(), offBuildSince: null, offBuildFields: [] }])) }));
+    const result = await remote(() => readLive({ sincePath, workers: () => names.map((name, i) => ({ name, url: `http://192.0.2.${i + 2}:8765` })),
+      probe: async ({ name, url }) => ({ name, url, reachable: false, error: "down" }) }));
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).boxAlerts.map((a: { box: string; condition: string }) => `${a.box} ${a.condition}`), names.map((n) => `${n} unreachable`));
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

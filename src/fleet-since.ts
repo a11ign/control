@@ -20,6 +20,8 @@ import { dirname } from "node:path";
 import { sshToControlPlane } from "./control-plane-fleet.ts";
 import { DRIFT_FIELDS } from "./fleet-pins.ts";
 import type { DriftField } from "./fleet-pins.ts";
+import { KNOWN_SILENT } from "./fleet-known-silent.ts";
+import type { KnownSilent } from "./fleet-known-silent.ts";
 
 /** A literal: `fleet:status` on the agents host reads it over ssh, where `$STATE_DIRECTORY` does not exist. The unit's `StateDirectory=a11y-fleet-sweep` creates the directory outside every checkout. */
 export const SINCE_RECORD_PATH = "/var/lib/a11y-fleet-sweep/since.json";
@@ -97,16 +99,19 @@ function convergeAction(fields: DriftField[], box: string): string {
 }
 
 /** The boxes over a threshold, by the record's times but only while the LIVE reading still shows the condition. An unreachable box gets only the unreachable line. */
-export function overdueOf(record: SinceRecord, live: SinceReading, now: Date): Overdue[] {
+export function overdueOf(record: SinceRecord, live: SinceReading, now: Date, known: KnownSilent = {}): Overdue[] {
   const overdue: Overdue[] = [];
   for (const row of live.rows) {
     const box = nameOf(row.name);
     const entry = record.boxes[box];
     if (entry === undefined) continue;
     if (row.state === "unreachable") {
-      const age = entry.unreachableSince === null ? null : now.getTime() - Date.parse(entry.unreachableSince);
-      if (entry.unreachableSince !== null && age !== null && age > UNREACHABLE_OVERDUE_MS) {
-        overdue.push({ box, kind: "unreachable", since: entry.unreachableSince, hours: Math.floor(age / HOUR_MS), action: UNREACHABLE_ACTION });
+      // A box the record saw silent, and that is known to have been silent earlier, counts from the earlier time (fleet-known-silent.ts).
+      const earlier = known[box]?.since;
+      const from = entry.unreachableSince !== null && earlier !== undefined && Date.parse(earlier) < Date.parse(entry.unreachableSince) ? earlier : entry.unreachableSince;
+      const age = from === null ? null : now.getTime() - Date.parse(from);
+      if (from !== null && age !== null && age > UNREACHABLE_OVERDUE_MS) {
+        overdue.push({ box, kind: "unreachable", since: from, hours: Math.floor(age / HOUR_MS), action: UNREACHABLE_ACTION });
       }
       continue;
     }
@@ -199,10 +204,10 @@ export function writeSinceRecord(path: string, record: SinceRecord): void {
 }
 
 /** What `fleet:status --json` carries (`since`) for the board's reader. A failed read is named, never an empty record that looks healthy. */
-export function sinceReport(read: SinceRead, live: SinceReading, now: Date) {
+export function sinceReport(read: SinceRead, live: SinceReading, now: Date, known: KnownSilent = KNOWN_SILENT) {
   if ("record" in read) {
     const { record } = read;
-    return { sweptAt: record.sweptAt as string | null, boxes: record.boxes, overdue: overdueOf(record, live, now), unread: null as string | null };
+    return { sweptAt: record.sweptAt as string | null, boxes: record.boxes, overdue: overdueOf(record, live, now, known), unread: null as string | null };
   }
   const unread = "missing" in read ? "no sweep has run yet (a11y-fleet-sweep.timer)" : read.unreadable;
   return { sweptAt: null as string | null, boxes: {} as Record<string, BoxSince>, overdue: [] as Overdue[], unread };

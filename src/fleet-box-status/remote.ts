@@ -20,6 +20,7 @@ import type { SwitchReport } from "../fleet-switch.ts";
 import { workersToRead } from "../fleet-drift.ts";
 import { SINCE_RECORD_PATH, SWEEP_STALE_MS, readSinceFile } from "../fleet-since.ts";
 import type { Overdue } from "../fleet-since.ts";
+import type { KnownSilent } from "../fleet-known-silent.ts";
 import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
 
 export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string };
@@ -50,13 +51,14 @@ export function boxStatusOf(reading: Reading, now: Date): RemoteResult {
 const NO_SWITCH: SwitchReport = { lines: [], states: [], table: null, ifIndexIsPort: null };
 
 /** The live reading: the workers' own answers and the sweep's record, and none of the reads this half does not use (link layer, MACs, switch, trials). */
-export type LiveDeps = { sincePath?: string; workers?: typeof workersToRead; probe?: (worker: { name: string; url: string }) => Promise<WorkerProbe> };
+export type LiveDeps = { sincePath?: string; knownSilent?: KnownSilent; workers?: typeof workersToRead; probe?: (worker: { name: string; url: string }) => Promise<WorkerProbe> };
 
-export function readLive({ sincePath = SINCE_RECORD_PATH, workers = workersToRead, probe }: LiveDeps = {}): Promise<Reading> {
+export function readLive({ sincePath = SINCE_RECORD_PATH, workers = workersToRead, probe, knownSilent }: LiveDeps = {}): Promise<Reading> {
   // This half runs ON the control plane, so the record is read from its file as the sweep reads it, not over ssh back to this host.
   return fleetStatus({
     workers,
     ...(probe ? { probe } : {}),
+    ...(knownSilent ? { knownSilent } : {}),
     sinceRead: () => readSinceFile(sincePath),
     linkRead: () => new Map(),
     macRead: () => new Map(),

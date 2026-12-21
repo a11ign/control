@@ -151,3 +151,25 @@ test("sinceReport: a failed read is named, never an empty record that looks heal
   assert.equal(ok.overdue.length, 1);
   assert.equal(sinceReportLines(ok, T0).length, 1);
 });
+
+// A11-784: a box known to be silent before the sweep record began counts from that earlier time, and only while it is silent in both the record and the live reading.
+test("known-silent: a box silent in the record counts from its earlier known time; a recovered box, or one the record never saw silent, is not listed", () => {
+  const known = { "a11y-worker-3": { since: new Date(T0.getTime() - 100 * HOUR).toISOString(), source: "test" } };
+  const record = recordOf({ "a11y-worker-3": { unreachableSince: T0.toISOString(), ...never }, "a11y-worker-4": { unreachableSince: T0.toISOString(), ...never } });
+  const live = reading({ "a11y-worker-3": "unreachable", "a11y-worker-4": "unreachable" });
+  const [only, ...rest] = overdueOf(record, live, after(HOUR), known);
+  assert.equal(rest.length, 0, "worker-4 has no earlier time and is 1 h old");
+  assert.deepEqual([only?.box, only?.since, only?.hours], ["a11y-worker-3", known["a11y-worker-3"].since, 101]);
+  assert.deepEqual(overdueOf(record, reading({ "a11y-worker-3": "ready", "a11y-worker-4": "ready" }), after(HOUR), known), []);
+  const unseen = recordOf({ "a11y-worker-3": { unreachableSince: null, ...never } });
+  assert.deepEqual(overdueOf(unseen, live, after(HOUR), known), []);
+  assert.deepEqual(overdueOf(record, live, after(HOUR)).length, 0, "with no known times the record's own clock decides");
+});
+
+test("known-silent: the shipped list names boxes 2 to 5 with a dated source, and sinceReport lists them as unreachable on the first day of the record", () => {
+  const swept = new Date("2026-12-21T01:10:18.074Z");
+  const ids = ["a11y-worker-2", "a11y-worker-3", "a11y-worker-4", "a11y-worker-5"];
+  const record = recordOf(Object.fromEntries(ids.map((id) => [id, { unreachableSince: swept.toISOString(), ...never }])));
+  const report = sinceReport({ record }, reading(Object.fromEntries(ids.map((id) => [id, "unreachable"]))), new Date("2026-12-21T02:30:00Z"));
+  assert.deepEqual(report.overdue.map((o) => [o.box, o.since]), ids.map((id) => [id, "2026-12-15T01:49:44Z"]));
+});
