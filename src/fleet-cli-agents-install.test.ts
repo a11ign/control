@@ -78,3 +78,20 @@ test("`fleet job agreement` with no --dir exits 2 and says `needs --dir`, the pl
   assert.equal(result.status, 2);
   assert.match(result.stderr, /fleet job agreement needs --dir/);
 });
+
+test("the read-back runs `fleet status --json`: the usage line fails the play, a good answer needs a boxAlerts list, any other refusal is shown (A11-784)", () => {
+  assert.match(TASKS, /argv: \["\{\{ fleet_cli_wrapper \}\}", status, --json\]/);
+  assert.match(TASKS, /"'usage: fleet' not in fleet_cli_status\.stderr"/);
+  assert.match(TASKS, /fleet_cli_status\.rc != 0 or \(fleet_cli_status\.stdout \| from_json\)\.boxAlerts is sequence/);
+  const status = TASKS.slice(TASKS.indexOf("fleet_cli_status\n"), TASKS.indexOf("rescue:"));
+  assert.match(status, /failed_when: false/, "a non-zero exit is read by the assertion, not failed by the command");
+});
+
+test("the CLI carries `fleet status`: it is not the usage line, and a control plane that cannot be reached is said first on stderr", () => {
+  const status = fleet("status", "--json");
+  assert.ok(!status.stderr.includes("usage: fleet capture submit"), status.stderr);
+  assert.notEqual(status.status, 0);
+  assert.equal(status.stdout, "");
+  assert.equal(status.status, 1);
+  assert.match(status.stderr.split("\n")[0]!, /A11Y_CONTROL_HOST/);
+});

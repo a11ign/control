@@ -15,6 +15,7 @@
  *     fleet lease list [--json]
  *     fleet facts submit --boxes <N>|all|<name,name> --label <ticket key>
  *     fleet facts show [--json] [--boxes <name,name>]
+ *     fleet status [--json]    (read-only: the boxes over a threshold in the control plane's box record, as `boxAlerts`; A11-784)
  *
  * This is the thin local side. Every call runs `remote.ts` on the control plane, from the service's own checkout, over the SSH route every control
  * command already uses. What stays here is argument parsing, the wait loop and `fetch`.
@@ -38,6 +39,8 @@ import { exitWhenFlushed } from "./exit.ts";
 import { parsePages } from "./pages.ts";
 import { parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
+import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
+import { statusCommand } from "../fleet-box-status/command.ts";
 import { CONTROL_TSX_LOADER, SERVICE_CHECKOUT } from "./paths.ts";
 import { REMOTE_EXIT } from "./remote.ts";
 import type { RecapturePayload, SubmitPayload } from "./remote.ts";
@@ -54,12 +57,17 @@ export type Transport = (remoteArgs: string[]) => Invocation;
 
 const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
-/** A remote half on the control plane, run from the service's own checkout: `src/fleet-jobs/remote.ts` for jobs, `src/fleet-facts/remote.ts` for facts. */
-const controlPlaneTransportFor = (remote: string): Transport => (args) => controlPlaneInvocation(
-  `cd ${SERVICE_CHECKOUT} && /usr/bin/node --import ${CONTROL_TSX_LOADER} ${remote} ${args.map(shellQuote).join(" ")}`);
+/** A remote half on the control plane, run from a checkout there: the service's own for jobs (`src/fleet-jobs/remote.ts`) and facts (`src/fleet-facts/remote.ts`), `/root/control` for status. */
+const controlPlaneTransportFor = (remote: string, checkout: string = SERVICE_CHECKOUT): Transport => (args) => controlPlaneInvocation(
+  `cd ${checkout} && /usr/bin/node --import ${CONTROL_TSX_LOADER} ${remote} ${args.map(shellQuote).join(" ")}`);
 
 export const controlPlaneTransport: Transport = controlPlaneTransportFor("src/fleet-jobs/remote.ts");
 export const factsControlPlaneTransport: Transport = controlPlaneTransportFor("src/fleet-facts/remote.ts");
+/** `fleet status` compares the boxes with the manifest of `/root/control`, the tree the sweep runs from and the timers keep on `main`; the service's checkout moves only by its own play. */
+export const boxStatusControlPlaneTransport: Transport = controlPlaneTransportFor("src/fleet-box-status/remote.ts", CONTROL_PLANE_CHECKOUT_PATH);
+
+/** `fleet status` reports its own reason before the board's 30 s kill of the client. */
+export const STATUS_CALL_TIMEOUT_MS = 25_000;
 
 /** Each ssh round trip has its own limit; a call that exceeds it is a failed poll, not a hung command. */
 const CALL_TIMEOUT_MS = 60_000;
@@ -81,6 +89,8 @@ export type Deps = Io & {
   transport: Transport;
   /** How `fleet facts` reaches the control plane; the facts route when absent. */
   factsTransport?: Transport;
+  /** How `fleet status` reaches the control plane; the `/root/control` route when absent. */
+  boxStatusTransport?: Transport;
   /** How often `wait` asks the service: one ssh round trip each. */
   pollMs: number;
   now: () => number;
@@ -456,6 +466,10 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
     if (group === "capture" && sub === "submit") return submitJob(rest, deps);
     if (group === "job") return await job(sub, rest, deps);
     if (group === "lease" && sub === "list") return listLeases(rest, deps);
+    if (group === "status") {
+      const transport = deps.boxStatusTransport ?? boxStatusControlPlaneTransport;
+      return statusCommand(sub === undefined ? [] : [sub, ...rest], { call: () => call(transport, [], { timeoutMs: STATUS_CALL_TIMEOUT_MS }), out: deps.out, err: deps.err });
+    }
     if (group === "facts") {
       const transport = deps.factsTransport ?? factsControlPlaneTransport;
       return factsCommand(sub, rest, { call: (args, options) => call(transport, args, options), out: deps.out, err: deps.err, submitter: deps.submitter });
@@ -464,7 +478,7 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
     deps.err(`${(error as Error).message}\n`);
     return EXIT.USAGE;
   }
-  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ...  (see the header of src/fleet-jobs/cli.ts)\n");
+  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ... | fleet status [--json]  (see the header of src/fleet-jobs/cli.ts)\n");
   return EXIT.USAGE;
 }
 
@@ -506,6 +520,7 @@ export const realDeps = (): Deps => ({
   err: (text) => { process.stderr.write(text); },
   transport: controlPlaneTransport,
   factsTransport: factsControlPlaneTransport,
+  boxStatusTransport: boxStatusControlPlaneTransport,
   pollMs: POLL_MS,
   now: Date.now,
   sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
