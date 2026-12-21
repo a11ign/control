@@ -169,7 +169,7 @@
           ansible.builtin.assert:
             that:
               - "'usage: fleet' not in fleet_cli_status.stderr"
-              - fleet_cli_status.rc != 0 or (fleet_cli_status.stdout | from_json).boxAlerts is sequence
+              - fleet_cli_status.rc != 0 or ((fleet_cli_status.stdout | from_json).boxAlerts is sequence and (fleet_cli_status.stdout | from_json).boxAlerts is not string and (fleet_cli_status.stdout | from_json).boxAlerts is not mapping)
             fail_msg: >-
               `fleet status --json` on the installed CLI exited {{ fleet_cli_status.rc }} with stderr {{ fleet_cli_status.stderr | truncate(200) }} and stdout
               {{ fleet_cli_status.stdout | truncate(200) }}: that CLI does not carry the command, or its answer has no boxAlerts list.

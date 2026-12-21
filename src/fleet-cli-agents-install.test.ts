@@ -6,7 +6,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const ROOT = new URL("../", import.meta.url);
@@ -82,7 +84,7 @@ test("`fleet job agreement` with no --dir exits 2 and says `needs --dir`, the pl
 test("the read-back runs `fleet status --json`: the usage line fails the play, a good answer needs a boxAlerts list, any other refusal is shown (A11-784)", () => {
   assert.match(TASKS, /argv: \["\{\{ fleet_cli_wrapper \}\}", status, --json\]/);
   assert.match(TASKS, /"'usage: fleet' not in fleet_cli_status\.stderr"/);
-  assert.match(TASKS, /fleet_cli_status\.rc != 0 or \(fleet_cli_status\.stdout \| from_json\)\.boxAlerts is sequence/);
+  assert.match(TASKS, /fleet_cli_status\.rc != 0 or \(\(fleet_cli_status\.stdout \| from_json\)\.boxAlerts is sequence/);
   const status = TASKS.slice(TASKS.indexOf("fleet_cli_status\n"), TASKS.indexOf("rescue:"));
   assert.match(status, /failed_when: false/, "a non-zero exit is read by the assertion, not failed by the command");
 });
@@ -94,4 +96,29 @@ test("the CLI carries `fleet status`: it is not the usage line, and a control pl
   assert.equal(status.stdout, "");
   assert.equal(status.status, 1);
   assert.match(status.stderr.split("\n")[0]!, /A11Y_CONTROL_HOST/);
+});
+
+/** The play's own `that` for the status read-back, evaluated by Ansible against a given answer: true when the assertion holds. */
+function readBackHolds(status: { rc: number; stderr: string; stdout: string }): boolean {
+  const conditions = [...TASKS.slice(TASKS.indexOf("It carries the status command")).matchAll(/^\s+- (.+)$/gm)].slice(0, 2).map((match) => match[1]!.replace(/^"(.*)"$/, "$1"));
+  const dir = mkdtempSync(join(tmpdir(), "fleet-readback-"));
+  try {
+    const playbook = join(dir, "p.yml");
+    writeFileSync(playbook, JSON.stringify([{ hosts: "localhost", connection: "local", gather_facts: false, vars: { fleet_cli_status: status },
+      tasks: [{ name: "assert", "ansible.builtin.assert": { that: conditions } }] }]));
+    const run = spawnSync("ansible-playbook", [playbook], { encoding: "utf8", env: { ...process.env, ANSIBLE_LOCAL_TEMP: join(dir, "tmp"), ANSIBLE_HOME: dir, HOME: dir } });
+    return run.status === 0;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+const hasAnsible = spawnSync("ansible-playbook", ["--version"]).status === 0;
+
+test("the read-back assertion, run by Ansible: a list passes, a string, mapping, number or missing boxAlerts fails, and the usage line fails", { skip: !hasAnsible && "ansible-playbook is not installed" }, () => {
+  const answer = (boxAlerts: unknown) => ({ rc: 0, stderr: "", stdout: JSON.stringify({ boxAlerts }) });
+  assert.equal(readBackHolds(answer([])), true);
+  assert.equal(readBackHolds(answer([{ box: "a11y-worker-2" }])), true);
+  for (const bad of ["bad", { a: 1 }, 3, null]) assert.equal(readBackHolds(answer(bad)), false, JSON.stringify(bad));
+  assert.equal(readBackHolds({ rc: 0, stderr: "", stdout: "{}" }), false);
+  assert.equal(readBackHolds({ rc: 2, stderr: "usage: fleet capture submit ...", stdout: "" }), false);
+  assert.equal(readBackHolds({ rc: 1, stderr: "the box record is 30 h old", stdout: "" }), true, "another refusal is shown, not failed");
 });
