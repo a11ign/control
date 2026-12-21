@@ -8,7 +8,7 @@ import { statusCommand } from "./command.ts";
 import { boxStatusOf } from "./remote.ts";
 import type { Reading } from "./remote.ts";
 
-const isObject = (value: unknown): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const boxOf = (value: unknown): string | null => {
   if (typeof value === "string") return value.trim() === "" ? null : value.trim();
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? String(value) : null;

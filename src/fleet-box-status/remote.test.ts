@@ -15,7 +15,7 @@ const HOUR = 3_600_000;
 const never = { offBuildSince: null, offBuildFields: [] as never[] };
 
 /** A reading as `fleetStatus` builds it: the record's `since` report over the live rows and drift. */
-function reading(read: SinceRead, states: Record<string, string>, differences: { box: string; field: "Edge" }[] = [], unreadable: string | null = null, now = after(0)): Reading {
+function reading(read: SinceRead, states: Record<string, string>, { differences = [], unreadable = null, now = after(0) }: { differences?: { box: string; field: "Edge" }[]; unreadable?: string | null; now?: Date } = {}): Reading {
   const live = { rows: Object.entries(states).map(([name, state]) => ({ name, state })), drift: { unreadable, differences } };
   return { since: sinceReport(read, live, now), drift: { unreadable } };
 }
@@ -29,7 +29,7 @@ test("24 h unreachable and 2 h off the build: over and under both thresholds", (
   };
   const states = { "a11y-worker-3": "unreachable", "a11y-worker-12": "ready" };
   const diff = [{ box: "a11y-worker-12", field: "Edge" as const }];
-  const at = (ms: number) => { const now = after(ms); return alertsAt(reading(recordOf(boxes, now), states, diff, null, now), now).map((a) => `${a.box} ${a.condition}`); };
+  const at = (ms: number) => { const now = after(ms); return alertsAt(reading(recordOf(boxes, now), states, { differences: diff, now }), now).map((a) => `${a.box} ${a.condition}`); };
   assert.deepEqual(at(OFF_BUILD_OVERDUE_MS), []);
   assert.deepEqual(at(OFF_BUILD_OVERDUE_MS + 1), ["a11y-worker-12 off-build"]);
   assert.deepEqual(at(UNREACHABLE_OVERDUE_MS), ["a11y-worker-12 off-build"]);
@@ -39,20 +39,20 @@ test("24 h unreachable and 2 h off the build: over and under both thresholds", (
 test("a box that is unreachable and also carries an off-build time is listed once, as unreachable", () => {
   const now = after(30 * HOUR);
   const boxes: SinceRecord["boxes"] = { "a11y-worker-2": { unreachableSince: T0.toISOString(), offBuildSince: T0.toISOString(), offBuildFields: ["NVDA"] } };
-  const alerts = alertsAt(reading(recordOf(boxes, now), { "a11y-worker-2": "unreachable" }, [], null, now), now);
+  const alerts = alertsAt(reading(recordOf(boxes, now), { "a11y-worker-2": "unreachable" }, { now }), now);
   assert.deepEqual(alerts, [{ box: "a11y-worker-2", condition: "unreachable", since: T0.toISOString() }]);
 });
 
 test("a box that has recovered is not listed", () => {
   const now = after(30 * HOUR);
   const boxes: SinceRecord["boxes"] = { "a11y-worker-2": { unreachableSince: T0.toISOString(), ...never } };
-  assert.deepEqual(alertsAt(reading(recordOf(boxes, now), { "a11y-worker-2": "ready" }, [], null, now), now), []);
+  assert.deepEqual(alertsAt(reading(recordOf(boxes, now), { "a11y-worker-2": "ready" }, { now }), now), []);
 });
 
 test("the answer carries the read time and the sweep's time, and no address", () => {
   const now = after(30 * HOUR);
   const boxes: SinceRecord["boxes"] = { "a11y-worker-2": { unreachableSince: T0.toISOString(), ...never } };
-  const result = boxStatusOf(reading(recordOf(boxes, now), { "a11y-worker-2  192.168.1.50": "unreachable" }, [], null, now), now);
+  const result = boxStatusOf(reading(recordOf(boxes, now), { "a11y-worker-2  192.168.1.50": "unreachable" }, { now }), now);
   const answer = JSON.parse(result.stdout);
   assert.equal(result.code, 0);
   assert.deepEqual([answer.readAt, answer.sweptAt], [now.toISOString(), now.toISOString()]);
@@ -64,7 +64,7 @@ const REFUSALS: [string, Reading, RegExp][] = [
   ["no sweep has run", reading({ missing: true }, {}), /no sweep has run yet/],
   ["the record is unreadable", reading({ unreadable: "the sweep record is not JSON" }, {}), /not JSON/],
   ["the record is older than the sweep's stale limit", reading(recordOf({}, new Date(T0.getTime() - SWEEP_STALE_MS - 1)), {}), /a11y-fleet-sweep\.timer is not running/],
-  ["the manifest could not be read", reading(recordOf({}), {}, [], "deploy-pins.json is missing"), /deploy-pins\.json is missing/],
+  ["the manifest could not be read", reading(recordOf({}), {}, { unreadable: "deploy-pins.json is missing" }), /deploy-pins\.json is missing/],
 ];
 for (const [name, r, why] of REFUSALS) {
   test(`${name}: exit 1, empty stdout, one line on stderr`, () => {

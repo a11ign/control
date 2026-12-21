@@ -78,7 +78,7 @@ test("the real client, started as a process through the control plane's ssh rout
     assert.deepEqual(JSON.parse(json.stdout), ANSWER);
     const table = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", env, timeout: 60_000 });
     assert.equal(table.status, 0, table.stderr);
-    assert.match(table.stdout, /^a11y-worker-2  unreachable/);
+    assert.match(table.stdout, /^a11y-worker-2 {2}unreachable/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
