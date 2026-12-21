@@ -233,7 +233,7 @@ const isDevOnly = (name: string, lock: Lockfile) =>
 const KNOWN_LEAK_EDGE = { from: "@a11ign/screenreader-fleet", to: "@a11ign/toolchain" };
 const KNOWN_LEAK_LAYER_PINS: Record<string, string> = {
   "@a11ign/screenreader-fleet": "0.11.0",
-  "@a11ign/screenreader-worker": "0.23.8",
+  "@a11ign/screenreader-worker": "0.23.11",
 };
 /** Third-party names that arrive only through the leak (the runner's and the compiler's own dependencies). Not approved for anywhere else. */
 const KNOWN_LEAK_THIRD_PARTY: Record<string, string> = {
