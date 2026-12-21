@@ -135,12 +135,13 @@ the manifest to catch up with it, or decide what becomes of the box), a freeze t
 manifest by revision only (`/health` reports no revision) is refused by `patch.yml` when its turn comes, not by the gates. Defender's signatures are refreshed on every box, every run; they are not
 a manifest field and not part of the closing read.
 
-**Between upgrades the boxes are watched, and re-frozen.** `fleet:freeze-schedule` installs two control-plane timers (read them with `systemctl list-timers 'a11y-fleet-*'` on the control host):
+**Between upgrades the boxes are watched, and re-frozen.** `fleet:freeze-schedule` installs two control-plane timers, and `fleet-sweep-schedule.yml` a third (read them with `systemctl list-timers 'a11y-fleet-*'` on the control host):
 
 | timer | runs | what it does |
 |---|---|---|
 | `a11y-fleet-drift.timer` | hourly | `src/fleet-drift.ts --record`: reads every box's Windows build, Edge, NVDA and worker code against the manifest and writes `runs/fleet-drift.json`. **Read-only.** A box that is asleep is unread, not a difference. `fleet:watch` mirrors the record for the chairman's announcement channel. |
 | `a11y-fleet-freeze-daily.timer` | daily | `freeze.yml` on every reachable box: the freeze levers, then the Copilot eviction (`copilot.yml`), idempotent, no installs. Names the boxes it could not reach, so a box that was off is frozen, and loses the apps, the next day it is awake; an app it had to remove is recorded as a put-back and fails that run; `runs/fleet-freeze-last-run.json` is the record. |
+| `a11y-fleet-sweep.timer` | every 15 minutes (:05, :20, :35, :50) | `src/fleet-sweep.ts` (`fleet-sweep-schedule.yml`): a sweep runs when none has, the last is a day old, or a fleet job ended since. It wakes silent boxes, reads the fleet and writes `/var/lib/a11y-fleet-sweep/since.json`, the since-record behind `fleet:status` and `fleet status --json` (`boxAlerts`, A11-784). Installs nothing on a box. |
 
 `pnpm run fleet:status` and `pnpm run fleet:drift` exit 3 on any difference from the manifest, and a box that differs is out of capture: `lab:job` reads the workers it needs just before it dispatches and leaves a
 drifting one out of a whole-fleet pool (a job that names one is refused). The idle-off timer powers workers off and the drift check never wakes one, so a box seen off the manifest that then sleeps keeps its last
