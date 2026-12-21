@@ -3667,5 +3667,38 @@
         ]
       }
     }
+  },
+  "page18135": {
+    "page": "http://192.168.1.108:18135/search/",
+    "decision": "Owner (Claude, delegated by the chairman), 13:25, on control#195: the plan's `of 20` bar for 18135 is superseded by my 12:45 decision; the gate bar is self-agreement >=99.5% overall, >=98% focusOrder, and 18135 reading `of 30` in both passes. (12:45: the afterReload 331 vs atLoad 244 difference on 18135 is not a criterion: an infinite feed loads more items after a reload, which is page state, not the worker disagreeing with itself.) https://linear.app/a11ign/issue/A11-793/chorefleet-gate-pin-and-roll-out-worker-v02311-infinite-feed-sweeps",
+    "setSize": "of 30",
+    "stops": {
+      "pass1": [
+        "Beijing Urban Design Studio, document, focused, read only, 1 of 30, \ufffc",
+        "Physics III: Vibrations and Waves, document, focused, read only, 2 of 30, \ufffc",
+        "A Gentle Introduction to Programming Using Python, document, focused, read only, 3 of 30, \ufffc",
+        "Proseminar in Manufacturing, document, focused, read only, 4 of 30, \ufffc",
+        "Dynamic Optimization and Economic Applications (Recursive Methods), document, focused, read only, 5 of 30, \ufffc",
+        "Special Topics at Edgerton Center:Developing World Prosthetics, document, focused, read only, 6 of 30, \ufffc",
+        "Unified Engineering I, II, III, and IV, document, focused, read only, 7 of 30, \ufffc",
+        "Major English Novels, document, focused, read only, 8 of 30, \ufffc",
+        "Advanced Igneous Petrology, document, focused, read only, 9 of 30, \ufffc",
+        "Acoustics of Speech and Hearing, document, focused, read only, 10 of 30, \ufffc",
+        "Beijing Urban Design Studio, document, focused, read only, 11 of 30, \ufffc"
+      ],
+      "pass2": [
+        "Beijing Urban Design Studio, document, focused, read only, 1 of 30, \ufffc",
+        "Physics III: Vibrations and Waves, document, focused, read only, 2 of 30, \ufffc",
+        "A Gentle Introduction to Programming Using Python, document, focused, read only, 3 of 30, \ufffc",
+        "Proseminar in Manufacturing, document, focused, read only, 4 of 30, \ufffc",
+        "Dynamic Optimization and Economic Applications (Recursive Methods), document, focused, read only, 5 of 30, \ufffc",
+        "Special Topics at Edgerton Center:Developing World Prosthetics, document, focused, read only, 6 of 30, \ufffc",
+        "Unified Engineering I, II, III, and IV, document, focused, read only, 7 of 30, \ufffc",
+        "Major English Novels, document, focused, read only, 8 of 30, \ufffc",
+        "Advanced Igneous Petrology, document, focused, read only, 9 of 30, \ufffc",
+        "Acoustics of Speech and Hearing, document, focused, read only, 10 of 30, \ufffc",
+        "Beijing Urban Design Studio, document, focused, read only, 11 of 30, \ufffc"
+      ]
+    }
   }
 }
