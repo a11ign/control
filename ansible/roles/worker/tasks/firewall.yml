@@ -84,3 +84,78 @@
 # enough: the versioned folders (`1.3.299.15\`, `1.3.303.7\`) hold copies of the same image, and which ones exist differs per box. The freeze lays one outbound
 # block rule for each updater binary it discovers, and runs on every provision AND daily, so a binary an Edge install brings is blocked by the next run
 # instead of by a provision someone remembers to run. This file keeps the worker's own inbound rules. `edge-updater-firewall.test.ts` holds the freeze's rules.
+
+- name: Read back that nothing lets the network reach NVDA's relay
+  # guidepup 0.31.0's NVDA relay listens on ALL interfaces, on TCP 6837, with publicly known credentials (GHSA-pgj9-93hp-rgjq). What keeps the
+  # network out is Windows' default inbound block, and nothing of ours declared that: a profile switched off, a changed default, or an allow rule
+  # for NVDA would have gone unnoticed (A11-802, A11-803). This task reads, and fails when one of those holds.
+  #
+  # THERE IS NO BLOCK RULE FOR 6837, AND THERE IS NOT MEANT TO BE ONE HERE. An inbound block for TCP 6837 on every remote address was tried on one
+  # box (A11-803): capture failed 2 of 2 times with it and passed without it. The reason is NOT known. Do not read this file as saying the worker's
+  # own use of the relay is unaffected by such a rule, because the test showed the opposite, and do not take a guess at the cause for a finding.
+  # The lasting fix is a guidepup version whose relay listens on loopback only.
+  #
+  # It CHANGES NOTHING: it never writes a profile or a rule. A profile that is off or allows inbound is reported and left alone, because "fixing" one
+  # over the same channel we manage the box by could cut our own access. A person decides that.
+  #
+  # It reads -PolicyStore ActiveStore, the EFFECTIVE state: the persistent store says NotConfigured on a healthy box. It is the LAST task in this file,
+  # so a fault never stops the worker port and SSH rules from being laid, and all faults are collected before it fails. A read that did not complete
+  # is a fault too, because our own SSH and worker port rules always exist: an empty list means the read failed, not that the box is clean.
+  # The port stays a literal here, and not in defaults/main.yml: that file is hashed into provisionRevision.
+  become: true
+  when: not ansible_check_mode
+  changed_when: false
+  tags: [firewall_readback]
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop' # F5err
+      $Ansible.Changed = $false
+      $relayPort = 6837
+      $faults = New-Object System.Collections.Generic.List[string]
+      function Test-HoldsPort($localPort, [int]$port) {
+        foreach ($item in @($localPort)) {
+          foreach ($part in ("$item" -split '[,\s]+')) {
+            if ($part -match '^(\d+)$' -and [int]$Matches[1] -eq $port) { return $true }
+            if ($part -match '^(\d+)-(\d+)$' -and [int]$Matches[1] -le $port -and $port -le [int]$Matches[2]) { return $true }
+          }
+        }
+        return $false
+      }
+      function Test-IsAny($value) {
+        $items = @($value | ForEach-Object { "$_".Trim() })
+        return ($items.Count -gt 0) -and (@($items | Where-Object { $_ -ne 'Any' }).Count -eq 0)
+      }
+      try {
+        $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -Profile Domain, Private, Public)
+        if ($profiles.Count -ne 3) { $faults.Add("the read was incomplete: $($profiles.Count) firewall profiles came back, not three") } # F5b
+        foreach ($p in $profiles) {
+          if ("$($p.Enabled)" -ne 'True') { $faults.Add("the $($p.Name) profile is not enabled") } # F1
+          if ("$($p.DefaultInboundAction)" -ne 'Block') { $faults.Add("the $($p.Name) profile's effective default inbound action is $($p.DefaultInboundAction), not Block") } # F2
+        }
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Allow -Enabled True)
+        if ($rules.Count -eq 0) { $faults.Add('the read was incomplete: no enabled inbound allow rule came back, and our own always exist') } # F5c
+        foreach ($rule in $rules) {
+          $port = @($rule | Get-NetFirewallPortFilter)[0]
+          $app = @($rule | Get-NetFirewallApplicationFilter)[0]
+          $address = @($rule | Get-NetFirewallAddressFilter)[0]
+          if ($null -eq $port -or $null -eq $app -or $null -eq $address) { $faults.Add("the read was incomplete: a port, application or address filter did not come back for '$($rule.DisplayName)'") } # F5f
+          $protocol = "$($port.Protocol)"
+          $tcp = $protocol -in 'TCP', '6', 'Any'
+          $program = "$($app.Program)"
+          $anyProgram = $program.Trim() -eq '' -or $program.Trim() -eq 'Any'
+          $packaged = "$($app.Package)".Trim() -notin '', 'Any'
+          # Windows' own rules for app packages ("<package family>S-<owner SID>-In-Allow-ServerCapability") read as any port and any program with an EMPTY Package here, and are
+          # owned by an account: the package binding is not in the filter the cmdlet reads. Only that whole shape is let through, an owner and that exact name.
+          $packageRule = ("$($rule.Owner)".Trim() -ne '') -and ("$($rule.Name)" -match '^[A-Za-z0-9.]+_[a-z0-9]{13}S-1-5(-\d+)+-In-Allow-ServerCapability$') # Fpkg
+          $what = "'$($rule.DisplayName)' (protocol $protocol, port $(@($port.LocalPort) -join ','), program '$program', profile $($rule.Profile), remote $(@($address.RemoteAddress) -join ','))"
+          if ($tcp -and (Test-HoldsPort $port.LocalPort $relayPort)) { $faults.Add("an enabled inbound allow rule admits TCP ${relayPort}: $what") } # F3
+          if ($tcp -and (Test-IsAny $port.LocalPort) -and $anyProgram -and -not $packaged -and -not $packageRule) { $faults.Add("an enabled inbound allow rule admits TCP on any port for any program, so it admits NVDA's relay: $what") } # F3any
+          if ($program -like '*nvda*') { $faults.Add("an enabled inbound allow rule is for NVDA's program: $what") } # F4
+        }
+      } catch {
+        $faults.Add("the read was incomplete: $($_.Exception.Message)") # F5err
+      }
+      if ($faults.Count -gt 0) {
+        throw ("NVDA relay firewall read-back failed; nothing was changed: " + ($faults -join '; '))
+      }
+      'Every firewall profile is on and blocks inbound by default, and no enabled inbound allow rule admits TCP 6837 or NVDA.'
