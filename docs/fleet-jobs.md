@@ -144,6 +144,23 @@ pnpm run fleet -- job recapture fj-20261025T085815Z-315a1b --cases form-error-si
 
 `cancel` stops the service sending the job pages. A capture already on a box ends, because the worker has no abort route, and its record is kept. Cancelling a job that has ended is refused, naming its state.
 
+## `fleet status`: the box record, as the board reads it (A11-784)
+
+```bash
+fleet status --json     # { "readAt": "<ISO>", "sweptAt": "<ISO>", "boxAlerts": [ { "box": "a11y-worker-2", "condition": "unreachable", "since": "<ISO>" } ] }
+fleet status            # one line per listed box (name, condition, hours, since), or `no box is over its threshold`, then `swept <ISO>`
+```
+
+The board runs `fleet status --json` every hour. `boxAlerts` holds one entry per box: `unreachable` for more than 24 h, or ready but off `deploy-pins.json` for more than 2 h, from the since-record the sweep timer (`a11y-fleet-sweep.timer`) keeps in `/var/lib/a11y-fleet-sweep/since.json`. The thresholds are applied once, in `src/fleet-since.ts`, so `fleet status` and `pnpm run fleet:status` cannot disagree about a box. The command only reads: it wakes no box and never writes the record. The compare runs on the control plane, in `/root/control`, the tree the sweep uses.
+
+| exit | meaning |
+|---|---|
+| 0 | the record was read, with alerts or none (the board rejects any other code, so alerts never change it) |
+| 1 | the record could not be read: the control plane did not answer within 25 s, the record is missing, unreadable or older than 26 h (the timer is not running), or the answer was cut. One line on stderr says why; stdout is empty |
+| 2 | an unknown flag |
+
+Real output, 2026-12-21 (installed on the agents host by `fleet-cli-agents-install.yml`, exit 0, 4.1 s): `boxAlerts` was empty. The first sweep ran at 01:10:18Z, and it saw a11y-worker-2 to 5 unreachable, so each is listed `unreachable` from 2026-12-22T01:10Z; no earlier time was recorded, and none is invented. a11y-worker-10 to 16 were first seen off the build at the same sweep and are listed `off-build` from 03:10Z the same day, if still off it. A box that has come back is absent.
+
 ## Where the results are
 
 `control:/var/lib/a11y-fleet-jobs/<job ID>/results/`, one record per page and pass (`<page>-<hash>.p<pass>.json`; for a job of cases, `<case id>.a<attempt>.json`, the shape `fleet_capture.mjs` writes: `{ capturedAt, worker, status, capture }`, naming the worker and never its address) and `manifest.json`: the pages, the label, the capture body, the freeze, the pinned versions from `deploy-pins.json`, each box with its worker code, Windows build, Edge and NVDA as its `/health` reported them when the job began, whether the boxes agree on the fields that must match (recorded; it does not refuse the job), the boxes dropped and why, and every capture with its file, box, pass, status and times. `fleet job fetch` copies the directory to the agents host.
