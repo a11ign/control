@@ -1,6 +1,8 @@
 import { resolveDispatch } from "../fleet-dispatch.ts";
 import type { DispatchRequest } from "../fleet-dispatch.ts";
 import { readControlPlaneFleet } from "../control-plane-fleet.ts";
+import type { FleetWorker } from "../control-plane-fleet.ts";
+import { leaveOutParked } from "../fleet-parked.ts";
 import { wakeFailed, wakeFleet, wakeReportLine } from "../fleet-wake.ts";
 import type { WakeTarget } from "../fleet-wake.ts";
 import type { Box, BoxRequest } from "./types.ts";
@@ -16,11 +18,13 @@ export interface BoxResolver {
   /** `claimed` are the boxes other jobs hold; a count or `ready` is chosen from the rest. */
   choose(request: BoxRequest, claimed: ReadonlySet<string>): Promise<Choose>;
   locate(names: string[]): Promise<{ found: Box[]; missing: string[] }>;
+  /** One line for each of `names` that is parked (A11-825): a job that names one fails now, since waiting cannot change the answer. */
+  parked(names: string[]): Promise<string[]>;
   /** Every box the inventory names, for a submit to check a named box against. */
   known(): Promise<string[]>;
 }
 
-type Inventory = () => { name: string; url: string; mac?: string }[];
+type Inventory = () => FleetWorker[];
 
 const targetOf = (box: { name: string; url: string; mac?: string }): WakeTarget =>
   ({ name: box.name, host: new URL(box.url).hostname, mac: box.mac ?? null });
@@ -30,6 +34,8 @@ export function inventoryResolver({ inventory = readInventory, log = () => {} }:
   return {
     async known() { return inventory().map((box) => box.name); },
 
+    async parked(names) { return leaveOutParked(inventory().filter((box) => names.includes(box.name))).skipped; },
+
     async locate(names) {
       const all = inventory();
       const found = names.flatMap((name) => { const box = all.find((b) => b.name === name); return box ? [{ name, url: box.url }] : []; });
@@ -37,10 +43,11 @@ export function inventoryResolver({ inventory = readInventory, log = () => {} }:
     },
 
     async choose(request, claimed) {
-      const all = inventory().filter((box) => !claimed.has(box.name));
+      // A parked box is never chosen by `ready` or a count, even one that answers: it is behind the manifest until a person unparks it.
+      const all = leaveOutParked(inventory()).usable.filter((box) => !claimed.has(box.name));
       if (request.kind === "named") return chooseNamed(request.names, all, log);
       const asked: DispatchRequest = request.kind === "ready" ? "ready" : request.count;
-      if (!all.length) return { refusal: "every box in the inventory is held by another job" };
+      if (!all.length) return { refusal: "every box in the inventory is held by another job, or parked" };
       const choice = await resolveDispatch({ request: asked, pool: all.map(targetOf) }, { log });
       if (choice.refusal !== null) return { refusal: choice.refusal };
       if (!choice.chosen.length) return { refusal: choice.notes.join(" ") || "no box is ready" };

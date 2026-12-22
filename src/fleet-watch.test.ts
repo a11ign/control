@@ -1,6 +1,6 @@
 // no-token: gh -- every test below drives pure functions or `watch()` with an injected `getStatus`/
-// `read`/`write`; none of them calls `main()`, so fleet-watch.ts's own `execFileSync("gh", ...)` (only
-// reached from `main()` under `--post`) is never exercised here.
+// `read`/`write`; the one test that calls `runTick` injects its `comment`, so fleet-watch.ts's own
+// `execFileSync("gh", ...)` is never exercised here.
 //
 // #1815: "the fleet is the org's scarcest resource and the only major subsystem with no eyes on it."
 // Every test below is fixture-driven -- a fake `fleetStatus`, a fake clock, an in-memory `read`/`write` --
@@ -14,9 +14,9 @@ import { fileURLToPath } from "node:url";
 import {
   readState, writeState, advance, overdue, watchBody, watch, advanceCaptures, DEFAULT_THRESHOLD_MS,
   offFleetLines, offFleetBody, watchFleet, DEFAULT_OFF_FLEET_STATE_PATH, fleetLockLines,
-  unitDriftTick, unitDriftBody, exitCodeFor, EXIT, UNREAD,
+  unitDriftTick, unitDriftBody, installServerBody, exitCodeFor, EXIT, UNREAD,
   FLEET_DRIFT_MIRROR_PATH, mirrorFleetDriftRecord, readFleetDriftRecord, mirrorDriftOrSay,
-  withUseTick, useReading, useBody, postUseOnce, readCapturesState, MIN_USE_TICKS, USE_RESERVATION_MAX_MS, pidAlive, type CapturesState,
+  runTick, withUseTick, useReading, useBody, postUseOnce, readCapturesState, MIN_USE_TICKS, USE_RESERVATION_MAX_MS, pidAlive, type CapturesState,
   type Drift, type FleetRow as WatchRow, type StatusReader,
 } from "./fleet-watch.ts";
 import { fleetConsistency } from "./worker-fleet-carried.ts";
@@ -649,12 +649,12 @@ test("unit drift: a shipped unit absent from the host is ATTENTION too", () => {
   assert.deepEqual(lines(unitDriftTick(driftReader(withoutTimer)()).found), [`unit-drift: ${TIMER} missing-on-host`]);
 });
 
-test("unit drift: a `not-shipped` unit alone is reported, never raised (a11y-bootstrap.service is on the plane and no playbook ships it)", () => {
-  const tick = unitDriftTick(driftReader({ ...SHIPPED_TEXT, "a11y-bootstrap.service": "[Unit]\n" })());
+test("unit drift: a `not-shipped` unit alone is reported, never raised (a hand-installed unit no playbook ships)", () => {
+  const tick = unitDriftTick(driftReader({ ...SHIPPED_TEXT, "a11y-hand-installed.service": "[Unit]\n" })());
   assert.deepEqual(tick.found, [], "not ATTENTION");
-  assert.deepEqual(tick.notShipped, ["a11y-bootstrap.service"], "and still named");
+  assert.deepEqual(tick.notShipped, ["a11y-hand-installed.service"], "and still named");
   // Negative control: beside a real finding it is still not a line of its own.
-  const beside = unitDriftTick(driftReader({ ...staleService, "a11y-bootstrap.service": "[Unit]\n" })());
+  const beside = unitDriftTick(driftReader({ ...staleService, "a11y-hand-installed.service": "[Unit]\n" })());
   assert.deepEqual(lines(beside.found), [`unit-drift: ${UNIT} differs`]);
 });
 
@@ -668,17 +668,17 @@ test("unit drift: a host that cannot be read is CANNOT_TELL with its reason, and
 
 test("exitCodeFor: an unread host is CANNOT_ASK and never QUIET; a clean read is QUIET; any finding is ATTENTION and outranks it", () => {
   const found = (unitDrift: Partial<Parameters<typeof exitCodeFor>[0]["unitDrift"]>, rest: Partial<Parameters<typeof exitCodeFor>[0]> = {}) =>
-    ({ overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null, ...unitDrift }, buildIncident: NO_INCIDENT_TICK, ...rest });
+    ({ overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null, ...unitDrift }, installServer: { fresh: [], cannotTell: null }, buildIncident: NO_INCIDENT_TICK, ...rest });
   assert.equal(exitCodeFor(found({}), null), EXIT.QUIET, "positive control: nothing to say, host read");
   assert.equal(exitCodeFor(found({ cannotTell: "ssh refused" }), null), EXIT.CANNOT_ASK);
-  assert.equal(exitCodeFor(found({ notShipped: ["a11y-bootstrap.service"] }), null), EXIT.QUIET, "not-shipped alone");
+  assert.equal(exitCodeFor(found({ notShipped: ["a11y-hand-installed.service"] }), null), EXIT.QUIET, "not-shipped alone");
   assert.equal(exitCodeFor(found({ fresh: [`unit-drift: ${UNIT} differs`] }), null), EXIT.ATTENTION);
   assert.equal(exitCodeFor(found({ cannotTell: "ssh refused" }, { offFleet: ["a11y-worker-5: build x (fleet y)"] }), null), EXIT.ATTENTION,
     "a finding that was made stays made");
 });
 
 test("exitCodeFor: an unread auto-off refusal is CANNOT_ASK and never QUIET; a read {} is QUIET; a read refusal is ATTENTION (#4734)", () => {
-  const nothing = { overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null }, buildIncident: NO_INCIDENT_TICK };
+  const nothing = { overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null }, installServer: { fresh: [], cannotTell: null }, buildIncident: NO_INCIDENT_TICK };
   const refusal = { reason: "stale-checkout", detail: "behind main", at: 1 };
   assert.equal(exitCodeFor(nothing, null), EXIT.QUIET, "positive control: the host was read and refused nothing");
   assert.equal(exitCodeFor(nothing, UNREAD), EXIT.CANNOT_ASK);
@@ -945,7 +945,7 @@ test("watchFleet(): with no build-incident seam nothing is claimed (NEGATIVE CON
 });
 
 test("exitCodeFor: a filed build incident is ATTENTION; one that could not be asked is CANNOT_ASK and never QUIET; ATTENTION outranks it", () => {
-  const base = { overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null } };
+  const base = { overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null }, installServer: { fresh: [], cannotTell: null } };
   const incident = (tick: Partial<typeof NO_INCIDENT_TICK>) => ({ ...base, buildIncident: { ...NO_INCIDENT_TICK, ...tick } });
   assert.equal(exitCodeFor(incident({}), null), EXIT.QUIET, "positive control: a clean tick is QUIET");
   assert.equal(exitCodeFor(incident({ fresh: ["filed #9001"] }), null), EXIT.ATTENTION);
@@ -1010,7 +1010,7 @@ test("A11-205: mirrorDriftOrSay answers whether the mirror is fresh, and SAYS wh
 });
 
 test("A11-205: a tick that could not mirror the drift record is CANNOT_ASK and never QUIET; a finding outranks it; the old calls are unchanged", () => {
-  const nothing = { overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null }, buildIncident: NO_INCIDENT_TICK };
+  const nothing = { overdue: [], offFleet: [], unitDrift: { fresh: [], notShipped: [], cannotTell: null }, installServer: { fresh: [], cannotTell: null }, buildIncident: NO_INCIDENT_TICK };
   assert.equal(exitCodeFor(nothing, null, true), EXIT.QUIET, "positive control: mirrored, nothing to say");
   assert.equal(exitCodeFor(nothing, null, false), EXIT.CANNOT_ASK);
   assert.equal(exitCodeFor({ ...nothing, offFleet: ["a11y-worker-5: build x (fleet y)"] }, null, false), EXIT.ATTENTION);
@@ -1021,4 +1021,74 @@ test("A11-205: the patch window is no longer read: no state path, no run record,
   const source = readFileSync(fileURLToPath(new URL("./fleet-watch.ts", import.meta.url)), "utf8");
   assert.doesNotMatch(source, /patch-window-missed|PATCH_RUN_PATH|fleet-patch-last-run|patchWindowMissed/);
   assert.match(source, /export const FLEET_DRIFT_MIRROR_PATH/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A11-827: the hourly tick asks the install server what it serves.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const STALE_PINS_LINE = "install-server: deploy-pins.json missing";
+const staleServer = async () => ({ verdict: "DRIFT", findings: [{ file: "deploy-pins.json", kind: "missing" }] });
+const cleanServer = async () => ({ verdict: "CLEAN", findings: [] });
+const unreadServer = async () => ({ verdict: "CANNOT_TELL", findings: [], reason: "gh: HTTP 502" });
+
+test("watchFleet(): a stale install server is raised once, carried through an unread tick, and dropped when clean", async () => {
+  const store = memoryStore();
+  const quiet = reading([boxRow(2)], {});
+  const tick = (installServer: typeof staleServer | typeof cleanServer | typeof unreadServer, at: number) => offFleetRun(store, { installServer })(quiet, at);
+  const first = await tick(staleServer, 1_000);
+  assert.deepEqual(first.installServer.fresh, [STALE_PINS_LINE]);
+  assert.deepEqual(first.offFleet, [], "not an off-fleet box line: it has its own heading");
+  assert.equal(exitCodeFor(first, null), EXIT.ATTENTION);
+  assert.deepEqual((await tick(staleServer, 2_000)).installServer.fresh, [], "not raised twice");
+  const said: string[] = [];
+  const spy = console.error; console.error = (message: string) => { said.push(message); };
+  try {
+    const unread = await tick(unreadServer, 3_000);
+    assert.equal(exitCodeFor(unread, null), EXIT.CANNOT_ASK, "an unread tick is never QUIET");
+    const thrown = await offFleetRun(store, { installServer: async () => { throw new Error("boom"); } })(quiet, 3_500);
+    assert.equal(thrown.installServer.cannotTell, "boom");
+  } finally { console.error = spy; }
+  assert.match(said.join("\n"), /CANNOT READ the install server: gh: HTTP 502/);
+  await offFleetRun(store)(quiet, 3_700);
+  assert.deepEqual(readState(DEFAULT_OFF_FLEET_STATE_PATH, store.read), { [STALE_PINS_LINE]: 1_000 }, "carried, unread or unasked, with its first-seen time");
+  await tick(cleanServer, 4_000);
+  assert.deepEqual(readState(DEFAULT_OFF_FLEET_STATE_PATH, store.read), {}, "a clean reading clears it");
+});
+
+test("installServerBody names each file and kind and the live-reading command", () => {
+  const body = installServerBody([STALE_PINS_LINE]);
+  assert.match(body, /^- deploy-pins\.json missing$/m);
+  assert.match(body, /install-server-drift\.ts/);
+});
+
+/** The command's own run with its live install-server wiring, over a server that answers 404 to everything, and no fleet, ssh or GitHub behind the rest. */
+async function runCommand(argv: string[]) {
+  const comments: string[] = [];
+  const asked: string[] = [];
+  const logged: string[] = [];
+  const spy = console.log; console.log = (message: string) => { logged.push(message); };
+  try {
+    const exit = await runTick(argv, {
+      watch: { getStatus: async () => reading([boxRow(2)], {}), now: () => 1_000, ...memoryStore(), unitDrift: undefined, fleetLock: undefined, buildIncident: undefined },
+      installReaders: {
+        served: async (file) => { asked.push(file); return { status: 404, body: Buffer.from("") }; },
+        fromMain: () => Buffer.from(""),
+        wait: async () => undefined,
+      },
+      readRefusal: () => null, mirrorDrift: () => true, dailyUse: () => undefined, comment: (body) => { comments.push(body); },
+    });
+    return { exit, asked, comments, logged: logged.join("\n") };
+  } finally { console.log = spy; }
+}
+
+test("A11-827: the command's own run asks the install server and comments what it found, exit 1", async () => {
+  const posting = await runCommand(["--post"]);
+  assert.ok(posting.asked.includes("deploy-pins.json"), "the server was asked");
+  assert.equal(posting.exit, EXIT.ATTENTION);
+  assert.equal(posting.comments.length, 1);
+  assert.match(posting.comments[0], /^- deploy-pins\.json missing$/m);
+  const dry = await runCommand([]);
+  assert.match(dry.logged, /^- deploy-pins\.json missing$/m, "a dry run says it");
+  assert.deepEqual(dry.comments, [], "and posts nothing");
 });

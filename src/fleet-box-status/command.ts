@@ -7,6 +7,7 @@
  */
 import { parseArgs } from "node:util";
 import type { BoxAlert, BoxStatus } from "./remote.ts";
+import { parkedLines } from "../fleet-parked.ts";
 
 export type StatusReply = { reached: boolean; code: number | null; stdout: string; stderr: string };
 export type StatusDeps = {
@@ -33,12 +34,13 @@ function parsed(stdout: string): BoxStatus | string {
 
 const age = (alert: BoxAlert, readAt: string): string => `${Math.floor((Date.parse(readAt) - Date.parse(alert.since)) / HOUR_MS)} h`;
 
-/** One line per box (name, condition, hours, since), or that none is over its threshold; then the sweep's time. */
+/** One line per box (name, condition, hours, since), or that none is over its threshold; then each parked box and the sweep's time. */
 export function tableOf(status: BoxStatus): string[] {
   const lines = status.boxAlerts.length === 0
     ? ["no box is over its threshold"]
     : status.boxAlerts.map((alert) => `${alert.box}  ${alert.condition}  ${age(alert, status.readAt)}  since ${alert.since}`);
-  return [...lines, `swept ${status.sweptAt}`];
+  // `?? []`: `/root/control` can be a build behind this client, and its answer then has no `parked`.
+  return [...lines, ...parkedLines(status.parked ?? []), `swept ${status.sweptAt}`];
 }
 
 export function statusCommand(args: string[], deps: StatusDeps): number {

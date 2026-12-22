@@ -1,0 +1,33 @@
+[Unit]
+# THE INSTALL SERVER -- A11-827. A new box fetches first-boot.cmd, the bootstrap script, deploy-pins.json and the operator's public key from port 8099 at first
+# logon (`autounattend.xml` in screenreader-fleet). Installed by `install-server.yml`. The hand-installed unit this replaces ran from 2026-08-16 and served no
+# pins manifest, so a box installed with current media stopped with "no pinned Node version".
+#
+# IT FOLLOWS screenreader-fleet's `main` BY ITSELF. `serve-bootstrap.sh` copies the two scripts when it STARTS, so the unit moves its own checkout and restarts
+# every ten minutes (`RuntimeMaxSec`); the gap is seconds (up to a minute while GitHub does not answer) and the media retries each file for five minutes. The
+# leading `-` on the fetch means a GitHub outage serves the last good copy instead of nothing, and `install-server-drift.ts` (on fleet-watch's hourly tick) is what says the copy went stale.
+# deploy-pins.json needs no restart: the script symlinks control's checkout, which the auto-off and drift units move to `main`.
+#
+# IT IS READ-ONLY: Python's `http.server` answers GET and HEAD only, over a private directory of those four files. It serves a PUBLIC key to the LAN.
+Description=a11y: serve the files a new worker fetches at first logon, from screenreader-fleet's main
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/fleet-bootstrap
+ExecStartPre=-/bin/sh -c 'timeout 60 git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main && git merge --ff-only --quiet origin/main'
+ExecStart=/bin/bash /root/fleet-bootstrap/src/provisioning/bare-metal/serve-bootstrap.sh /root/.ssh/a11y-witness_ed25519.pub /root/control/deploy-pins.json 8099
+# Above the fetch's own 60 s limit.
+TimeoutStartSec=90
+RuntimeMaxSec=600
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+# The fetch writes the checkout; nothing else is written outside the private /tmp.
+ReadWritePaths=/root/fleet-bootstrap
+
+[Install]
+WantedBy=multi-user.target

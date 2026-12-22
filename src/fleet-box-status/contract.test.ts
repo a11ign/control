@@ -44,7 +44,7 @@ const overdue = [
   { box: "a11y-worker-2", kind: "unreachable" as const, since: new Date(T0).toISOString(), hours: 30, action: "x" },
   { box: "a11y-worker-9", kind: "off-build" as const, since: new Date(T0 + 3_600_000).toISOString(), hours: 29, action: "y" },
 ];
-const reading = (list: typeof overdue): Reading => ({ since: { sweptAt: NOW.toISOString(), unread: null, overdue: list }, drift: { unreadable: null } });
+const reading = (list: typeof overdue): Reading => ({ since: { sweptAt: NOW.toISOString(), unread: null, overdue: list }, drift: { unreadable: null }, parked: [] });
 
 /** What `fleet status --json` prints: the remote half's answer through the client. */
 function printed(list: typeof overdue): string {
@@ -74,4 +74,13 @@ test("positive control: the reader refuses a renamed field", () => {
   assert.equal(boxRecordOf(renamed), "no-box-alerts");
   const entry = printed(overdue).replace(/"condition"/g, '"kind"');
   assert.equal((boxRecordOf(entry) as { skipped: string[] }).skipped.length, 2);
+});
+
+test("A11-825: the board ignores the parked list, and the client prints one line per parked box", () => {
+  const parked = [{ box: "a11y-worker-2", since: "2026-12-22", reason: "no answer to Wake on LAN", answering: false }];
+  const remote = boxStatusOf({ ...reading([]), parked }, NOW);
+  assert.deepEqual(boxRecordOf(remote.stdout), { alerts: [], skipped: [] });
+  let out = "";
+  statusCommand([], { call: () => ({ reached: true, code: 0, stdout: remote.stdout, stderr: "" }), out: (t) => { out += t; }, err: () => {} });
+  assert.match(out, /^a11y-worker-2 {2}parked since 2026-12-22: no answer to Wake on LAN$/m);
 });

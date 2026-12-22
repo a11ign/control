@@ -42,6 +42,8 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
     why: "Posts the gate's heartbeat. Read-only on the fleet." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/fleet-jobs\/src\/fleet-jobs\/service\.ts$/,
     why: "The fleet job service (A11-243): a long-lived process, not a timer. It sends each worker its own /capture, wakes a box only through fleet-wake as lab:job does, and writes records to its store; it starts no play and names no playbook (src/fleet-jobs/fleet-jobs-unit.test.ts reads its sources). It installs nothing on any box." },
+  { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
+    why: "The install server (A11-827): it serves four files over HTTP to a box that asks, answering GET and HEAD only. It starts nothing on any box." },
   { command: /^\/usr\/bin\/systemd-run --unit=a11y-job-corpus-snapshot /,
     why: "Dispatches the corpus snapshot as a lab job on the lab host. It touches no fleet box." },
 ];
@@ -51,6 +53,8 @@ const ALLOWED_GUARDS: Array<{ command: RegExp; why: string }> = [
   { command: /^-?\/usr\/bin\/systemctl (reset-failed|stop) a11y-job-corpus-snapshot$/, why: "Clears the corpus snapshot's own lab job before it is dispatched again." },
   { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ systemctl list-units [^|]*echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [^|]*fleet-sweep\.ts --play-guard'$|\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
     why: "Follows main with git fetch and merge --ff-only, after asking systemd whether a play is running. It moves control's checkout, never a box." },
+  { command: /^-\/bin\/sh -c 'timeout 60 git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main && git merge --ff-only --quiet origin\/main'$/,
+    why: "The install server follows main before it serves (A11-827). It moves only the server's own checkout, /root/fleet-bootstrap, never a box." },
 ];
 
 type Exec = { key: string; command: string };

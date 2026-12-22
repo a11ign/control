@@ -55,8 +55,8 @@ export const KIND = { DIFFERS: "differs", MISSING: "missing-on-host", NOT_SHIPPE
 
 /**
  * The kinds a clock may call ATTENTION (#4714): a unit that runs other text than the repository ships, or is not
- * installed at all. `not-shipped` is reported and never paged: `a11y-bootstrap.service` is installed on the plane and
- * shipped by no playbook, so counting it would raise the same line forever about something that is not this class.
+ * installed at all. `not-shipped` is reported and never paged: a hand-installed unit that no playbook ships would
+ * raise the same line forever about something that is not this class.
  */
 export const ATTENTION_KINDS: readonly string[] = [KIND.DIFFERS, KIND.MISSING];
 
@@ -188,7 +188,7 @@ export function report({ verdict, findings, reason }: Reading) {
   return `DRIFT: ${findings.length} unit(s)\n${findings.map((f) => `  ${f.kind.padEnd(KIND_COLUMN)} ${f.detail}`).join("\n")}\n`;
 }
 
-export const exitCodeFor = ({ verdict }: Reading) =>
+export const exitCodeFor = ({ verdict }: Pick<Reading, "verdict">) =>
   verdict === VERDICT.CLEAN ? EXIT.QUIET : verdict === VERDICT.DRIFT ? EXIT.ATTENTION : EXIT.CANNOT_ASK;
 
 function main() {

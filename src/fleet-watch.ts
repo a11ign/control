@@ -65,6 +65,12 @@
  * whose expiry has passed is a run that crashed, so `fleet-lock: <operation> stale since <time>` is one line in the same ledger,
  * posted once and dropped when the lock is `none` or taken afresh. An ENDED lock raises nothing: letting go after the grace is its
  * design. A lock that cannot be read is `fleet-lock: unreadable`, never quiet.
+ *
+ * ## An install server that serves a stale copy (A11-827)
+ *
+ * A new box fetches its bootstrap and the pins manifest from the control plane's port 8099, and the copy served there was found four months old with no
+ * manifest in it. The tick asks the port (`install-server-drift`): one `install-server: <file> <kind>` line each, in the same ledger, posted once and
+ * dropped when the file matches again. `CANNOT_TELL` is said on stderr, carries the standing lines and makes a quiet tick `CANNOT_ASK`.
  */
 import { readFileSync, writeFileSync, renameSync, openSync, closeSync, rmSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -83,6 +89,7 @@ import {
 import {
   ATTENTION_KINDS, KIND, VERDICT, checkoutSource, controlUnitDrift, readControlHost, type Reading,
 } from "./control-unit-drift.ts";
+import { installServerDrift, liveReaders, type InstallServerReading, type Readers } from "./install-server-drift.ts";
 
 export const ORG_READING_ISSUE = 928;
 
@@ -831,6 +838,38 @@ export function unitDriftBody(lines: string[]): string {
   ].join("\n");
 }
 
+const INSTALL_SERVER_LINE_PREFIX = "install-server: ";
+
+/** What one tick's reading of the install server adds: lines to raise, and why part of it could not be told (`null` if all could). */
+export type InstallServerTick = { found: Oddity[], cannotTell: string | null };
+
+/** The comment body for install-server lines not posted before. */
+export function installServerBody(lines: string[]): string {
+  return [
+    `**${lines.length} file(s) on the install server are not what \`main\` holds** (A11-827): a box installed now gets them.`,
+    ...lines.map((line) => `- ${line.slice(INSTALL_SERVER_LINE_PREFIX.length)}`),
+    "`node src/install-server-drift.ts` for the live reading; `ansible/install-server.yml` lays the server again.",
+  ].join("\n");
+}
+
+/**
+ * The install-server reading of this tick, and whether the standing lines carry: with no reader nothing is claimed, and a reading that could not look
+ * (all or part) clears nothing. It says why on stderr, as `unitDriftReading` does.
+ */
+async function installServerTick(read: (() => Promise<InstallServerReading>) | undefined): Promise<{ tick: InstallServerTick, carry: boolean }> {
+  if (!read) return { tick: { found: [], cannotTell: null }, carry: true };
+  let reading: InstallServerReading;
+  try {
+    reading = await read();
+  } catch (cause) {
+    reading = { verdict: VERDICT.CANNOT_TELL, findings: [], reason: cause instanceof Error ? cause.message : String(cause) };
+  }
+  const found = reading.findings.map(({ file, kind }) => ({ box: null, line: `${INSTALL_SERVER_LINE_PREFIX}${file} ${kind}` }));
+  const cannotTell = reading.reason ?? null;
+  if (cannotTell !== null) console.error(`CANNOT READ the install server: ${cannotTell}`);
+  return { tick: { found, cannotTell }, carry: cannotTell !== null };
+}
+
 /**
  * Fold one reading of the fleet into the persisted ledger. Exported so `fleet-auto-off.ts` can feed the
  * same ledger from its own 10 s probe: the hourly poll alone never sees a worker that boots, works and is
@@ -850,6 +889,8 @@ export type WatchDeps = {
     thresholdMs?: number; read?: typeof readFileSync; write?: typeof writeFileSync;
     /** The control host's installed units against the shipped ones. Absent: not read this tick, and the ledger's drift lines stand. */
     unitDrift?: () => Reading;
+    /** What the install server serves against `main` (A11-827). Absent: not read this tick, and its lines stand. */
+    installServer?: () => Promise<InstallServerReading>;
     /** The Windows build spread and its one stop-the-line incident (#5026). Absent: not read this tick, and nothing is claimed. */
     buildIncident?: (status: BuildStatus) => BuildIncidentTick;
     /** The fleet lock on the control plane at this tick's clock (see `readFleetLock`). Absent: not read this tick, and the lock line stands. */
@@ -878,25 +919,31 @@ export async function watchFleet(deps: WatchDeps = {}): Promise<WatchFound> {
   const next = advance(status.rows, previous, at);
   writeState(statePath, next, deps.write);
   recordFleetTick(status.rows, { path: deps.capturesPath ?? DEFAULT_CAPTURES_STATE_PATH, at, read: deps.read, write: deps.write });
-  const { offFleet, unitDrift } = recordOffFleet(status, at, deps);
+  const { offFleet, unitDrift, installServer } = recordOffFleet(status, at, deps, await installServerTick(deps.installServer));
   const buildIncident = deps.buildIncident ? deps.buildIncident(status) : NO_INCIDENT_TICK;
-  return { overdue: overdue(status.rows, next, at, thresholdMs), offFleet, unitDrift, buildIncident };
+  return { overdue: overdue(status.rows, next, at, thresholdMs), offFleet, unitDrift, installServer, buildIncident };
 }
 
-/** What one tick found: stuck workers, new off-fleet lines, and the control-plane unit-drift reading (#4714). */
-export type WatchFound = { overdue: OverdueEntry[], offFleet: string[], unitDrift: { fresh: string[], notShipped: string[], cannotTell: string | null }, buildIncident: BuildIncidentTick };
+/** The install-server lines not posted before, and why part of the server could not be told. */
+export type InstallServerFound = { fresh: string[], cannotTell: string | null };
 
-/** The off-fleet and unit-drift lines this tick that were not posted before; the one ledger is read and rewritten here. */
-function recordOffFleet(status: { rows: FleetRow[], mismatches?: Drift[], reportedOnly?: Drift[], browserVersions?: Record<string, string | null> }, at: number, deps: WatchDeps) {
+/** What one tick found: stuck workers, new off-fleet lines, and the control-plane unit-drift (#4714) and install-server (A11-827) readings. */
+export type WatchFound = { overdue: OverdueEntry[], offFleet: string[], unitDrift: { fresh: string[], notShipped: string[], cannotTell: string | null }, installServer: InstallServerFound, buildIncident: BuildIncidentTick };
+
+/** The off-fleet, unit-drift and install-server lines this tick that were not posted before; the one ledger is read and rewritten here. */
+function recordOffFleet(status: { rows: FleetRow[], mismatches?: Drift[], reportedOnly?: Drift[], browserVersions?: Record<string, string | null> }, at: number, deps: WatchDeps,
+  server: Awaited<ReturnType<typeof installServerTick>>) {
   const path = deps.offFleetPath ?? DEFAULT_OFF_FLEET_STATE_PATH;
   const drift = unitDriftReading(deps.unitDrift);
   const lock = fleetLockTick(deps.fleetLock, at);
-  const { state, fresh } = advanceOffFleet([...offFleetLines(status, (deps.edgePin ?? readEdgePin)()), ...drift.tick.found, ...lock.found], readState(path, deps.read),
-    { now: at, keep: carriesEntry(status.rows, { unitDrift: drift.carry, fleetLock: lock.carry }) });
+  const { state, fresh } = advanceOffFleet([...offFleetLines(status, (deps.edgePin ?? readEdgePin)()), ...drift.tick.found, ...server.tick.found, ...lock.found], readState(path, deps.read),
+    { now: at, keep: carriesEntry(status.rows, { unitDrift: drift.carry, installServer: server.carry, fleetLock: lock.carry }) });
   writeState(path, state, deps.writeOffFleet ?? deps.write);
   const isDrift = (line: string) => line.startsWith(UNIT_DRIFT_LINE_PREFIX);
+  const isServer = (line: string) => line.startsWith(INSTALL_SERVER_LINE_PREFIX);
   return {
-    offFleet: fresh.filter((line) => !isDrift(line)),
+    offFleet: fresh.filter((line) => !isDrift(line) && !isServer(line)),
+    installServer: { fresh: fresh.filter(isServer), cannotTell: server.tick.cannotTell },
     unitDrift: { fresh: fresh.filter(isDrift), notShipped: drift.tick.notShipped, cannotTell: drift.tick.cannotTell },
   };
 }
@@ -954,11 +1001,12 @@ function boxOfLine(line: string): string {
   return prefix ? line.slice(prefix.length).split(" ")[0] : line.split(": ")[0];
 }
 
-/** Entries about a box that did not answer, or about the control host's units or the fleet lock that could not be read, are not cleared by silence. */
-function carriesEntry(rows: FleetRow[], carry: { unitDrift: boolean, fleetLock: boolean }): (line: string) => boolean {
+/** Entries about a box that did not answer, or about the control host's units, the install server or the fleet lock that could not be read, are not cleared by silence. */
+function carriesEntry(rows: FleetRow[], carry: { unitDrift: boolean, installServer: boolean, fleetLock: boolean }): (line: string) => boolean {
   const asleep = new Set(rows.filter((row) => row.state === "unreachable").map((row) => workerKey(row.name)));
   return (line) => asleep.has(boxOfLine(line))
     || (carry.unitDrift && line.startsWith(UNIT_DRIFT_LINE_PREFIX))
+    || (carry.installServer && line.startsWith(INSTALL_SERVER_LINE_PREFIX))
     || (carry.fleetLock && line.startsWith(FLEET_LOCK_LINE_PREFIX));
 }
 
@@ -983,20 +1031,28 @@ export function readRefusalOrSay({ readState, path, now = Date.now }: { readStat
 }
 
 /**
- * ATTENTION when this tick has anything new to say. Otherwise QUIET -- unless the control host's units could not be read,
+ * ATTENTION when this tick has anything new to say. Otherwise QUIET -- unless the control host's units or its install server could not be read,
  * or its auto-off refusal could not be read (#4734), which is `CANNOT_ASK` and never QUIET (#4714): an unread host is not a clean one. ATTENTION outranks it, because a
  * finding that was made stays made whatever the host will not say about the rest.
  */
 export function exitCodeFor(found: WatchFound, refusal: AutoOffReading, driftMirrored = true): number {
   const refused = refusal !== null && refusal !== UNREAD;
-  const attention = found.overdue.length > 0 || found.offFleet.length > 0 || found.unitDrift.fresh.length > 0 || found.buildIncident.fresh.length > 0 || refused;
+  const attention = found.overdue.length > 0 || found.offFleet.length > 0 || found.unitDrift.fresh.length > 0 || found.installServer.fresh.length > 0 || found.buildIncident.fresh.length > 0 || refused;
   if (attention) return EXIT.ATTENTION;
-  const unread = found.unitDrift.cannotTell !== null || found.buildIncident.cannotAsk !== null || refusal === UNREAD || !driftMirrored;
+  const unread = found.unitDrift.cannotTell !== null || found.installServer.cannotTell !== null || found.buildIncident.cannotAsk !== null || refusal === UNREAD || !driftMirrored;
   return unread ? EXIT.CANNOT_ASK : EXIT.QUIET;
 }
 
 /** The tick's own reader of the control host's units: the host through ssh, the playbooks and unit files from this checkout. */
 const readUnitDrift = () => controlUnitDrift({ readHost: readControlHost, ...checkoutSource });
+
+/** Every heading that has something new this tick, in one comment. */
+function attentionBody({ overdue: stuck, offFleet, unitDrift, installServer, buildIncident }: WatchFound, refusal: AutoOffReading): string {
+  return [stuck.length ? watchBody(stuck) : null, offFleet.length ? offFleetBody(offFleet) : null,
+    unitDrift.fresh.length ? unitDriftBody(unitDrift.fresh) : null, installServer.fresh.length ? installServerBody(installServer.fresh) : null,
+    buildIncident.fresh.length ? incidentFiledBody(buildIncident.fresh) : null,
+    refusal !== null && refusal !== UNREAD ? refusalBody(refusal, Date.now()) : null].filter(Boolean).join("\n\n");
+}
 
 /** The once-a-day use reading. Without `--post` it is only printed: the day is never marked by a dry run. */
 function postDailyUse(post: boolean) {
@@ -1009,42 +1065,57 @@ function postDailyUse(post: boolean) {
   if (state) console.log(useBody(useReading(state, Date.now()), Date.now()));
 }
 
-async function main() {
-  const post = process.argv.includes("--post");
-  const thresholdArg = process.argv.find((a) => a.startsWith("--threshold-ms="));
+/**
+ * What a run reaches outside this process, each with its live default, so a test runs the command's own tick. `watch` is laid over the live readers,
+ * and the install server is asked through `installReaders` so that the wiring from the port to the comment is the thing under test.
+ */
+export type TickSeams = {
+  watch?: Partial<WatchDeps>;
+  installReaders?: Readers;
+  readRefusal?: () => AutoOffReading;
+  mirrorDrift?: () => boolean;
+  dailyUse?: (post: boolean) => void;
+  comment?: (body: string) => void;
+};
+
+const commentOnOrgReading = (body: string) => { execFileSync("gh", ["issue", "comment", String(ORG_READING_ISSUE), "--body", body], { stdio: "inherit" }); };
+
+/** The scheduled run's readers. Without `--post` nothing is written that a posting run would need: no incident and no ledger line. */
+function scheduledWatchDeps(argv: string[], { installReaders = liveReaders, watch }: TickSeams): WatchDeps {
+  const post = argv.includes("--post");
+  const thresholdArg = argv.find((a) => a.startsWith("--threshold-ms="));
   const thresholdMs = thresholdArg ? Number(thresholdArg.slice("--threshold-ms=".length)) : undefined;
+  return { ...(thresholdMs === undefined ? {} : { thresholdMs }), unitDrift: readUnitDrift,
+    installServer: () => installServerDrift(installReaders),
+    fleetLock: (now) => readFleetLock(now, { log: (line) => console.error(line) }),
+    buildIncident: (status) => fleetBuildIncidentTick(status, post ? ghIncidentDeps() : readOnlyIncidentDeps(ghIncidentDeps())),
+    ...(post ? {} : { writeOffFleet: () => undefined }), ...watch };
+}
+
+/** One run of the command: read, say what is new, comment it under `--post`, and answer the exit code. */
+export async function runTick(argv: string[], seams: TickSeams = {}): Promise<number> {
+  const { readRefusal = readRefusalOrSay, mirrorDrift = mirrorDriftOrSay, dailyUse = postDailyUse, comment = commentOnOrgReading } = seams;
+  const post = argv.includes("--post");
   let found;
   try {
-    found = await watchFleet({ ...(thresholdMs === undefined ? {} : { thresholdMs }), unitDrift: readUnitDrift,
-      fleetLock: (now) => readFleetLock(now, { log: (line) => console.error(line) }),
-      buildIncident: (status) => fleetBuildIncidentTick(status, post ? ghIncidentDeps() : readOnlyIncidentDeps(ghIncidentDeps())),
-      ...(post ? {} : { writeOffFleet: () => undefined }) });
+    found = await watchFleet(scheduledWatchDeps(argv, seams));
   } catch (cause) {
     console.error(`CANNOT ASK: ${cause instanceof Error ? cause.message : String(cause)}`);
-    process.exitCode = EXIT.CANNOT_ASK;
-    return;
+    return EXIT.CANNOT_ASK;
   }
-  postDailyUse(post);
-  const refusal = readRefusalOrSay();
+  dailyUse(post);
+  const refusal = readRefusal();
   // Every run mirrors, as `readRefusalOrSay` does for the auto-off record: the mirror's `readAt` is when anyone last looked, and a dry run looked.
-  const driftMirrored = mirrorDriftOrSay();
+  const driftMirrored = mirrorDrift();
   if (found.unitDrift.notShipped.length) {
     console.log(`unit-drift, reported and not raised: ${found.unitDrift.notShipped.join(", ")} installed on the control host and shipped by no playbook`);
   }
-  const { fresh } = found.unitDrift;
   const exitCode = exitCodeFor(found, refusal, driftMirrored);
-  if (exitCode !== EXIT.ATTENTION) {
-    process.exitCode = exitCode;
-    return;
-  }
-  const body = [found.overdue.length ? watchBody(found.overdue) : null, found.offFleet.length ? offFleetBody(found.offFleet) : null,
-    fresh.length ? unitDriftBody(fresh) : null, found.buildIncident.fresh.length ? incidentFiledBody(found.buildIncident.fresh) : null,
-    refusal !== null && refusal !== UNREAD ? refusalBody(refusal, Date.now()) : null].filter(Boolean).join("\n\n");
+  if (exitCode !== EXIT.ATTENTION) return exitCode;
+  const body = attentionBody(found, refusal);
   console.log(body);
-  if (post) {
-    execFileSync("gh", ["issue", "comment", String(ORG_READING_ISSUE), "--body", body], { stdio: "inherit" });
-  }
-  process.exitCode = EXIT.ATTENTION;
+  if (post) comment(body);
+  return exitCode;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();
+if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) process.exitCode = await runTick(process.argv);

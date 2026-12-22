@@ -15,6 +15,7 @@
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { fleetStatus } from "../fleet-status.ts";
+import type { ParkedBox } from "../fleet-parked.ts";
 import type { WorkerProbe } from "../fleet-status.ts";
 import type { SwitchReport } from "../fleet-switch.ts";
 import { workersToRead } from "../fleet-drift.ts";
@@ -23,12 +24,13 @@ import type { Overdue } from "../fleet-since.ts";
 import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
 
 export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string };
-export type BoxStatus = { readAt: string; sweptAt: string; boxAlerts: BoxAlert[] };
+export type BoxStatus = { readAt: string; sweptAt: string; boxAlerts: BoxAlert[]; parked: ParkedBox[] };
 
 /** What this half needs of a `fleetStatus()` reading. */
 export type Reading = {
   since: { sweptAt: string | null; unread: string | null; overdue: Overdue[] };
   drift: { unreadable: string | null };
+  parked: ParkedBox[];
 };
 
 export type RemoteResult = { code: number; stdout: string; stderr: string };
@@ -37,13 +39,13 @@ const refuse = (why: string): RemoteResult => ({ code: 1, stdout: "", stderr: `$
 
 /** The answer for a reading taken at `now`, or the refusal naming why it cannot be trusted. PURE. */
 export function boxStatusOf(reading: Reading, now: Date): RemoteResult {
-  const { since, drift } = reading;
+  const { since, drift, parked } = reading;
   if (since.unread !== null || since.sweptAt === null) return refuse(`the box record could not be read: ${since.unread ?? "no sweep record"}`);
   const age = now.getTime() - Date.parse(since.sweptAt);
   if (age > SWEEP_STALE_MS) return refuse(`the box record is ${Math.floor(age / 3_600_000)} h old (swept ${since.sweptAt}): a11y-fleet-sweep.timer is not running`);
   if (drift.unreadable !== null) return refuse(`the manifest could not be read, so off-build boxes cannot be told: ${drift.unreadable}`);
   const boxAlerts = since.overdue.map(({ box, kind, since: from }): BoxAlert => ({ box, condition: kind, since: from }));
-  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts };
+  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts, parked };
   return { code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" };
 }
 
