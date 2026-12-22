@@ -2367,6 +2367,17 @@ function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], w
   ssh(writeTrialsCommand(change(read.records)));
 }
 
+/** Why those boxes were not read back: stopped by the play ending, failed themselves, or both. */
+function whyNotReadBack({ stopped, failed }: { stopped: string[]; failed: string[] }): string {
+  const count = stopped.length + failed.length;
+  const [they, their] = count === 1 ? ["it", "it serves"] : ["they", "they serve"];
+  const soThey = `so ${they} may still run the code ${they} had.`;
+  if (stopped.length === 0) return `the deploy failed there, ${soThey}`;
+  if (failed.length === 0) return `the play ended before it reported what ${their}, ${soThey}`;
+  const others = stopped.length === 1 ? "the other serves" : "the others serve";
+  return `the deploy failed on ${failed.join(", ")} and the play ended before it reported what ${others}, ${soThey}`;
+}
+
 /**
  * What to say about the boxes in the last run's recap that the deploy did not read back (A11-846), or null when it read back every one. A box named
  * here that `records` (the trial records on the control plane) holds keeps its record, and the message says so.
@@ -2374,16 +2385,12 @@ function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], w
 export function notReadBackMessage({ log, records }: { log: string; records: Pick<TrialRecord, "box">[] }): string | null {
   const run = lastRunOf(log);
   const served = new Set(readBackBoxes(log));
-  const { deployed, dropped } = trialOutcome({ boxes: recapBoxes(run), log: run });
-  const failed = dropped.map(({ box }) => box);
-  const stopped = deployed.filter((box) => !served.has(box));
-  const unread = stopped.length ? stopped : failed;
+  const boxes = recapBoxes(run);
+  const failed = trialOutcome({ boxes, log: run }).dropped.map(({ box }) => box);
+  const unread = boxes.filter((box) => failed.includes(box) || !served.has(box));
   if (unread.length === 0) return null;
-  const [they, their] = unread.length === 1 ? ["it", "it serves"] : ["they", "they serve"];
-  const why = stopped.length
-    ? `the play ended before it reported what ${their}, so ${they} may still run the code ${they} had.`
-    : `the deploy failed there, so ${they} may still run the code ${they} had.`;
-  const kept = records.map(({ box }) => box).filter((box) => stopped.includes(box) || failed.includes(box));
+  const why = whyNotReadBack({ stopped: unread.filter((box) => !failed.includes(box)), failed });
+  const kept = records.map(({ box }) => box).filter((box) => unread.includes(box));
   const keptNote = kept.length ? ` Trial records kept: ${kept.join(", ")}.` : "";
   const next = failed.length ? `Fix ${failed.join(", ")}, then deploy again.` : "Deploy again.";
   return `NOT read back: ${unread.join(", ")}: ${why}${keptNote} ${next}`;

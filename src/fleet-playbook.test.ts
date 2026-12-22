@@ -2479,10 +2479,13 @@ test("A11-846: a deploy names the boxes it reached and did not read back, and sa
   const line = (box: string, failed = 0) => `${box} : ok=16 changed=2 unreachable=0 failed=${failed}`;
   const report = "ok: [a11y-worker-3] => \n    msg: a11y-worker-3 at abc serving d27e9c0806f878a2 (expected d27e9c0806f878a2)";
   const log = ["PLAY RECAP *****", line("a11y-worker-1"), line("a11y-worker-2"), line("a11y-worker-9", 1)].join("\n");
-  const stopped = "NOT read back: a11y-worker-1, a11y-worker-2: the play ended before it reported what they serve, so they may still run the code they had.";
+  const mixed = "NOT read back: a11y-worker-1, a11y-worker-2, a11y-worker-9: the deploy failed on a11y-worker-9 "
+    + "and the play ended before it reported what the others serve, so they may still run the code they had.";
   assert.equal(notReadBackMessage({ log, records: [{ box: "a11y-worker-2" }, { box: "a11y-worker-9" }] }),
-    `${stopped} Trial records kept: a11y-worker-2, a11y-worker-9. Fix a11y-worker-9, then deploy again.`);
-  assert.equal(notReadBackMessage({ log, records: [{ box: "a11y-worker-12" }] }), `${stopped} Fix a11y-worker-9, then deploy again.`);
+    `${mixed} Trial records kept: a11y-worker-2, a11y-worker-9. Fix a11y-worker-9, then deploy again.`);
+  assert.equal(notReadBackMessage({ log, records: [{ box: "a11y-worker-12" }] }), `${mixed} Fix a11y-worker-9, then deploy again.`);
+  assert.equal(notReadBackMessage({ log: ["PLAY RECAP *****", line("a11y-worker-1"), line("a11y-worker-2")].join("\n"), records: [] }),
+    "NOT read back: a11y-worker-1, a11y-worker-2: the play ended before it reported what they serve, so they may still run the code they had. Deploy again.");
   assert.equal(notReadBackMessage({ log: ["PLAY RECAP *****", line("a11y-worker-9", 1)].join("\n"), records: [] }),
     "NOT read back: a11y-worker-9: the deploy failed there, so it may still run the code it had. Fix a11y-worker-9, then deploy again.");
   assert.equal(notReadBackMessage({ log: [report, "PLAY RECAP *****", line("a11y-worker-3")].join("\n"), records: [] }), null);
