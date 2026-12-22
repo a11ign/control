@@ -4,10 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { SWEEP_STALE_MS, OFF_BUILD_OVERDUE_MS, UNREACHABLE_OVERDUE_MS, sinceReport } from "../fleet-since.ts";
+import { SWEEP_STALE_MS, OFF_BUILD_OVERDUE_MS, UNREACHABLE_ACTION, UNREACHABLE_OVERDUE_MS, sinceReport } from "../fleet-since.ts";
 import type { SinceRead, SinceRecord } from "../fleet-since.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
-import { boxStatusOf, readLive, remote } from "./remote.ts";
+import { boxStatusOf, readChecks, readLive, remote } from "./remote.ts";
+import { FREEZE_DAY_STALE_MS } from "../fleet-leases/freeze-day.ts";
+import type { FreezeDay } from "../fleet-leases/freeze-day.ts";
 import type { Reading } from "./remote.ts";
 
 const T0 = new Date(Date.UTC(2026, 11, 20, 0, 0, 0));
@@ -18,7 +20,7 @@ const never = { offBuildSince: null, offBuildFields: [] as never[] };
 /** A reading as `fleetStatus` builds it: the record's `since` report over the live rows and drift. */
 function reading(read: SinceRead, states: Record<string, string>, { differences = [], unreadable = null, now = after(0) }: { differences?: { box: string; field: "Edge" }[]; unreadable?: string | null; now?: Date } = {}): Reading {
   const live = { rows: Object.entries(states).map(([name, state]) => ({ name, state })), drift: { unreadable, differences } };
-  return { since: sinceReport(read, live, now), drift: { unreadable }, parked: [], trials: [], trialsUnread: null };
+  return { since: sinceReport(read, live, now), drift: { unreadable, differences }, parked: [], trials: [], trialsUnread: null };
 }
 const recordOf = (boxes: SinceRecord["boxes"], sweptAt = T0): SinceRead => ({ record: { version: 1, sweptAt: sweptAt.toISOString(), boxes } });
 const alertsAt = (r: Reading, now: Date) => JSON.parse(boxStatusOf(r, now).stdout).boxAlerts as { box: string; condition: string; since: string }[];
@@ -41,7 +43,7 @@ test("a box that is unreachable and also carries an off-build time is listed onc
   const now = after(30 * HOUR);
   const boxes: SinceRecord["boxes"] = { "a11y-worker-2": { unreachableSince: T0.toISOString(), offBuildSince: T0.toISOString(), offBuildFields: ["NVDA"] } };
   const alerts = alertsAt(reading(recordOf(boxes, now), { "a11y-worker-2": "unreachable" }, { now }), now);
-  assert.deepEqual(alerts, [{ box: "a11y-worker-2", condition: "unreachable", since: T0.toISOString() }]);
+  assert.deepEqual(alerts, [{ box: "a11y-worker-2", condition: "unreachable", since: T0.toISOString(), check: "sweep", reason: UNREACHABLE_ACTION }]);
 });
 
 test("a box that has recovered is not listed", () => {
@@ -102,7 +104,7 @@ test("the live reading takes the record from its file on this host, never over s
     const result = await remote(() => readLive({ sincePath, workers: () => [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765" }],
       probe: async ({ name, url }) => ({ name, url, reachable: false, error: "down" }) }));
     assert.equal(result.code, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout).boxAlerts, [{ box: "a11y-worker-2", condition: "unreachable", since }]);
+    assert.deepEqual(JSON.parse(result.stdout).boxAlerts, [{ box: "a11y-worker-2", condition: "unreachable", since, check: "sweep", reason: UNREACHABLE_ACTION }]);
   } finally {
     for (const [key, value] of [["A11Y_CONTROL_HOST", saved.host], ["A11Y_CONTROL_HOST_FILE", saved.file]] as const) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     rmSync(dir, { recursive: true, force: true });
@@ -132,9 +134,42 @@ test("A11-835: the live reading takes the trials from this host's disk: an owned
     assert.deepEqual(owned.boxAlerts, []);
     assert.deepEqual(owned.trials.map((t: { box: string; owner: string; owned: boolean }) => [t.box, t.owner, t.owned]), [[box, "A11-813", true]]);
     assert.equal(owned.trialsUnread, null);
-    assert.deepEqual((await answerWith(hoursAgo(5))).boxAlerts, [{ box, condition: "off-build", since: hoursAgo(9) }], "nobody has run a job for it in 2 h");
+    const lapsed = (await answerWith(hoursAgo(5))).boxAlerts;
+    assert.deepEqual(lapsed.map(({ box: name, condition, since }: Record<string, string>) => [name, condition, since]), [[box, "off-build", hoursAgo(9)]], "nobody has run a job for it in 2 h");
     writeFileSync(trialsPath, "{not json");
     const unread = await remote(() => readLive({ sincePath, trialsPath, jobs, workers: () => [], expected: () => expected }));
     assert.match(JSON.parse(unread.stdout).trialsUnread, /not JSON/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const dayAt = (checkedAt: Date): FreezeDay => ({ day: "2026-12-20", startedAt: checkedAt.toISOString(), checkedAt: checkedAt.toISOString(), frozen: [], putBack: {}, putBackTally: { since: "2026-12-20", levers: {} },
+  unreachable: [], failed: [], leased: {}, unfinished: {}, parked: [], missed: {} });
+
+test("A11-835: a freeze that has not run for 36 h refuses and names its timer; at 36 h it is still read, and none at all is the time before its first firing", () => {
+  const swept = reading(recordOf({}), {});
+  const answerAt = (age: number) => boxStatusOf(swept, T0, { freeze: dayAt(new Date(T0.getTime() - age)), drift: null });
+  assert.equal(answerAt(FREEZE_DAY_STALE_MS).code, 0);
+  const stale = answerAt(FREEZE_DAY_STALE_MS + 1);
+  assert.deepEqual([stale.code, stale.stdout], [1, ""]);
+  assert.match(stale.stderr, /last ran 36 h ago .*a11y-fleet-freeze-daily\.timer is not running/);
+  assert.equal(boxStatusOf(swept, T0, { freeze: null, drift: null }).code, 0);
+});
+
+test("A11-835: the two checks' records are read from their files: none is not a failure, and one that is damaged is", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-box-checks-"));
+  try {
+    const freezePath = join(dir, "day.json"), driftPath = join(dir, "drift.json");
+    assert.deepEqual(readChecks({ freezePath, driftPath }), { freeze: null, drift: null });
+    writeFileSync(freezePath, JSON.stringify(dayAt(T0)));
+    assert.deepEqual(readChecks({ freezePath, driftPath }).freeze, dayAt(T0));
+    writeFileSync(freezePath, "{ half");
+    const refused = boxStatusOf(reading(recordOf({}), {}), T0, readChecks({ freezePath, driftPath }));
+    assert.deepEqual([refused.code, refused.stdout], [1, ""]);
+    assert.match(refused.stderr, /the freeze's day could not be read/);
+    rmSync(freezePath);
+    writeFileSync(driftPath, "{ half");
+    const lost = boxStatusOf(reading(recordOf({}), {}), T0, readChecks({ freezePath, driftPath }));
+    assert.deepEqual([lost.code, lost.stdout], [1, ""]);
+    assert.match(lost.stderr, /the drift check's record could not be read/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

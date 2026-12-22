@@ -105,7 +105,7 @@ test("the closing play passes and records a clean day: every box answered, froze
   assert.deepEqual(record?.failed, []);
 });
 
-test("the closing play FAILS and names a lever that had to be put back, the box that was not reached, and the box that did not hold", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+test("the closing play FAILS and names the box that was not reached and the box that did not hold, and records what was put back", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
   const hosts = {
     "a11y-worker-2": FROZEN,
     "a11y-worker-3": { freeze_ping: { unreachable: true, msg: "no route" } },
@@ -114,15 +114,31 @@ test("the closing play FAILS and names a lever that had to be put back, the box 
   };
   const { status, out, record } = run({ tags: "freeze_verdict", hosts });
   assert.notEqual(status, 0, out);
-  assert.deepEqual(record?.unreachable, ["a11y-worker-3"], "a box that was off is named, so it is frozen the next day it is awake");
+  assert.deepEqual(record?.unreachable, ["a11y-worker-3"], "a box that was off is named, so the daily run wakes it");
   assert.deepEqual(record?.putBack, { "a11y-worker-4": ["wuauserv Start=4"] }, "the lever that had come back, by box");
   assert.deepEqual(record?.failed, ["a11y-worker-5"], "reached, but the freeze never reached its last task");
   assert.deepEqual(record?.frozen, ["a11y-worker-2", "a11y-worker-4"]);
   assert.match(out, /a11y-worker-3/);
   // Each cause alone fails the run (the negative control is the clean day above).
-  for (const only of [{ "a11y-worker-2": hosts["a11y-worker-3"] }, { "a11y-worker-2": hosts["a11y-worker-4"] }, { "a11y-worker-2": hosts["a11y-worker-5"] }]) {
+  for (const only of [{ "a11y-worker-2": hosts["a11y-worker-3"] }, { "a11y-worker-2": hosts["a11y-worker-5"] }]) {
     assert.notEqual(run({ tags: "freeze_verdict", hosts: only }).status, 0, JSON.stringify(only));
   }
+});
+
+test("A11-835: a put-back that held passes, and is in the record", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const { status, out, record } = run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": { ...FROZEN, worker_freeze_put_back: ["wuauserv Start=4"] } } });
+  assert.equal(status, 0, out);
+  assert.deepEqual([record?.putBack, record?.frozen], [{ "a11y-worker-2": ["wuauserv Start=4"] }, ["a11y-worker-2"]]);
+});
+
+test("A11-835: a parked box that is silent is listed as parked and passes; one that answers is frozen like any other, and fails like any other", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+  const a11y_parked = "2026-12-22: kept off on purpose";
+  const silent = { freeze_ping: { unreachable: true, msg: "no route" } };
+  const { status, out, record } = run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": { ...silent, a11y_parked }, "a11y-worker-3": { ...FROZEN, a11y_parked }, "a11y-worker-6": FROZEN } });
+  assert.equal(status, 0, out);
+  assert.deepEqual([record?.parked, record?.unreachable, record?.frozen], [["a11y-worker-2"], [], ["a11y-worker-3", "a11y-worker-6"]]);
+  assert.notEqual(run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": { freeze_ping: { ping: "pong" }, a11y_parked } } }).status, 0, "it answered and did not hold");
+  assert.notEqual(run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": { ...silent, a11y_parked }, "a11y-worker-6": silent } }).status, 0, "control: a silent box that is not parked");
 });
 
 test("a box with no ping result at all was not asked, so it is not counted frozen", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
@@ -131,9 +147,9 @@ test("a box with no ping result at all was not asked, so it is not counted froze
   assert.deepEqual(record?.unreachable, ["a11y-worker-3"]);
 });
 
-test("a removed Copilot app is a put-back that fails the day, and the box is still frozen", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
+test("A11-835: a removed Copilot app is a put-back that passes, and the box is frozen", { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE }, () => {
   const removed = run({ tags: "freeze_verdict", hosts: { "a11y-worker-2": { ...FROZEN, worker_copilot_removed: ["appx:Microsoft.Copilot_x"] } } });
-  assert.notEqual(removed.status, 0, removed.out);
+  assert.equal(removed.status, 0, removed.out);
   assert.deepEqual(removed.record?.putBack, { "a11y-worker-2": ["Copilot app removed: appx:Microsoft.Copilot_x"] });
   assert.deepEqual(removed.record?.frozen, ["a11y-worker-2"]);
 });

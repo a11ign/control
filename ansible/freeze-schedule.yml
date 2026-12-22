@@ -5,8 +5,8 @@
 #
 # ## What this ships
 #
-# `a11y-fleet-freeze-daily.timer` fires `freeze.yml` once a day: the role's freeze and its Copilot eviction on every reachable box, idempotent, no installs, and
-# the boxes it could not reach named.
+# `a11y-fleet-freeze-daily.timer` fires hourly from 04:11 to 23:11 until `freeze.yml` has frozen every working box that day: the role's freeze and its Copilot
+# eviction, idempotent, no installs. It wakes a box that is off, and leaves a parked one alone (A11-835).
 #
 # `a11y-fleet-drift.timer` fires `src/fleet-drift.ts` every hour: it READS every box's Windows build, Edge, NVDA and worker code, compares them with
 # `deploy-pins.json` and writes `runs/fleet-drift.json`, which `fleet-watch` mirrors and agent-org announces. It installs, wakes and restarts nothing.
