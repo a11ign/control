@@ -61,9 +61,9 @@ test("stdout that is not the callback's document is a failure that quotes it", (
 });
 
 test("a play that printed nothing says what ansible-playbook wrote to stderr", () => {
-  const outcome = playOutcome("", BOX, "ERROR! Unable to retrieve file contents\nCould not find or access 'ansible/facts.yml'\n");
+  const outcome = playOutcome("", BOX, { stderr: "ERROR! Unable to retrieve file contents\nCould not find or access 'ansible/facts.yml'\n" });
   assert.match((outcome as { error: string }).error, /^the play printed no result for .*: nothing on stdout; stderr: ERROR! Unable to retrieve file contents/);
-  assert.deepEqual(playOutcome("", BOX, "  \n"), { ok: false, error: `the play printed no result for ${BOX}: nothing on stdout` });
+  assert.deepEqual(playOutcome("", BOX, { stderr: "  \n" }), { ok: false, error: `the play printed no result for ${BOX}: nothing on stdout` });
 });
 
 test("profile_tasks timings printed after the document, braces and all, do not hide it", () => {
@@ -141,6 +141,43 @@ test("no more than the limit of plays run at once: the other boxes wait their tu
   await Promise.all(names.map((name) => read({ name, url: "http://10.0.0.1:8765" })));
   assert.equal(peak, 2);
   assert.deepEqual(started, names);
+});
+
+const unreachable = (msg: string) => async () => ({ stdout: document({ host: { unreachable: true, msg }, stats: { [BOX]: { unreachable: 1, changed: 0, failures: 0 } } }) });
+const rejection = async (over: Parameters<typeof factsReader>[0]) => {
+  const read = factsReader({ inventory, wake: woken("already-up"), ...over });
+  return read({ name: BOX, url: "http://10.0.0.2:8765" }).then(() => assert.fail("the read resolved"), (error: Error) => error.message);
+};
+
+test("A11-862: a box that does not wake is named, and its address is not, even where the wake's detail quotes it", async () => {
+  const wake = async (targets: { name: string }[]) => targets.map((t) => ({ ...t, host: "10.0.0.2", state: "no-answer", packets: 3, detail: "connect EHOSTUNREACH 10.0.0.2:8765" }));
+  const said = await rejection({ wake });
+  assert.match(said, new RegExp(`^${BOX} did not come up when woken: 3 packets sent and NOTHING ANSWERED .*EHOSTUNREACH ${BOX}:8765`));
+  assert.doesNotMatch(said, /10\.0\./);
+});
+
+test("A11-862: an Ansible message that quotes the address says the box's name", async () => {
+  const said = await rejection({ run: unreachable("ssh: connect to host 10.0.0.2 port 22: No route to host") });
+  assert.equal(said, `${BOX} was unreachable over ssh: ssh: connect to host ${BOX} port 22: No route to host`);
+});
+
+test("A11-862: no piece of an address is left where a long message is cut short", async () => {
+  const long = await rejection({ run: unreachable(`${"x".repeat(294)} 10.0.0.2 port 22`) });
+  assert.doesNotMatch(long, /10\.0/);
+  const stdout = await rejection({ run: async () => ({ stdout: `${"x".repeat(194)} 10.0.0.2 port 22` }) });
+  assert.doesNotMatch(stdout, /10\.0/);
+  const stderr = await rejection({ run: async () => ({ stdout: "", stderr: `ssh 10.0.0.2 ${"x".repeat(396)}` }) });
+  assert.doesNotMatch(stderr, /0\.2/);
+});
+
+test("A11-862: an address straight after an escape in unparsed play output is taken out too", async () => {
+  const stdout = await rejection({ run: async () => ({ stdout: String.raw`{"msg": "failed:\n10.0.0.2 port 22\t10.0.0.9"` }) });
+  assert.ok(stdout.endsWith(String.raw`failed:\n${BOX} port 22\tanother address"`), stdout);
+});
+
+test("A11-862: a wake that throws is said without the address it quotes", async () => {
+  const said = await rejection({ wake: async () => { throw new Error("send ENETUNREACH 10.0.0.255:9"); } });
+  assert.equal(said, "send ENETUNREACH another address:9");
 });
 
 test("A11-825: a parked box is refused with its reason, and is neither woken nor read", async () => {

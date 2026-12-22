@@ -1,7 +1,13 @@
-/** A11-825: which boxes the job service may take when one is parked. Nothing reaches a box: a named parked box is refused before any wake. */
+/**
+ * A11-825: which boxes the job service may take when one is parked. A11-862: what it says of boxes that do not wake names them and holds no address.
+ * Nothing reaches a box: a named parked box is refused before any wake, and the probes, the capture ledger and the wake are stood in for.
+ */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { resolveDispatch } from "../fleet-dispatch.ts";
+import type { wakeFleet } from "../fleet-wake.ts";
 import { inventoryResolver } from "./boxes.ts";
+import type { BoxRequest } from "./types.ts";
 import { harness } from "./runner.fixture.ts";
 import { staticResolver } from "./fake-fleet.ts";
 
@@ -29,4 +35,49 @@ test("a job naming a parked box fails at once with that reason: while another jo
   assert.equal(t.state(id).reason, "w3  parked since 2026-12-22: dead");
   assert.deepEqual(chosen, [], "no box was chosen, so none was woken");
   t.done();
+});
+
+const ADDRESS = /\b\d{1,3}(\.\d{1,3}){3}\b/;
+const fleet = () => [{ name: "w2", url: "http://10.0.0.2:8765" }, { name: "w3", url: "http://10.0.0.3:8765" }] as never;
+
+/** The real resolver and `resolveDispatch`: every box probes as ready, then none comes up when woken. */
+function deadFleet(state = "no-answer", detail = (host: string) => `connect EHOSTUNREACH ${host}:8765`) {
+  const wake = (async (targets) => targets.map((t) => ({ ...t, state, packets: 15, detail: detail(t.host) }))) as typeof wakeFleet;
+  const dispatch: typeof resolveDispatch = (asked, deps) => resolveDispatch(asked, { ...deps, probe: async () => ({ outcome: "ready" }) as never, readLoad: () => ({}) });
+  return inventoryResolver({ inventory: fleet, wake, dispatch });
+}
+
+test("a count or `ready` job whose chosen boxes are all dead is refused by name, with no address", async () => {
+  for (const request of [{ kind: "ready" }, { kind: "count", count: 2 }] as const) {
+    const choice = await deadFleet().choose(request, new Set());
+    assert.ok("refusal" in choice);
+    assert.match(choice.refusal, /did not come up when woken, so left out: .*w2 .*EHOSTUNREACH w2:8765.*w3 .*EHOSTUNREACH w3:8765/);
+    assert.doesNotMatch(choice.refusal, ADDRESS);
+  }
+});
+
+test("once `noBoxWaitMs` has passed, that job's reason names the boxes and holds no address", async () => {
+  for (const request of [{ kind: "ready" }, { kind: "count", count: 2 }] as const) {
+    let clock = Date.UTC(2026, 11, 22, 12, 0, 0);
+    const t = harness({ boxes: deadFleet(), now: () => clock, noBoxWaitMs: 1000 });
+    const id = t.submit(request);
+    await t.drain();
+    assert.equal(t.store.readState(id), null, "inside the bound it still waits");
+    clock += 2000;
+    await t.drain();
+    assert.equal(t.state(id).state, "failed");
+    assert.match(t.state(id).reason!, /^no box could be had for 1s: .*w2 .*w3 /);
+    assert.doesNotMatch(t.state(id).reason!, ADDRESS);
+    t.done();
+  }
+});
+
+test("a moved box's second address is in neither a named refusal nor a count's", async () => {
+  const requests: BoxRequest[] = [{ kind: "named", names: ["w2", "w3"] }, { kind: "count", count: 2 }];
+  for (const request of requests) {
+    const choice = await deadFleet("moved", () => "10.0.0.99").choose(request, new Set());
+    assert.ok("refusal" in choice);
+    assert.match(choice.refusal, /answers at another address while inventory\.yml pins w2/);
+    assert.doesNotMatch(choice.refusal, ADDRESS);
+  }
 });
