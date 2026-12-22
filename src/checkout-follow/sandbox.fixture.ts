@@ -44,8 +44,8 @@ export function makeSandbox() {
   const plays = ({ running = "", unreadable = false }: { running?: string; unreadable?: boolean } = {}): void => program("systemctl",
     `echo "systemctl $*" >> ${calls}\n${unreadable ? "exit 1" : `printf '%s' '${running}'`}`);
   /** The stand-in play moves the checkout to `main`, as the two real ones do, unless it is told not to. */
-  const playbook = ({ fails = false, moves = true }: { fails?: boolean; moves?: boolean } = {}): void => program("ansible-playbook",
-    `echo "ansible-playbook $* (laid: $(cat ansible/play.yml))" >> ${calls}\n${moves ? `git -C ${checkout} merge --quiet --ff-only origin/main` : ":"}\n${fails ? "printf 'fatal: [x]: FAILED! =>\\n    msg: the heartbeat is old\\n'; exit 2" : ""}`);
+  const playbook = ({ fails = false, moves = true, killsItsCaller = false }: { fails?: boolean; moves?: boolean; killsItsCaller?: boolean } = {}): void => program("ansible-playbook",
+    `echo "ansible-playbook $* (laid: $(cat ansible/play.yml)) from $(git -C ${checkout} rev-parse HEAD)" >> ${calls}\n${moves ? `git -C ${checkout} merge --quiet --ff-only origin/main` : ":"}\n${killsItsCaller ? "kill -9 $PPID" : ""}\n${fails ? "printf 'fatal: [x]: FAILED! =>\\n    msg: the heartbeat is old\\n'; exit 2" : ""}`);
 
   git(origin, "init", "--quiet", "-b", "main");
   mkdirSync(join(origin, "src"));

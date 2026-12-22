@@ -16,7 +16,13 @@ export type Outcome =
   /** Left alone because of the failure already recorded, which it is too soon to try again. */
   | { kind: "held" };
 
-export type Attempt = { git: Git; gitDir: string; previous: FollowState | null };
+export type Attempt = {
+  git: Git;
+  gitDir: string;
+  previous: FollowState | null;
+  /** Write down, before a play starts, the commit it starts from. A run that is killed in the middle has said so already. */
+  playStartsFrom: (commit: string) => void;
+};
 
 /** Do `work` on a copy under its lock, write its state file, say what happened, and return the exit code: 0 when it is current or waiting, 1 otherwise. */
 export function runRecorded(copy: Copy, work: (attempt: Attempt) => Outcome, { lockWaitSeconds }: { lockWaitSeconds?: number } = {}): number {
@@ -26,29 +32,30 @@ export function runRecorded(copy: Copy, work: (attempt: Attempt) => Outcome, { l
   if (!lock) return complain(copy, "another follow holds the lock, checkout left alone");
   try {
     const previous = readState(copy.statePath);
-    const result = attempt(() => work({ git, gitDir, previous }));
+    let unfinishedPlayFrom = previous?.unfinishedPlayFrom ?? null;
+    const record = (failure: Failure | null): void =>
+      writeState(copy.statePath, { copy: copy.copy, ...whereItIs(git), failure, unfinishedPlayFrom, checkedAt: new Date().toISOString() });
+    const playStartsFrom = (commit: string): void => { unfinishedPlayFrom = commit; record(previous?.failure ?? null); };
+
+    const result = outcomeOf(() => work({ git, gitDir, previous, playStartsFrom }));
+    if (!(result instanceof StepFailure) && result.kind === "current") unfinishedPlayFrom = null;
     const failure = failureAfter(result, previous?.failure ?? null);
-    writeState(copy.statePath, { copy: copy.copy, ...whereItIs(git), failure, checkedAt: new Date().toISOString() });
+    record(failure);
     return report(copy, result, failure);
   } finally { lock.release(); }
 }
 
-function attempt(work: () => Outcome): Outcome | StepFailure {
+function outcomeOf(work: () => Outcome): Outcome | StepFailure {
   try { return work(); } catch (error) {
     if (error instanceof StepFailure) return error;
     throw error;
   }
 }
 
-/**
- * The failure to record. A failed PLAY stands until a play succeeds: it can have moved the tree and not restarted what runs from it, and a failed fetch written over it
- * would let the next run read that tree as current.
- */
 function failureAfter(result: Outcome | StepFailure, before: Failure | null): Failure | null {
   if (!(result instanceof StepFailure)) return result.kind === "current" ? null : before;
-  if (before?.step === "play" && result.step !== "play") return before;
   const at = new Date().toISOString();
-  return { since: before?.since ?? at, at, step: result.step, reason: result.message };
+  return { since: before?.since ?? at, at, step: result.step, reason: result.message, commit: result.commit };
 }
 
 function whereItIs(git: Git): Pick<FollowState, "head" | "target" | "behindSince"> {

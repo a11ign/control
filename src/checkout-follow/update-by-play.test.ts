@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { JobStore } from "../fleet-jobs/store.ts";
 import { cliCopy, jobsFromCli } from "./cli-copy.ts";
@@ -79,7 +80,7 @@ for (const copy of COPIES) {
     assert.equal(update(box, () => copy.reads.none(box)), 0);
     assert.equal(box.calls("ansible-playbook").length, 1);
     assert.match(box.calls("ansible-playbook")[0]!, copy.args);
-    assert.match(box.calls("ansible-playbook")[0]!, /\(laid: new\)$/, "the play is the one of the commit it moves to");
+    assert.match(box.calls("ansible-playbook")[0]!, /\(laid: new\) from /, "the play is the one of the commit it moves to");
     assert.equal(box.calls("corepack").length, copy.installs, "only the copy whose play cannot undo an install proves it first");
     assert.deepEqual([box.head(), box.state(copy.state).failure, box.state(copy.state).behindSince], [next, null, null]);
     assert.equal(box.leftovers(), false);
@@ -88,7 +89,8 @@ for (const copy of COPIES) {
     assert.equal(box.calls("ansible-playbook").length, 1);
   }));
 
-  test(`${copy.name}: a play that fails after it moved the tree is recorded, outlives a later failed read, and is run again until it succeeds`, () => inSandbox((box) => {
+  test(`${copy.name}: a play that fails after it moved the tree is recorded, and is run again from the commit it started from until it succeeds`, () => inSandbox((box) => {
+    const old = box.head();
     const next = box.commit(box.origin, { "other.txt": "x" });
     box.playbook({ fails: true });
     const none = () => copy.reads.none(box);
@@ -97,11 +99,38 @@ for (const copy of COPIES) {
     assert.equal(box.state(copy.state).failure?.step, "play");
     assert.match(box.state(copy.state).failure!.reason, /fatal: \[x\]: FAILED! => msg: the heartbeat is old/);
     assert.equal(update(box, () => copy.reads.unreadable(box)), 1);
-    assert.equal(box.state(copy.state).failure?.step, "play");
+    assert.equal(box.state(copy.state).unfinishedPlayFrom, old, "a failed read does not make the unfinished play forgotten");
     box.playbook();
     assert.equal(update(box, none), 0);
+    const plays = box.calls("ansible-playbook");
+    assert.equal(plays.length, 2);
+    assert.ok(plays[1]!.endsWith(`from ${old}`), "the play sees the tree move again, which is what makes it restart the service");
+    assert.deepEqual([box.head(), box.state(copy.state).failure, box.state(copy.state).unfinishedPlayFrom], [next, null, null]);
+  }));
+
+  test(`${copy.name}: an updater killed in the middle of its play, with the tree moved, runs the play again and does not read as current`, () => inSandbox((box) => {
+    const old = box.head();
+    const next = box.commit(box.origin, { "other.txt": "x" });
+    box.playbook({ killsItsCaller: true });
+    const program = `const { updateByPlay } = await import(${JSON.stringify(new URL("./update-by-play.ts", import.meta.url).href)});
+      const { ${copy.make.name} } = await import(${JSON.stringify(new URL(`./${copy.name}.ts`, import.meta.url).href)});
+      updateByPlay(${copy.make.name}({ checkout: ${JSON.stringify(box.checkout)}, statePath: ${JSON.stringify(box.statePath(copy.state))}, readJobs: () => ({ active: [] }) }));`;
+    assert.equal(spawnSync(process.execPath, ["--input-type=module", "-e", program], { env: box.env, cwd: box.root }).signal, "SIGKILL");
+    assert.equal(box.head(), next, "the tree had moved");
+    box.playbook();
+    assert.equal(update(box, () => copy.reads.none(box)), 0);
     assert.equal(box.calls("ansible-playbook").length, 2);
-    assert.equal(box.state(copy.state).failure, null);
+    assert.ok(box.calls("ansible-playbook")[1]!.endsWith(`from ${old}`));
+  }));
+
+  test(`${copy.name}: a branch installed over main after a failed play is left there`, () => inSandbox((box) => {
+    box.commit(box.origin, { "other.txt": "x" });
+    box.playbook({ fails: true });
+    assert.equal(update(box, () => copy.reads.none(box)), 1);
+    const branch = box.commit(box.checkout, { "fix.txt": "x" });
+    assert.equal(update(box, () => copy.reads.none(box)), 0);
+    assert.equal(box.head(), branch);
+    assert.equal(box.calls("ansible-playbook").length, 1);
   }));
 }
 

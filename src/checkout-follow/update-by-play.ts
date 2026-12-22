@@ -26,18 +26,26 @@ const PLAY_TIMEOUT_MS = 30 * 60_000;
 /** Bring the copy to `main` by its play, when it is behind and no job is queued or running. Returns the exit code. */
 export const updateByPlay = (copy: PlayedCopy): number => runRecorded(copy, (attempt) => update(copy, attempt));
 
-function update(copy: PlayedCopy, { git, gitDir, previous }: Attempt): Outcome {
+function update(copy: PlayedCopy, { git, gitDir, previous, playStartsFrom }: Attempt): Outcome {
   fetchMain(git, { unlessWithinMs: 0 });
   const { head, target, relation } = followablePosition(git);
-  // A play that failed may have moved the tree and not restarted what runs from it, so its tree being on `main` does not settle it.
-  if (relation === "current" && previous?.failure?.step !== "play") return { kind: "current", did: null };
+  // A play that failed or was killed may have moved the tree to `main` and gone no further. A tree that is ahead of `main` is a branch somebody put there since.
+  const unfinishedFrom = head === target ? previous?.unfinishedPlayFrom ?? null : null;
+  if (relation === "current" && unfinishedFrom === null) return { kind: "current", did: null };
 
-  if (copy.proveInstall && !activeJobs(copy).length) withStaging(gitDir, (staging) => during("install", () => installInto(staging, git, target)));
+  if (activeJobs(copy).length === 0 && copy.proveInstall) withStaging(gitDir, (staging) => during("install", () => installInto(staging, git, target)));
+  // Asked again after the install, just before the play that restarts the service.
   const jobs = activeJobs(copy);
   if (jobs.length) return { kind: "waiting", reason: `a job is queued or running (${jobs.join(", ")})` };
+
+  const from = unfinishedFrom ?? head;
+  playStartsFrom(from);
+  // Both plays act on what they see change: the service is restarted only when its tree moved, and the CLI goes back to the commit it was on. So a play that is
+  // done over starts from where the first one did.
+  if (from !== head) during("play", () => git.read("reset", "--keep", "--quiet", from));
   withStaging(gitDir, (staging) => during("play", () => runPlay(copy, { staging, git, commit: target })));
   if (!git.succeeds("merge-base", "--is-ancestor", target, "HEAD")) throw new StepFailure("play", `${copy.play} succeeded and ${copy.checkout} is still not on ${target}`);
-  return { kind: "current", did: `moved ${head} to ${target} with ${copy.play}` };
+  return { kind: "current", did: `moved ${from} to ${target} with ${copy.play}` };
 }
 
 function activeJobs(copy: PlayedCopy): string[] {

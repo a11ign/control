@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
 
-/** Longer than an install takes, so the second of two units finds the work done. */
+/** An install takes a second or two, and a minute with an empty cache: the second of two units waits for the first and finds the work done. */
 export const LOCK_WAIT_SECONDS = 120;
 
 /**

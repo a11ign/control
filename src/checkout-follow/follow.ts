@@ -15,7 +15,7 @@
 import { realpathSync } from "node:fs";
 import type { renameSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { StepFailure, during, messageOf } from "./failure.ts";
+import { StepFailure, during, messageOf, onBehalfOf } from "./failure.ts";
 import { fetchMain, followablePosition } from "./git.ts";
 import type { Git } from "./git.ts";
 import { installInto, installedMark, lockfileMark, swapPackages, withStaging } from "./packages.ts";
@@ -51,8 +51,8 @@ function followMain({ checkout, rename }: FollowOptions, { git, gitDir, previous
     moveTree(git, wanted);
     return { kind: "current", did: `moved ${head} to ${wanted}, packages unchanged` };
   }
-  if (failedLately(previous, target)) return { kind: "held" };
-  return withStaging(gitDir, (staging) => {
+  if (failedLately(previous, wanted)) return { kind: "held" };
+  return onBehalfOf(wanted, () => withStaging(gitDir, (staging) => {
     during("install", () => installInto(staging, git, wanted));
     // An install takes seconds, and a play may have started in them.
     const started = playsInFlight();
@@ -60,15 +60,14 @@ function followMain({ checkout, rename }: FollowOptions, { git, gitDir, previous
     moveTree(git, wanted);
     swapOrGoBack({ git, before: head, swap: () => swapPackages(checkout, staging, rename) });
     return { kind: "current", did: wanted === head ? `installed the packages of ${head}` : `moved ${head} to ${wanted} with its packages` };
-  });
+  }));
 }
 
 const playIsRunning = (units: string[]): Outcome => ({ kind: "waiting", reason: `a play is running (${units.join(", ")})` });
 
-function failedLately(previous: FollowState | null, target: string): boolean {
+function failedLately(previous: FollowState | null, commit: string): boolean {
   const failure = previous?.failure;
-  if (!failure || previous.target !== target || !["install", "move", "swap"].includes(failure.step)) return false;
-  return Math.abs(Date.now() - Date.parse(failure.at)) < RETRY_AFTER_MS;
+  return failure?.commit === commit && Math.abs(Date.now() - Date.parse(failure.at)) < RETRY_AFTER_MS;
 }
 
 /** `--ff-only`, never a checkout. It is read back, because a deploy may have moved the tree past `commit` since it was chosen, and the staged packages are `commit`'s. */

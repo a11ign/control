@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Step } from "./failure.ts";
 
-/** `since`: when this copy began to fail. `at`: the last attempt that failed. */
-export type Failure = { since: string; at: string; step: Step; reason: string };
+/** `since`: when this copy began to fail. `at`: the last attempt that failed. `commit`: the one whose packages could not be put in place, when that is what failed. */
+export type Failure = { since: string; at: string; step: Step; reason: string; commit: string | null };
 
 /** What a copy's updater last found, one file for each copy. `head` and `target` are null when git could not say. */
 export type FollowState = {
@@ -13,6 +13,8 @@ export type FollowState = {
   target: string | null;
   behindSince: string | null;
   failure: Failure | null;
+  /** The commit the copy was on when its play started, from then until a play succeeds; null for a copy no play moves. */
+  unfinishedPlayFrom: string | null;
   checkedAt: string;
 };
 

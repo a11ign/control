@@ -22,7 +22,7 @@ test("the lockfile changed: the packages are installed while the tree is still o
   assert.equal(box.packages(), lockfile(2));
   assert.equal(box.leftovers(), false, "no staging folder and a clean git status");
   const { checkedAt, ...state } = box.state();
-  assert.deepEqual(state, { copy: "control", head: next, target: next, behindSince: null, failure: null });
+  assert.deepEqual(state, { copy: "control", head: next, target: next, behindSince: null, failure: null, unfinishedPlayFrom: null });
   assert.ok(Date.now() - Date.parse(checkedAt) < MINUTE);
   assert.equal(box.follow().status, 0);
   assert.equal(box.calls("corepack").length, 1, "the next run finds its mark and installs nothing");
@@ -70,6 +70,22 @@ test("the install fails: the old commit and its packages are kept, the state nam
   assert.equal(box.head(), good);
   assert.equal(box.packages(), lockfile(3));
   assert.equal(box.state().failure, null);
+}));
+
+test("a commit that reaches main while another one's install fails is tried at once, and not held for it", () => inSandbox((box) => {
+  const bad = box.commit(box.origin, { "pnpm-lock.yaml": lockfile(2) });
+  const good = box.commit(box.origin, { "pnpm-lock.yaml": lockfile(3) });
+  box.git(box.origin, "update-ref", "refs/heads/main", bad);
+  box.installs({ fails: true, then: `git -C ${box.checkout} update-ref refs/remotes/origin/main ${good}; git -C ${box.checkout} fetch --quiet origin ${good}` });
+  box.git(box.origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+  box.git(box.checkout, "fetch", "--quiet", "origin", good);
+  box.forgetFetch();
+  assert.equal(box.follow().status, 1);
+  assert.deepEqual([box.state().failure?.commit, box.state().target], [bad, good]);
+  box.git(box.origin, "update-ref", "refs/heads/main", good);
+  box.installs();
+  assert.equal(box.follow().status, 0);
+  assert.equal(box.head(), good);
 }));
 
 test("two units start together: one install, and both exit 0 on the new commit", () => inSandbox(async (box) => {
@@ -158,8 +174,8 @@ test("a fetch within the minute is not repeated", () => inSandbox((box) => {
   writeFileSync(stamp, "");
   assert.equal(box.follow().status, 0);
   assert.equal(box.head(), old);
-  const old2 = new Date(Date.now() - 2 * MINUTE);
-  utimesSync(stamp, old2, old2);
+  const twoMinutesAgo = new Date(Date.now() - 2 * MINUTE);
+  utimesSync(stamp, twoMinutesAgo, twoMinutesAgo);
   assert.equal(box.follow().status, 0);
   assert.equal(box.head(), next);
 }));
