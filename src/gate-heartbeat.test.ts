@@ -1,244 +1,193 @@
 /**
- * #3851: the control plane's external heartbeat. Every clock, read, send and file is injected, so the decision is
- * proven offline -- the resource ban bars a live read of the fleet and nothing here reaches a network.
- *
- * The tick is the `updated_at` of a standing comment on a11ign/a11ign#3880 (#3897), so a fixture is the comment's
- * `{created_at, updated_at}` as the reader asks for them.
+ * #3851: the control plane's external heartbeat. Every clock, answer, send and file is injected, so the decision is
+ * proven offline, and the CLI tests run the script with `fetch` replaced, so nothing here reaches a network.
  */
-// no-token: gh -- the CLI tests below put a FAKE `gh` first on PATH; nothing here spawns the real one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  STALE_AFTER_MS, READ_TIMEOUT_MS, HEARTBEAT_COMMENT_ID, TELEGRAM_TOKEN_FILE, GH_TOKEN_FILE, judgeTick, messageFor, run, readGateLastTick, telegramSender, chatIdFrom,
+  STALE_AFTER_MS, REMIND_AFTER_MS, READ_TIMEOUT_MS, RECEIVER_URL, TELEGRAM_TOKEN_FILE, EMPTY_STATE, askReceiver, judge, run, stateFrom,
+  telegramSender, chatIdFrom, type Answer, type State,
 } from "./gate-heartbeat.ts";
+import { parse } from "yaml";
 import { shippedControlUnits } from "./control-unit-drift.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ANSIBLE = join(HERE, "..", "ansible");
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const NOW = Date.parse("2026-10-06T20:00:00Z");
-const CREATED = Date.parse("2026-10-06T10:00:00Z");
 
-/** The comment body the reader returns for a tick at `updatedMs`; GitHub stamps whole seconds. */
-const iso = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(".000", "");
-const comment = (updatedMs: number, createdMs = CREATED) => JSON.stringify({ created_at: iso(createdMs), updated_at: iso(updatedMs) });
+const GOOD: Answer = { kind: "receiver" };
+const SILENT: Answer = { kind: "none", reason: "ECONNREFUSED" };
+const WRONG: Answer = { kind: "other", reason: "HTTP 502, not the receiver's answer" };
 
 /** A run of the whole decision against a scripted clock, recording what was sent and what was remembered. */
-function harness({ stateFile = "none", sendResult = { ok: true } } = {}) {
-  let standing = stateFile;
+function harness(initial: State = { ...EMPTY_STATE, lastGoodAtMs: NOW }) {
+  let state = initial;
   const sent: string[] = [];
-  let tickAt: number | null = NOW;
-  let clock = NOW;
-  let readFails: string | null = null;
-  let sendOk = sendResult.ok;
-  const step = (minutesLater: number) => {
-    clock = NOW + minutesLater * MINUTE;
-    return run({
-      now: () => clock,
-      read: () => (readFails ? { ok: false, reason: readFails } : { ok: true, value: comment(tickAt!) }),
-      send: async (text: string) => { if (sendOk) sent.push(text); return sendOk ? { ok: true } : { ok: false, reason: "refused" }; },
-      loadStanding: () => standing as never,
-      saveStanding: (s: string) => { standing = s; },
-    });
-  };
-  return {
-    step, sent, standing: () => standing,
-    lastTickAt: (minutesAfterNow: number) => { tickAt = NOW + minutesAfterNow * MINUTE; },
-    failRead: (reason: string | null) => { readFails = reason; },
-    sendWorks: (ok: boolean) => { sendOk = ok; },
-  };
+  let sendOk = true;
+  const step = (minutesAfterNow: number, answer: Answer) => run({
+    now: () => NOW + minutesAfterNow * MINUTE,
+    ask: async () => answer,
+    send: async (text: string) => { if (sendOk) sent.push(text); return sendOk ? { ok: true } : { ok: false, reason: "refused" }; },
+    loadState: () => state,
+    saveState: (s: State) => { state = s; },
+  });
+  return { step, sent, state: () => state, sendWorks: (ok: boolean) => { sendOk = ok; } };
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// judgeTick -- the boundary, and the values that are not a time.
+// judge -- the three verdicts and the ten-minute boundary.
 // ---------------------------------------------------------------------------------------------------------
 
-test("judgeTick: nine minutes is fresh, exactly ten is fresh, eleven is stale", () => {
-  for (const [minutes, status] of [[9, "fresh"], [10, "fresh"], [11, "stale"]] as const) {
-    const verdict = judgeTick(comment(NOW - minutes * MINUTE), NOW);
-    assert.equal(verdict.status, status, `${minutes} min`);
-  }
+test("judge: ten minutes without a good answer is still fresh, a moment more is stale or cannot-tell", () => {
   assert.equal(STALE_AFTER_MS, 10 * MINUTE);
+  assert.deepEqual(judge(GOOD, null, NOW), { status: "fresh", lastGoodAtMs: NOW });
+  for (const bad of [SILENT, WRONG]) assert.equal(judge(bad, NOW - STALE_AFTER_MS, NOW).status, "fresh", bad.kind);
+  assert.equal(judge(SILENT, NOW - STALE_AFTER_MS - 1, NOW).status, "stale");
+  assert.equal(judge(WRONG, NOW - STALE_AFTER_MS - 1, NOW).status, "cannot-tell");
 });
 
-test("judgeTick: a body that is not a comment with two times is CANNOT_TELL, never fresh", () => {
-  const good = { created_at: "2026-10-06T10:00:00Z", updated_at: "2026-10-06T19:59:00Z" };
-  assert.equal(judgeTick(JSON.stringify(good), NOW).status, "fresh", "the control: this shape reads");
-  for (const body of [
-    "", "   ", "null", "yesterday", "[]", "1791318587803", "{}", '{"message":"Not Found","status":"404"}',
-    JSON.stringify({ ...good, updated_at: null }), JSON.stringify({ ...good, updated_at: "1791318587803" }),
-    JSON.stringify({ ...good, updated_at: "2026-13-45T99:99:99Z" }), JSON.stringify({ updated_at: good.updated_at }),
-  ]) {
-    assert.equal(judgeTick(body, NOW).status, "cannot-tell", JSON.stringify(body));
-  }
-});
-
-test("judgeTick: an updated_at earlier than the comment's own created_at is CANNOT_TELL, not stale", () => {
-  const verdict = judgeTick(comment(CREATED - MINUTE), NOW);
-  assert.equal(verdict.status, "cannot-tell");
-  assert.match(verdict.status === "cannot-tell" ? verdict.reason : "", /earlier than its created_at/);
-});
-
-test("judgeTick: a stamp a little ahead of this clock is fresh at age zero (GitHub's clock is the reference)", () => {
-  const verdict = judgeTick(comment(NOW + 30_000), NOW);
-  assert.deepEqual(verdict, { status: "fresh", ageMs: 0, atMs: NOW + 30_000 });
+test("judge: with no good answer ever recorded, any failure is cannot-tell, never fresh and never stale", () => {
+  for (const bad of [SILENT, WRONG]) assert.equal(judge(bad, null, NOW).status, "cannot-tell", bad.kind);
 });
 
 // ---------------------------------------------------------------------------------------------------------
-// run -- one message per outage, a recovery, a re-arm.
+// run -- one message per outage, a daily reminder, a recovery, and what is kept.
 // ---------------------------------------------------------------------------------------------------------
 
-test("an 11-minute-old tick sends ONE message naming the age; 11 then 12 minutes sends none more; a fresh tick sends one recovery and re-arms", async () => {
+test("a short receiver restart stays fresh and says nothing", async () => {
   const h = harness();
-  h.lastTickAt(0);
-
-  await h.step(11);
-  assert.equal(h.sent.length, 1, "the first run past ten minutes must send exactly one message");
-  assert.match(h.sent[0], /STALE/);
-  assert.match(h.sent[0], /11 min/, "the message names the age");
-
-  await h.step(12);
-  await h.step(13);
-  assert.equal(h.sent.length, 1, "the same outage, still stale: no second message");
-
-  h.lastTickAt(14);
-  await h.step(14.5);
-  assert.equal(h.sent.length, 2, "a fresh tick after the outage sends one recovery line");
-  assert.match(h.sent[1], /RECOVERED/);
-
-  await h.step(15);
-  assert.equal(h.sent.length, 2, "recovered and still fresh: quiet");
-
-  await h.step(14 + 11);
-  assert.equal(h.sent.length, 3, "the re-armed alert fires again on the NEXT outage");
-  assert.match(h.sent[2], /STALE/);
+  for (const minute of [1, 5, 10]) assert.equal((await h.step(minute, SILENT)).verdict.status, "fresh");
+  await h.step(11, GOOD);
+  assert.equal(h.sent.length, 0);
 });
 
-test("POSITIVE CONTROL: a tick of 9 minutes sends nothing, and the same harness sends for 11", async () => {
-  const quiet = harness();
-  quiet.lastTickAt(0);
-  const nine = await quiet.step(9);
-  assert.equal(quiet.sent.length, 0, "9 minutes is within the limit");
-  assert.equal(nine.verdict.status, "fresh");
-
-  const loud = harness();
-  loud.lastTickAt(0);
-  await loud.step(11);
-  assert.equal(loud.sent.length, 1, "the identical harness DOES send past the limit -- so a sender never called fails here, not silently passes");
-});
-
-test("a read that cannot say is a message saying so, once, and never silence", async () => {
+test("an outage sends one message, a reminder at 24 hours and not before, then one recovery", async () => {
   const h = harness();
-  h.failRead("gh did not answer inside 20 s (ETIMEDOUT)");
-  await h.step(1);
+  await h.step(11, SILENT);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0], /CANNOT TELL/);
-  assert.match(h.sent[0], /ETIMEDOUT/);
-  assert.match(h.sent[0], /not "alive"/);
+  assert.match(h.sent[0], /STALE.*ECONNREFUSED.*11 min ago.*network or Funnel/);
 
-  await h.step(2);
-  assert.equal(h.sent.length, 1, "the same unreadable state sends no second message");
+  await h.step(12, SILENT);
+  await h.step(11 + REMIND_AFTER_MS / MINUTE - 1, SILENT);
+  assert.equal(h.sent.length, 1, "the same outage, inside a day: no second message");
 
-  h.failRead(null);
-  h.lastTickAt(2);
-  await h.step(2.5);
-  assert.match(h.sent[1], /RECOVERED/, "being able to read again, and fresh, ends it");
+  await h.step(11 + REMIND_AFTER_MS / MINUTE, SILENT);
+  assert.equal(h.sent.length, 2);
+  assert.match(h.sent[1], /STALE.*24 h ago/, "the reminder says how long it has lasted");
+  assert.equal(REMIND_AFTER_MS, 24 * HOUR);
+
+  const back = 12 + REMIND_AFTER_MS / MINUTE;
+  await h.step(back, GOOD);
+  await h.step(back + 1, GOOD);
+  assert.equal(h.sent.length, 3);
+  assert.match(h.sent[2], /RECOVERED/);
+
+  await h.step(back + 20, SILENT);
+  assert.equal(h.sent.length, 4, "re-armed for the next outage");
 });
 
-test("a malformed record is CANNOT_TELL through the whole run, not fresh", async () => {
-  let said = "";
-  const result = await run({
-    now: () => NOW, read: () => ({ ok: true, value: "not-json" }), send: async (text) => { said = text; return { ok: true }; },
-    loadStanding: () => "none", saveStanding: () => {},
-  });
-  assert.equal(result.verdict.status, "cannot-tell");
-  assert.match(said, /CANNOT TELL/);
+test("never a good answer: the message says since when, and the reminder how long", async () => {
+  const h = harness(EMPTY_STATE);
+  await h.step(0, WRONG);
+  await h.step(24 * 60, WRONG);
+  assert.match(h.sent[0], /CANNOT TELL.*HTTP 502.*not "alive"/);
+  assert.match(h.sent[1], /No good answer since 2026-10-06T20:00:00\.000Z \(24 h\)/);
 });
 
-test("a change of bad verdict is a new message: stale then unreadable tells the chairman both", async () => {
+test("a change of bad verdict is a new message", async () => {
   const h = harness();
-  h.lastTickAt(0);
-  await h.step(11);
-  h.failRead("exit 1");
-  await h.step(12);
+  await h.step(11, SILENT);
+  await h.step(12, WRONG);
   assert.equal(h.sent.length, 2);
   assert.match(h.sent[1], /CANNOT TELL/);
 });
 
 test("a message that did not leave is not counted as told: the next run retries it and the run reports the failure", async () => {
   const h = harness();
-  h.lastTickAt(0);
   h.sendWorks(false);
-  const first = await h.step(11);
-  assert.equal(h.standing(), "none", "standing is recorded only after a send succeeded");
+  const first = await h.step(11, SILENT);
+  assert.equal(h.state().standing, "none");
+  assert.equal(h.state().toldAtMs, null);
   assert.match(first.failure ?? "", /not sent, will retry/);
 
   h.sendWorks(true);
-  const second = await h.step(12);
-  assert.equal(h.sent.length, 1, "the retry went out");
-  assert.equal(second.failure, null);
-  assert.equal(h.standing(), "stale");
+  assert.equal((await h.step(12, SILENT)).failure, null);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.state().standing, "stale");
 });
 
-test("messageFor: nothing to say while fresh and nothing standing", () => {
-  assert.equal(messageFor("none", { status: "fresh", ageMs: MINUTE, atMs: NOW }), null);
+test("a failed recovery send still records the good answer, so a blip after it is not an outage", async () => {
+  const h = harness({ standing: "stale", toldAtMs: NOW, lastGoodAtMs: NOW - HOUR, badSinceMs: NOW });
+  h.sendWorks(false);
+  await h.step(1, GOOD);
+  assert.equal(h.state().lastGoodAtMs, NOW + MINUTE);
+  assert.equal(h.state().standing, "stale", "the recovery line is still owed");
+});
+
+test("an unsent recovery line waits for the receiver itself: a silent run inside the grace says nothing", async () => {
+  const h = harness({ standing: "stale", toldAtMs: NOW, lastGoodAtMs: NOW - HOUR, badSinceMs: NOW });
+  h.sendWorks(false);
+  await h.step(1, GOOD);
+  h.sendWorks(true);
+  assert.equal((await h.step(2, SILENT)).verdict.status, "fresh");
+  assert.equal(h.sent.length, 0);
+  await h.step(3, GOOD);
+  assert.match(h.sent[0], /RECOVERED/);
+});
+
+test("the old standing.json loads, and the first good run sends the recovery line", async () => {
+  const state = stateFrom('{"standing":"cannot-tell"}\n');
+  assert.deepEqual(state, { ...EMPTY_STATE, standing: "cannot-tell" });
+  const h = harness(state);
+  await h.step(0, GOOD);
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0], /RECOVERED/);
+  assert.deepEqual(stateFrom("{torn"), EMPTY_STATE);
 });
 
 // ---------------------------------------------------------------------------------------------------------
-// The reader -- a hard timeout and a refusal that names itself.
+// The ask -- the receiver's exact answer, and everything else.
 // ---------------------------------------------------------------------------------------------------------
 
-test("readGateLastTick: asks for the standing comment under a KILLING timeout and returns its body", () => {
-  const seen = { args: [] as string[], options: {} as Record<string, unknown> };
-  const spawn = ((_cmd: string, args: string[], options: Record<string, unknown>) => {
-    seen.args = args;
-    seen.options = options;
-    return { status: 0, stdout: `${comment(NOW)}\n`, stderr: "" };
-  }) as unknown as typeof spawnSync;
-  const read = readGateLastTick({ spawn, env: { GH_TOKEN: "x" }, readToken: () => "" });
-  assert.deepEqual(read, { ok: true, value: `${comment(NOW)}\n` });
-  assert.equal(seen.args[1], `repos/a11ign/a11ign/issues/comments/${HEARTBEAT_COMMENT_ID}`);
-  assert.equal(HEARTBEAT_COMMENT_ID, "6026375754", "the id #3897 names, on a11ign/a11ign#3880");
-  assert.ok(!seen.args.join(" ").includes("actions/variables"), "POSITIVE CONTROL: the old variable path is what this assertion is red on");
-  assert.equal(seen.options.timeout, READ_TIMEOUT_MS);
-  assert.equal(seen.options.killSignal, "SIGKILL", "a hung gh must be killed, not asked politely");
+test("askReceiver: the request is abandoned after 20 s", async () => {
+  const original = AbortSignal.timeout;
+  const asked: number[] = [];
+  AbortSignal.timeout = (ms: number) => { asked.push(ms); return original.call(AbortSignal, ms); };
+  try {
+    await askReceiver({ fetchImpl: answering(405, "") });
+  } finally { AbortSignal.timeout = original; }
+  assert.deepEqual(asked, [20_000]);
 });
 
-test("readGateLastTick: a timeout, a failure and a missing credential are each a refusal to say, with the reason", () => {
-  const timedOut = (() => ({ error: Object.assign(new Error("x"), { code: "ETIMEDOUT" }), status: null })) as unknown as typeof spawnSync;
-  const failed = (() => ({ status: 1, stdout: "", stderr: "gh: Resource not accessible by personal access token (HTTP 403)\nmore" })) as unknown as typeof spawnSync;
-  const gone = (() => ({ status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" })) as unknown as typeof spawnSync;
-  const never = (() => { throw new Error("must not spawn without a credential"); }) as unknown as typeof spawnSync;
-  const withToken = { env: { GH_TOKEN: "x" }, readToken: () => "" };
+const answering = (status: number, body: string) => (async () => new Response(body, { status })) as typeof fetch;
 
-  const a = readGateLastTick({ ...withToken, spawn: timedOut });
-  assert.ok(!a.ok && /ETIMEDOUT/.test(a.reason));
-  const b = readGateLastTick({ ...withToken, spawn: failed });
-  assert.ok(!b.ok && /exited 1: .*HTTP 403/.test(b.reason) && !/more/.test(b.reason), "only the first line of stderr");
-  const d = readGateLastTick({ ...withToken, spawn: gone });
-  assert.ok(!d.ok && /HTTP 404/.test(d.reason), "a deleted comment names its status and is not a verdict about the tick");
-  const c = readGateLastTick({ spawn: never, env: {}, readToken: () => "  \n" });
-  assert.ok(!c.ok && /no GitHub credential/.test(c.reason));
+test("askReceiver: a GET of the public address under a timeout; only 405 `POST only` is the receiver", async () => {
+  let seen: { url: string; init: RequestInit } | null = null;
+  const fetchImpl = (async (url: string, init: RequestInit) => { seen = { url, init }; return new Response('{"error":"POST only"}', { status: 405 }); }) as typeof fetch;
+  assert.deepEqual(await askReceiver({ fetchImpl }), { kind: "receiver" });
+  assert.equal(seen!.url, RECEIVER_URL);
+  assert.equal(RECEIVER_URL, "https://agents.tail15a8bb.ts.net/webhook");
+  assert.equal(seen!.init.method, undefined, "a GET: the receiver stores nothing for one");
+  assert.ok(seen!.init.signal instanceof AbortSignal);
+  for (const [status, body] of [[404, '{"error":"POST only"}'], [502, ""], [405, "<html>"], [405, '{"error":"no"}'], [200, "ok"]] as const) {
+    const answer = await askReceiver({ fetchImpl: answering(status, body) });
+    assert.equal(answer.kind, "other", `${status} ${body}`);
+  }
 });
 
-test("readGateLastTick: the token file is used when GH_TOKEN is unset, and the path is #1875's", () => {
-  // Read as text, not imported: `fleet-playbook.ts` parses flags at import and needs the laid fleet layer.
-  const playbookSource = readFileSync(join(HERE, "fleet-playbook.ts"), "utf8");
-  assert.ok(playbookSource.includes('export const GH_TOKEN_FILE = join(homedir(), ".config", "a11y-witness", "gh-token");'), "#1875's path moved");
-  assert.match(GH_TOKEN_FILE, /\/\.config\/a11y-witness\/gh-token$/, "one credential path, not two");
-  let token = "";
-  const spawn = ((_c: string, _a: string[], options: { env: NodeJS.ProcessEnv }) => {
-    token = options.env.GH_TOKEN ?? "";
-    return { status: 0, stdout: comment(NOW), stderr: "" };
-  }) as unknown as typeof spawnSync;
-  readGateLastTick({ spawn, env: {}, readToken: () => "from-file\n" });
-  assert.equal(token, "from-file");
+test("askReceiver: a timeout and a dead network are no answer, with the reason", async () => {
+  const timedOut = (async () => { throw new DOMException("aborted", "TimeoutError"); }) as typeof fetch;
+  assert.deepEqual(await askReceiver({ fetchImpl: timedOut }), { kind: "none", reason: `no answer inside ${READ_TIMEOUT_MS / 1000} s` });
+  const offline = (async () => { throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } }); }) as typeof fetch;
+  assert.deepEqual(await askReceiver({ fetchImpl: offline }), { kind: "none", reason: "ENOTFOUND" });
 });
 
 // ---------------------------------------------------------------------------------------------------------
@@ -311,43 +260,62 @@ test("telegramSender: neither an HTTP failure nor a thrown error carries the tok
 });
 
 // ---------------------------------------------------------------------------------------------------------
-// The whole CLI, against a FAKE `gh` first on PATH and no network: the entry point, the state file and the exit.
+// The whole CLI with `fetch` replaced and no network: the entry point, the state file and the exit.
 // ---------------------------------------------------------------------------------------------------------
 
 // The child runs TypeScript, which plain node does not; `tsx` is the core's, resolved from where this test sits (the lay under the core).
 const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href;
 
-function cli(updatedMs: number, extraEnv: Record<string, string> = {}) {
+/** Runs the script where every request answers `status`, over a state file holding `seed`. */
+function cli(status: number, seed: Partial<State>) {
   const dir = mkdtempSync(join(tmpdir(), "heartbeat-"));
-  const gh = join(dir, "gh");
-  writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' '${comment(updatedMs)}'\n`);
-  chmodSync(gh, 0o755);
-  const result = spawnSync(process.execPath, ["--import", TSX, join(HERE, "gate-heartbeat.ts")], {
+  const stub = join(dir, "stub-fetch.mjs");
+  writeFileSync(stub, `globalThis.fetch = async () => new Response('{"error":"POST only"}', { status: ${status} });\n`);
+  writeFileSync(join(dir, "standing.json"), JSON.stringify(seed));
+  const result = spawnSync(process.execPath, ["--import", TSX, "--import", pathToFileURL(stub).href, join(HERE, "gate-heartbeat.ts")], {
     encoding: "utf8", timeout: 30_000,
     env: {
-      PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: "fake", STATE_DIRECTORY: dir, HOME: dir,
+      PATH: process.env.PATH, STATE_DIRECTORY: dir, HOME: dir,
       A11Y_HEARTBEAT_TELEGRAM_TOKEN_FILE: join(dir, "absent-token"), A11Y_HEARTBEAT_TELEGRAM_CHAT_FILE: join(dir, "absent-chat"),
-      ...extraEnv,
     },
   });
-  return { dir, result };
+  return { dir, result, state: () => stateFrom(readFileSync(join(dir, "standing.json"), "utf8")) };
 }
 
-test("CLI: a fresh tick exits 0 and says fresh", () => {
-  const { dir, result } = cli(Date.now());
+test("CLI: the receiver's answer exits 0, says fresh and records the time", () => {
+  const before = Date.now();
+  const { dir, result, state } = cli(405, { lastGoodAtMs: Date.now() - HOUR });
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /gate heartbeat: fresh/);
+    assert.ok(state().lastGoodAtMs! >= before);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("CLI: a stale tick with no Telegram route FAILS the unit loudly and leaves nothing recorded as told", () => {
-  const { dir, result } = cli(Date.now() - 11 * MINUTE);
+test("CLI: a cannot-tell run exits 1, and with no Telegram route nothing is recorded as told", () => {
+  const { dir, result, state } = cli(502, { lastGoodAtMs: Date.now() - 11 * MINUTE });
   try {
-    assert.equal(result.status, 1, "a heartbeat that cannot message must fail, not exit 0");
-    assert.match(result.stdout, /gate heartbeat: stale \(last tick 11 min old\)/);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /gate heartbeat: cannot-tell \(HTTP 502/);
     assert.match(result.stderr, /no route/);
-    assert.throws(() => readFileSync(join(dir, "standing.json")), /ENOENT/, "not counted as told");
+    assert.equal(state().standing, "none");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("CLI: a bad verdict that was already told sends nothing and still fails the unit", () => {
+  const { dir, result } = cli(502, { standing: "cannot-tell", toldAtMs: Date.now(), lastGoodAtMs: Date.now() - HOUR });
+  try {
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stderr, "", "nothing was sent, so nothing failed to send");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("CLI: a fresh run whose recovery line does not leave still fails the unit", () => {
+  const { dir, result } = cli(405, { standing: "stale", lastGoodAtMs: Date.now() - HOUR });
+  try {
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /gate heartbeat: fresh/);
+    assert.match(result.stderr, /no route/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -378,7 +346,7 @@ test("the service reads nothing from the agents host: no ssh, no agents-host pat
   for (const source of [readFileSync(join(HERE, "gate-heartbeat.ts"), "utf8"), text("files/a11y-gate-heartbeat.service")]) {
     const code = source.split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*|#)/.test(line)).join("\n");
     assert.ok(!/\bssh\b/i.test(code), "an ssh to a frozen host blocks");
-    assert.ok(!/work-tick-completion|\.local\/state\/agent-org/.test(code), "the tick is read from GitHub, not the host's file");
+    assert.ok(!/work-tick-completion|\.local\/state\/agent-org/.test(code), "the host is asked over HTTPS, not read from its files");
   }
 });
 
@@ -391,4 +359,15 @@ test("the playbook installs both units, and control-unit-drift derives them from
   });
   assert.ok("shipped" in derived, JSON.stringify(derived));
   assert.deepEqual(Object.keys(derived.shipped).sort(), ["a11y-gate-heartbeat.service", "a11y-gate-heartbeat.timer"]);
+});
+
+test("the playbook deletes the token file only after asserting that /root/control has no reader of it (A11-831)", () => {
+  const tasks = parse(text("gate-heartbeat-schedule.yml")).at(-1).tasks as Record<string, { argv?: string[]; that?: string[]; state?: string; path?: string }>[];
+  const look = tasks.findIndex((t) => t["ansible.builtin.command"]?.argv?.[0] === "grep");
+  const guard = tasks.findIndex((t) => t["ansible.builtin.assert"]?.that?.includes("heartbeat_token_readers.rc == 1"));
+  const remove = tasks.findIndex((t) => t["ansible.builtin.file"]?.state === "absent");
+  assert.ok(look > -1 && guard > look && remove > guard, `${look} ${guard} ${remove}`);
+  assert.deepEqual(tasks[look]["ansible.builtin.command"].argv!.slice(3),
+    ["/root/control/src/gate-heartbeat.ts", "/root/control/src/fleet-playbook.ts"]);
+  assert.equal(tasks[remove]["ansible.builtin.file"].path, "/root/.config/a11y-witness/gh-token");
 });

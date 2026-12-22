@@ -27,7 +27,7 @@ import { validRef, guestCommitVars, startPlaybookUnit, moveControlPlane, install
   pinnedBuild, buildOf, buildStates, buildAssertion, buildGate, guestBuilds, linkGate, allowOfflineNames, linkGateFor,
   inventorySources, inventoryReadScript, parseInventoryReads, protocolGuardVerdict,
   fleetHoldUntil, fleetHoldWorkers, fleetHoldReachesTarget, activeFleetHolds, allowHoldNumbers, sequenceHoldGate,
-  GH_TOKEN_FILE, ghEnvironment, fleetHoldReadRefusal, readFleetGatedIssues, readGateSnapshot, tokenSetOf,
+  fleetHoldReadRefusal, readFleetGatedIssues, readGateSnapshot,
   writeIdentityFor, overrideUnitParts, limitTouches, identityStepFailure, readLocalProtocol, guardProtocolChange,
   lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart, trialFlagsRefusal, trialAsked, trialExtraVars }
   from "./fleet-playbook.ts";
@@ -1301,54 +1301,59 @@ test("#1839: a gh failure refuses rather than reading as no hold -- \"could not 
 const GH_UNAUTHENTICATED = "To get started with GitHub CLI, please run:  gh auth login\n"
   + "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
 
-test("#1875: the token file is read into GH_TOKEN when it exists, and an explicit GH_TOKEN wins", () => {
-  const fromFile = ghEnvironment({ PATH: "/usr/bin" }, () => "github_pat_fixture\n");
-  assert.equal(fromFile.GH_TOKEN, "github_pat_fixture", "the file's token, trimmed of its trailing newline");
-  assert.equal(fromFile.PATH, "/usr/bin", "the rest of the environment passes through");
-
-  const explicit = ghEnvironment({ GH_TOKEN: "set-by-caller" }, () => { throw new Error("must not be read"); });
-  assert.equal(explicit.GH_TOKEN, "set-by-caller");
-});
-
-test("#1875: with no token file, gh runs in the environment it was given -- a gh login elsewhere still works", () => {
-  const env = { PATH: "/usr/bin" };
-  assert.equal(ghEnvironment(env, () => ""), env, "an absent file must not invent an empty GH_TOKEN");
-  assert.equal(ghEnvironment(env, () => "  \n"), env, "a blank file is no token either");
-  assert.equal("GH_TOKEN" in ghEnvironment(env, () => ""), false);
-});
-
-test("#1875: tokenless and unauthenticated, the refusal names the token file and this row, not gh auth login", () => {
-  const refusal = fleetHoldReadRefusal({ chosen: "deploy.yml", tokenSet: false,
-    error: { message: "Command failed: gh issue list", stderr: GH_UNAUTHENTICATED } });
-  assert.ok(refusal.includes(GH_TOKEN_FILE), `the refusal must name ${GH_TOKEN_FILE}: ${refusal}`);
-  assert.match(refusal, /#1875/);
-  assert.doesNotMatch(refusal, /gh auth login/, "an interactive login on a shared root box is what the ruling rejected");
-  assert.match(refusal, /^REFUSING deploy\.yml: .*Could not ask is not may proceed\.$/s);
-  assert.match(GH_TOKEN_FILE, /\/\.config\/a11y-witness\/gh-token$/, "the path ceo's ruling named, under this user's home");
-});
-
-test("#1875: with a credential present, the refusal keeps gh's own reason -- an expired token is not a missing one", () => {
-  const expired = fleetHoldReadRefusal({ chosen: "provision-role.yml", tokenSet: true,
+test("the refusal keeps gh's own reason, else the error's first line", () => {
+  const expired = fleetHoldReadRefusal({ chosen: "provision-role.yml",
     error: { message: "Command failed: gh issue list", stderr: "HTTP 401: Bad credentials (https://api.github.com/graphql)\n" } });
-  assert.match(expired, /\(HTTP 401: Bad credentials/);
-  assert.ok(!expired.includes(GH_TOKEN_FILE), "a token that exists must not be reported as absent");
-  assert.match(expired, /Could not ask is not may proceed\.$/);
+  assert.match(expired, /^REFUSING provision-role\.yml: .*\(HTTP 401: Bad credentials.*Could not ask is not may proceed\.$/);
+  const noStderr = fleetHoldReadRefusal({ chosen: "deploy.yml", error: { message: "spawnSync gh ENOENT\nmore" } });
+  assert.match(noStderr, /\(spawnSync gh ENOENT\)/);
+});
 
-  const loggedInElsewhere = fleetHoldReadRefusal({ chosen: "deploy.yml", tokenSet: false,
-    error: { message: "Command failed: gh issue list", stderr: "error connecting to api.github.com\n" } });
-  assert.match(loggedInElsewhere, /\(error connecting to api\.github\.com\)/,
-    "a host logged in the ordinary way (no token file) gets gh's reason, never advice about a file it should not have");
+// A11-831: where `gh` has no credential the rows are read unauthenticated. A rejected credential never is.
+/** A read whose `gh` fails as `failure` says, counting the unauthenticated reads it then makes. */
+async function readAfterGhFails(failure: { code?: string; stderr?: string; }, env: NodeJS.ProcessEnv = { PATH: "/usr/bin" }) {
+  const repos: string[] = [];
+  const run = (() => { throw Object.assign(new Error("Command failed: gh issue list"), failure); }) as never;
+  const readWithoutCredential = async (repo: string) => { repos.push(repo); return [{ number: 7, body: "public" }]; };
+  const read = readFleetGatedIssues({ env, run, readWithoutCredential });
+  return { read, repos, rows: await read.catch(() => null) };
+}
 
-  const noStderr = fleetHoldReadRefusal({ chosen: "deploy.yml", tokenSet: true, error: { message: "spawnSync gh ENOENT" } });
-  assert.match(noStderr, /\(spawnSync gh ENOENT\)/, "no stderr at all (gh missing, #1870) falls back to the error's own first line");
+test("A11-831: gh with no login, or no gh at all, reads the rows without a credential", async () => {
+  for (const failure of [{ stderr: GH_UNAUTHENTICATED }, { code: "ENOENT" }]) {
+    const { rows, repos } = await readAfterGhFails(failure);
+    assert.deepEqual(rows, [{ number: 7, body: "public" }], JSON.stringify(failure));
+    assert.deepEqual(repos, ["a11ign/a11ign"]);
+  }
+});
+
+// gh's own 401 text, which also names `gh auth login`.
+const GH_REJECTED = "HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login\n";
+
+test("A11-831: a rejected credential, or an explicit GH_TOKEN, is a refusal and never a fallback", async () => {
+  for (const { failure, env } of [
+    { failure: { stderr: GH_REJECTED }, env: { PATH: "/usr/bin" } },
+    { failure: { stderr: GH_UNAUTHENTICATED }, env: { GH_TOKEN: "set-by-caller" } },
+    { failure: { code: "ENOENT" }, env: { GH_TOKEN: "set-by-caller" } },
+  ]) {
+    const { read, repos } = await readAfterGhFails(failure, env);
+    await assert.rejects(read, /Command failed: gh issue list/);
+    assert.deepEqual(repos, [], JSON.stringify({ failure, env }));
+  }
+});
+
+test("A11-831: neither former reader of the dead token file names it", () => {
+  for (const file of ["./fleet-playbook.ts", "./gate-heartbeat.ts"]) {
+    assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /gh-token/, file);
+  }
 });
 
 // #5307: from control's own checkout the read asked `a11ign/control`, which has issues disabled, so every write play
 // refused before reaching the plane. The argv is what gh is shown, so that is what this pins.
-test("#5307: the hold read names the repository its rows live in, whichever checkout runs the play", () => {
+test("#5307: the hold read names the repository its rows live in, whichever checkout runs the play", async () => {
   const argvs: string[][] = [];
   const run = ((_cmd: string, args: string[]) => { argvs.push(args); return "[]"; }) as never;
-  readFleetGatedIssues({ env: { PATH: "/usr/bin" }, readToken: () => "token", run });
+  await readFleetGatedIssues({ env: { PATH: "/usr/bin" }, run });
   assert.equal(argvs.length, 1, "one read, one gh call");
   const repo = argvs[0].indexOf("--repo");
   assert.notEqual(repo, -1, `gh must be told the repository: ${argvs[0].join(" ")}`);
@@ -1373,76 +1378,76 @@ function snapshotOf(rows: { number: number; labels: string[] | null; body: strin
   return { ageMs, rows } as never;
 }
 
-const managerEnv = { env: { PATH: "/usr/bin" }, readToken: () => "token", run: managerGh() };
+const managerEnv = { env: { PATH: "/usr/bin" }, run: managerGh() };
 
 /** What `enforceSequenceHold` prints when the read throws; fails the test when the read returns instead. */
-function refusalFrom(read: () => unknown): string {
+async function refusalFrom(read: () => Promise<unknown>): Promise<string> {
   try {
-    read();
+    await read();
   } catch (error) {
-    return fleetHoldReadRefusal({ chosen: "deploy.yml", error: error as never, tokenSet: tokenSetOf(error) });
+    return fleetHoldReadRefusal({ chosen: "deploy.yml", error: error as never });
   }
   throw new Error("the read was expected to refuse, and it returned");
 }
 
-test("#5575 (a): a manager's read with a fresh snapshot and no fleet-gated row is an empty list, not a refusal", () => {
-  const rows = readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5101, labels: ["lane:any"], body: "no hold" }]) });
+test("#5575 (a): a manager's read with a fresh snapshot and no fleet-gated row is an empty list, not a refusal", async () => {
+  const rows = await readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5101, labels: ["lane:any"], body: "no hold" }]) });
   assert.deepEqual(rows, []);
 });
 
-test("#5575 (b): a manager's snapshot older than its bound is could-not-ask, with its age on the line; the bound itself is fresh", () => {
-  const fresh = readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([], SNAPSHOT_BOUND_MINUTES * MINUTE_MS) });
+test("#5575 (b): a manager's snapshot older than its bound is could-not-ask, with its age on the line; the bound itself is fresh", async () => {
+  const fresh = await readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([], SNAPSHOT_BOUND_MINUTES * MINUTE_MS) });
   assert.deepEqual(fresh, [], `${SNAPSHOT_BOUND_MINUTES} min old is still within the bound`);
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([], (SNAPSHOT_BOUND_MINUTES + 1) * MINUTE_MS) }));
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([], (SNAPSHOT_BOUND_MINUTES + 1) * MINUTE_MS) }));
   assert.match(line, /could not ask/);
   assert.match(line, /the gate's snapshot is 16 min old, past its 15 min bound/);
   assert.match(line, /Could not ask is not may proceed\.$/);
 });
 
-test("#5575 (c): a manager's fresh snapshot with a live Fleet-hold-until row refuses as a hold", () => {
-  const rows = readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5101, labels: ["fleet-gated"], body: "Fleet-hold-until: 2099-01-01T00:00:00Z" }]) });
+test("#5575 (c): a manager's fresh snapshot with a live Fleet-hold-until row refuses as a hold", async () => {
+  const rows = await readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5101, labels: ["fleet-gated"], body: "Fleet-hold-until: 2099-01-01T00:00:00Z" }]) });
   assert.deepEqual(rows, [{ number: 5101, body: "Fleet-hold-until: 2099-01-01T00:00:00Z" }]);
   const { refusal } = sequenceHoldGate({ chosen: "deploy.yml", holds: activeFleetHolds(rows, Date.now()), allowHold: [] });
   assert.match(refusal ?? "", /a fleet-hold sequence is active/);
   assert.match(refusal ?? "", /held by #5101 until 2099-01-01T00:00:00Z/);
 });
 
-test("#5575 (d): any other caller runs the live read with the same argv as before, and never opens the snapshot", () => {
+test("#5575 (d): any other caller runs the live read with the same argv as before, and never opens the snapshot", async () => {
   const argvs: string[][] = [];
   let snapshotReads = 0;
   const run = ((_cmd: string, args: string[]) => { argvs.push(args); return "[]"; }) as never;
-  readFleetGatedIssues({ env: { PATH: "/usr/bin" }, readToken: () => "token", run, readSnapshot: () => { snapshotReads += 1; return snapshotOf([]); } });
+  await readFleetGatedIssues({ env: { PATH: "/usr/bin" }, run, readSnapshot: () => { snapshotReads += 1; return snapshotOf([]); } });
   assert.deepEqual(argvs, [["issue", "list", "--state", "open", "--label", "fleet-gated", "--json", "number,body", "--limit", "100", "--repo", "a11ign/a11ign"]]);
   assert.equal(snapshotReads, 0, "a caller the wrapper did not refuse must not be routed to the snapshot");
 });
 
-test("#5575 (d): another gh refusal from a non-manager still propagates, and never reads the snapshot", () => {
+test("#5575 (d): another gh refusal from a non-manager still propagates, and never reads the snapshot", async () => {
   let snapshotReads = 0;
-  const run = (() => { throw Object.assign(new Error("Command failed: gh issue list"), { stderr: GH_UNAUTHENTICATED }); }) as never;
-  const line = refusalFrom(() => readFleetGatedIssues({ env: { PATH: "/usr/bin" }, readToken: () => "token", run, readSnapshot: () => { snapshotReads += 1; return snapshotOf([]); } }));
+  const run = (() => { throw Object.assign(new Error("Command failed: gh issue list"), { stderr: GH_REJECTED }); }) as never;
+  const line = await refusalFrom(() => readFleetGatedIssues({ env: { PATH: "/usr/bin" }, run, readSnapshot: () => { snapshotReads += 1; return snapshotOf([]); } }));
   assert.equal(snapshotReads, 0);
   assert.match(line, /could not ask/);
 });
 
-test("#5575 (e): an unreadable snapshot is could-not-ask, in the words the refusal already uses", () => {
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => { throw Object.assign(new Error("Command failed: node gate-snapshot-read.ts"), { stderr: "no snapshot store at /x\n" }); } }));
+test("#5575 (e): an unreadable snapshot is could-not-ask, in the words the refusal already uses", async () => {
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => { throw Object.assign(new Error("Command failed: node gate-snapshot-read.ts"), { stderr: "no snapshot store at /x\n" }); } }));
   assert.match(line, /^REFUSING deploy\.yml: could not ask whether a fleet-hold sequence is active \(no snapshot store at \/x\)\. Could not ask is not may proceed\.$/);
 });
 
-test("#5575 (f): a fleet-gated row the snapshot lists without its body is could-not-ask, naming the row, never no-hold", () => {
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5101, labels: ["fleet-gated"], body: null }]) }));
+test("#5575 (f): a fleet-gated row the snapshot lists without its body is could-not-ask, naming the row, never no-hold", async () => {
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5101, labels: ["fleet-gated"], body: null }]) }));
   assert.match(line, /could not ask/);
   assert.match(line, /fleet-gated #5101 without its body/);
 });
 
-test("#5575: a row the snapshot lists without its labels is could-not-ask, since it cannot be told from a fleet-gated one", () => {
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5102, labels: null, body: "Fleet-hold-until: 2099-01-01T00:00:00Z" }]) }));
+test("#5575: a row the snapshot lists without its labels is could-not-ask, since it cannot be told from a fleet-gated one", async () => {
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5102, labels: null, body: "Fleet-hold-until: 2099-01-01T00:00:00Z" }]) }));
   assert.match(line, /could not ask/);
   assert.match(line, /#5102 without its labels/);
 });
 
-test("#5575: a row that is not fleet-gated may have no body at all -- only the gated rows must be readable", () => {
-  const rows = readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5103, labels: ["lane:any"], body: null }]) });
+test("#5575: a row that is not fleet-gated may have no body at all -- only the gated rows must be readable", async () => {
+  const rows = await readFleetGatedIssues({ ...managerEnv, readSnapshot: () => snapshotOf([{ number: 5103, labels: ["lane:any"], body: null }]) });
   assert.deepEqual(rows, []);
 });
 
@@ -1456,84 +1461,37 @@ function snapshotChild(stderr: string, status = 1): typeof execFileSync {
   return (() => { throw Object.assign(new Error("Command failed: agent-org gate-snapshot-read rows"), { status, stderr }); }) as never;
 }
 
-test("#5586 (a): a failed snapshot read quotes the child's first stderr line, not Node's footer, and still refuses", () => {
+test("#5586 (a): a failed snapshot read quotes the child's first stderr line, not Node's footer, and still refuses", async () => {
   const stderr = `${AGENT_ORG_HOST_LINE}\n    at ProjectDeclaration (file:///x.ts:1:1)\n    at main (file:///y.ts:2:2)\n\nNode.js v24.21.0\n`;
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot(snapshotChild(stderr)) }));
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot(snapshotChild(stderr)) }));
   assert.match(line, /^REFUSING deploy\.yml: could not ask whether a fleet-hold sequence is active \(agent-org gate-snapshot-read exited 1: "ProjectDeclarationRefusal: field AGENT_ORG_HOST REFUSED: /);
   assert.doesNotMatch(line, /Node\.js v24\.21\.0/);
   assert.match(line, /Could not ask is not may proceed\.$/);
 });
 
-test("#5586 (b): a failed snapshot read with nothing on stderr says its exit status and invents no cause", () => {
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot(snapshotChild("", 3)) }));
+test("#5586 (b): a failed snapshot read with nothing on stderr says its exit status and invents no cause", async () => {
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot(snapshotChild("", 3)) }));
   assert.equal(line, "REFUSING deploy.yml: could not ask whether a fleet-hold sequence is active (agent-org gate-snapshot-read exited 3 and printed nothing on stderr). Could not ask is not may proceed.");
 });
 
-test("#5586 (c): a snapshot read that succeeds is read exactly as before", () => {
+test("#5586 (c): a snapshot read that succeeds is read exactly as before", async () => {
   const stdout = JSON.stringify({ ageMs: MINUTE_MS, rows: [{ number: 5101, labels: ["fleet-gated"], body: "Fleet-hold-until: 2099-01-01T00:00:00Z" }] });
-  const rows = readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot((() => stdout) as never) });
+  const rows = await readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot((() => stdout) as never) });
   assert.deepEqual(rows, [{ number: 5101, body: "Fleet-hold-until: 2099-01-01T00:00:00Z" }]);
 });
 
-test("#5586 (d): a first stderr line longer than the bound is cut at it, and marked cut", () => {
+test("#5586 (d): a first stderr line longer than the bound is cut at it, and marked cut", async () => {
   const long = `ProjectDeclarationRefusal: ${"x".repeat(400)}`;
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot(snapshotChild(`${long}\nNode.js v24.21.0\n`)) }));
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot(snapshotChild(`${long}\nNode.js v24.21.0\n`)) }));
   const quoted = /"(ProjectDeclarationRefusal: x+)\.\.\. \(cut\)"/.exec(line);
   assert.ok(quoted, `the cut line is quoted and marked: ${line}`);
   assert.ok(quoted[1].length < long.length, "the quoted line is shorter than the line the child wrote");
   assert.doesNotMatch(line, /Node\.js v24\.21\.0/);
 });
 
-test("#5586 (e): a snapshot that exits 0 with unparseable stdout is refused as before", () => {
-  const line = refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot((() => "not json") as never) }));
+test("#5586 (e): a snapshot that exits 0 with unparseable stdout is refused as before", async () => {
+  const line = await refusalFrom(() => readFleetGatedIssues({ ...managerEnv, readSnapshot: () => readGateSnapshot((() => "not json") as never) }));
   assert.match(line, /^REFUSING deploy\.yml: could not ask whether a fleet-hold sequence is active \(Unexpected token /);
-});
-
-// reviewer-2 on #1910, 6d466546: `enforceSequenceHold` derived `tokenSet` from `existsSync`, so a blank token
-// file -- no token by `ghEnvironment`'s own reading, absent by bootstrap's `[ ! -s ]` -- took the credentialed
-// branch and passed gh's `gh auth login` hint through. Driven through the REAL reader, so the flag the
-// refusal reads is the one the read derived, not a value this test chose.
-/** What `enforceSequenceHold` would print for a read that fails with gh's unauthenticated text. */
-function refusalAfterRead(env: NodeJS.ProcessEnv, readToken: () => string): { refusal: string; ranWith: NodeJS.ProcessEnv } {
-  let ranWith: NodeJS.ProcessEnv = {};
-  const run = ((_cmd: string, _args: string[], opts: { env: NodeJS.ProcessEnv }) => {
-    ranWith = opts.env;
-    throw Object.assign(new Error("Command failed: gh issue list"), { stderr: GH_UNAUTHENTICATED });
-  }) as never;
-  try {
-    readFleetGatedIssues({ env, readToken, run });
-  } catch (error) {
-    return { refusal: fleetHoldReadRefusal({ chosen: "deploy.yml", error: error as never, tokenSet: tokenSetOf(error) }), ranWith };
-  }
-  throw new Error("the injected gh always fails, so the read must throw");
-}
-
-test("#1875: a BLANK token file is no credential -- the refusal names the file and this row, never gh auth login", () => {
-  for (const blank of ["", "  \n"]) {
-    const { refusal, ranWith } = refusalAfterRead({ PATH: "/usr/bin" }, () => blank);
-    assert.equal("GH_TOKEN" in ranWith, false, "gh ran tokenless, which is the state the refusal must describe");
-    assert.ok(refusal.includes(GH_TOKEN_FILE), `the refusal must name ${GH_TOKEN_FILE}: ${refusal}`);
-    assert.match(refusal, /#1875/);
-    assert.match(refusal, /is missing or empty/, "true of a blank file, where \"does not exist\" was not");
-    assert.doesNotMatch(refusal, /gh auth login/);
-  }
-});
-
-test("#1875 CONTROL: a non-blank token file, or an explicit GH_TOKEN, is a credential -- gh's own reason is kept", () => {
-  // The positive control for the test above: the same failing gh, with a token supplied, must NOT be
-  // reported as a missing file, or a refusal that always names the file would pass it.
-  const fromFile = refusalAfterRead({ PATH: "/usr/bin" }, () => "github_pat_fixture\n");
-  assert.equal(fromFile.ranWith.GH_TOKEN, "github_pat_fixture");
-  assert.ok(!fromFile.refusal.includes(GH_TOKEN_FILE), fromFile.refusal);
-  const explicit = refusalAfterRead({ GH_TOKEN: "set-by-caller" }, () => { throw new Error("must not be read"); });
-  assert.ok(!explicit.refusal.includes(GH_TOKEN_FILE), explicit.refusal);
-});
-
-test("#1875: a failure nobody classified (an unreadable token file, an injected reader) reads as credentialed", () => {
-  assert.equal(tokenSetOf(new Error("EACCES: permission denied")), true,
-    "an unreadable file exists, so the refusal keeps gh's reason rather than calling it missing");
-  assert.equal(tokenSetOf(Object.assign(new Error("x"), { tokenSet: false })), false);
-  assert.equal(tokenSetOf(null), true);
 });
 
 test("#1955: --display-mode is a flag the guard knows, or refuseUnknownFlags kills the run before ansible", () => {

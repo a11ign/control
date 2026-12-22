@@ -64,8 +64,7 @@ const PROTOCOL_REFUSAL_EXIT_CODE = 3;
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { sandboxGitEnv } from "./git-safe-env.ts";
 // The CARRIED copy of `cli-flags`, not `@a11ign/screenreader-fleet/cli-flags` (a11ign#87, ceo's ruling on a11ign#5306).
@@ -109,6 +108,8 @@ import { overrideInventory, overridePath, installOverrideCommand, inventoryEnvir
   parseKnownHostsRead, seedPlan, seedCommand, seedReport, identityProbeScript, parseIdentityProbe,
   identityGate } from "./fleet-host-identity.ts";
 import { requireControlPlaneHost, requireControlPlaneKey } from "./control-plane-host.ts";
+// A11-831: the hold read where `gh` has no credential. `fetch` and nothing else, so ADR 0012 holds.
+import { readFleetGatedIssuesWithoutCredential } from "./fleet-hold-read.ts";
 // #1356: THE SHARED SHAPE, moved out of this file so every other operator-host reader of "which boxes are
 // the fleet" (fleet-status.ts, fleet-wake.ts, fleet-discover.ts, lab-job.ts) can ask the control
 // plane's own inventory the same way, instead of a checkout's `inventory.yml` -- gitignored, and absent
@@ -1987,26 +1988,31 @@ const ROWS_REPO = "a11ign/a11ign";
  * for the core and wrong for control's own checkout, whose remote is `a11ign/control` with issues disabled:
  * a write play run from there refused on the hold read before it reached the plane.
  *
- * A FAILURE CARRIES `tokenSet`: whether the environment `gh` actually ran in held a token. It is
- * `ghEnvironment`'s own answer, not a second derivation of it, so a blank token file (which `ghEnvironment`
- * and bootstrap's `[ ! -s ]` both treat as absent) is tokenless here too. The earlier `existsSync` called
- * it credentialed and passed gh's `gh auth login` hint through (reviewer-2 on #1910).
+ * A HOST WHERE `gh` HAS NO CREDENTIAL READS THE SAME ROWS UNAUTHENTICATED (A11-831): the control plane keeps none, so none can
+ * expire there. Only a missing `gh`, or its own "not logged in" answer, goes that way. A rejected credential is a refusal, never a reason
+ * to fall back.
  *
  * A MANAGER'S LIST IS READ FROM THE GATE'S SNAPSHOT (#5575). The host's `gh` refuses a manager's `issue list --json body` before any call
  * is made, and says so; that refusal is the answer to "read it from the snapshot", not a failed read, so it is followed rather than refused.
  */
-export function readFleetGatedIssues({ env = process.env, readToken = readGhTokenFile, run = execFileSync, readSnapshot = readGateSnapshot }: { env?: NodeJS.ProcessEnv; readToken?: () => string; run?: typeof execFileSync; readSnapshot?: () => GateSnapshot; } = {}): { number: number; body: string; }[] {
-  const ghEnv = ghEnvironment(env, readToken);
+export async function readFleetGatedIssues({ env = process.env, run = execFileSync, readSnapshot = readGateSnapshot, readWithoutCredential = readFleetGatedIssuesWithoutCredential }: { env?: NodeJS.ProcessEnv; run?: typeof execFileSync; readSnapshot?: () => GateSnapshot; readWithoutCredential?: typeof readFleetGatedIssuesWithoutCredential; } = {}): Promise<{ number: number; body: string; }[]> {
   try {
     return JSON.parse(String(run("gh",
       ["issue", "list", "--state", "open", "--label", "fleet-gated", "--json", "number,body", "--limit", "100", "--repo", ROWS_REPO],
-      // stderr PIPED, not inherited: on a tokenless control plane gh's own text is "please run: gh auth
-      // login", which is the wrong advice for a root box (#1875) -- `fleetHoldReadRefusal` says what to do.
-      { encoding: "utf8", env: ghEnv, stdio: ["ignore", "pipe", "pipe"] })));
+      // stderr PIPED, not inherited: on a control plane with no login gh's own text is "please run: gh auth
+      // login", which is wrong advice for a root box (#1875) and is followed below rather than shown.
+      { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] })));
   } catch (error) {
     if (MANAGER_LIST_REFUSAL.test(String((error as { stderr?: unknown }).stderr ?? ""))) return gatedRowsFromSnapshot(readSnapshot());
-    throw Object.assign((error as Error), { tokenSet: Boolean(ghEnv.GH_TOKEN) });
+    if (!env.GH_TOKEN && ghHasNoCredential(error)) return readWithoutCredential(ROWS_REPO);
+    throw error;
   }
+}
+
+/** `gh` is not installed, or says it was never logged in. Its HTTP 401 answer also names `gh auth login`, so the match is on the first-run words. */
+function ghHasNoCredential(error: unknown): boolean {
+  const failure = error as { code?: unknown; stderr?: unknown; };
+  return failure.code === "ENOENT" || String(failure.stderr ?? "").includes("To get started with GitHub CLI");
 }
 
 /** The longest a gate snapshot may be before a hold read from it is "could not ask". The gate's tick is two minutes (`work-tick.timer.in`), so a snapshot inside this bound is a few ticks old at most; past it the list may be missing a hold, and it is not trusted. */
@@ -2067,70 +2073,11 @@ function gatedRowsFromSnapshot(snapshot: GateSnapshot): { number: number; body: 
   return gated;
 }
 
-/**
- * #1875: whether a failed fleet-hold read had a token, from the stamp `readFleetGatedIssues` puts on its
- * failure. With no stamp the credential was never classified: the token file was unreadable
- * (`readGhTokenFile` rethrows everything but ENOENT) or the reader was injected. That reads as PRESENT, so
- * the refusal keeps gh's own reason rather than claiming a file is missing when it is not.
- */
-export function tokenSetOf(error: unknown): boolean {
-  const stamped = (error as { tokenSet?: unknown } | null)?.tokenSet;
-  return typeof stamped === "boolean" ? stamped : true;
-}
-
-/**
- * #1875: WHERE THE CONTROL PLANE'S GITHUB CREDENTIAL LIVES -- `ceo`'s ruling of 2026-09-22 on that row. A
- * fine-grained PAT minted by `a11ign-ai-workers` with public-repositories read-only access and NO
- * permissions: the fleet-hold read is of a public repo's open issues, so the token exists only because
- * `gh` refuses to run unauthenticated, and a leak of it can write nothing anywhere. `root:root 0600`,
- * never in git, the same posture as the fleet SSH key beside it. `homedir()` rather than a literal
- * `/root`, because a `systemd-run` unit is not promised a `HOME` and `homedir()` falls back to the passwd
- * entry.
- */
-export const GH_TOKEN_FILE = join(homedir(), ".config", "a11y-witness", "gh-token");
-
-/** @returns {string} the token file's contents, or "" when it is absent or unreadable. */
-function readGhTokenFile(): string {
-  try {
-    return readFileSync(GH_TOKEN_FILE, "utf8");
-  } catch (error) {
-    // ABSENT IS AN ANSWER, not a swallowed error: the refusal below names this file when the read fails.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-    throw error;
-  }
-}
-
-/**
- * #1875: the environment `gh` runs in -- the token file's contents as `GH_TOKEN` when the caller has not
- * already set one. An explicit `GH_TOKEN` wins, and a host with neither (the agents host, logged in
- * through `gh auth login`) is handed back its environment unchanged, so this changes nothing anywhere the
- * file does not exist. PURE over its reader, so both branches are testable without a control plane.
- */
-export function ghEnvironment(env: NodeJS.ProcessEnv, readToken: () => string): NodeJS.ProcessEnv {
-  if (env.GH_TOKEN) return env;
-  const token = readToken().trim();
-  return token ? { ...env, GH_TOKEN: token } : env;
-}
-
-/**
- * #1875: the refusal when the fleet-hold read fails. When no token was supplied AND gh says it has no
- * login either (its own "gh auth login" hint -- gh's wording, matched because it names the mechanism), it
- * names the token file and the row that decided what goes in it INSTEAD of that hint: an interactive login
- * on a shared root box is the option the ruling rejected. Otherwise gh's own last line is the useful part
- * (an expired token, GitHub unreachable), so it is kept -- and a host logged in the ordinary way, the
- * agents host, never reads advice about a file it was never meant to have.
- */
-export function fleetHoldReadRefusal({ chosen, error, tokenSet }: { chosen: string; error: { message?: string; stderr?: string | Buffer; }; tokenSet: boolean; }): string {
-  const lead = `REFUSING ${chosen}: could not ask whether a fleet-hold sequence is active`;
-  const stderr = String(error.stderr ?? "");
-  if (!tokenSet && stderr.includes("gh auth login")) {
-    return `${lead}: this host has no GitHub credential -- GH_TOKEN is unset and ${GH_TOKEN_FILE} `
-      + "is missing or empty. Write the read-only token there (root:root 0600, never in git); it is read into "
-      + "GH_TOKEN for this check (#1875). Could not ask is not may proceed.";
-  }
-  const ghSaid = stderr.trim().split("\n").filter(Boolean).at(-1)
+/** The refusal when the fleet-hold read fails: the last line of gh's own reason, else the first line of the error's message. */
+export function fleetHoldReadRefusal({ chosen, error }: { chosen: string; error: { message?: string; stderr?: string | Buffer; }; }): string {
+  const cause = String(error.stderr ?? "").trim().split("\n").filter(Boolean).at(-1)
     ?? String(error.message ?? "").split("\n")[0];
-  return `${lead} (${ghSaid}). Could not ask is not may proceed.`;
+  return `REFUSING ${chosen}: could not ask whether a fleet-hold sequence is active (${cause}). Could not ask is not may proceed.`;
 }
 
 /**
@@ -2149,7 +2096,7 @@ export function fleetHoldReadRefusal({ chosen, error, tokenSet }: { chosen: stri
  * thing it means to `parseArgs` -- no `--limit`, i.e. the whole fleet -- so an operation that never named
  * one still collides with every scoped hold, exactly as it always collided with every unscoped one.
  */
-async function enforceSequenceHold(chosen: string, { readIssues = readFleetGatedIssues, nowMs = Date.now(), limitFlag }: { readIssues?: () => { number: number; body: string; }[]; nowMs?: number; limitFlag?: string; } = {}) {
+async function enforceSequenceHold(chosen: string, { readIssues = readFleetGatedIssues, nowMs = Date.now(), limitFlag }: { readIssues?: () => Promise<{ number: number; body: string; }[]>; nowMs?: number; limitFlag?: string; } = {}) {
   const allowHold = allowHoldNumbers(process.argv.slice(2));
   if (!LINK_GATED.includes(chosen)) {
     const { refusal } = sequenceHoldGate({ chosen, holds: [], allowHold, limitFlag });
@@ -2158,12 +2105,9 @@ async function enforceSequenceHold(chosen: string, { readIssues = readFleetGated
   }
   let issues;
   try {
-    issues = readIssues();
+    issues = await readIssues();
   } catch (error) {
-    // The read's own answer (`tokenSetOf`), never a re-read: an unreadable file already failed above, and
-    // re-reading it here would throw past this refusal.
-    const tokenSet = tokenSetOf(error);
-    process.stderr.write(`${fleetHoldReadRefusal({ chosen, error: (error as { message?: string; stderr?: string | Buffer }), tokenSet })}\n`);
+    process.stderr.write(`${fleetHoldReadRefusal({ chosen, error: (error as { message?: string; stderr?: string | Buffer }) })}\n`);
     process.exit(2);
     return;
   }
