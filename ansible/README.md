@@ -141,7 +141,7 @@ a manifest field and not part of the closing read.
 | timer | runs | what it does |
 |---|---|---|
 | `a11y-fleet-drift.timer` | hourly | `src/fleet-drift.ts --record`: reads every box's Windows build, Edge, NVDA and worker code against the manifest and writes `runs/fleet-drift.json`. **Read-only.** A box that is asleep is unread, not a difference. A parked box is not asked and is named in `parked`; a difference made by an owned trial is marked `trial` and does not fail the unit; drift fails it once it is 2 h old (see below). `fleet:watch` mirrors the record for the chairman's announcement channel. |
-| `a11y-fleet-freeze-daily.timer` | daily | `freeze.yml` on every reachable box: the freeze levers, then the Copilot eviction (`copilot.yml`), idempotent, no installs. Names the boxes it could not reach, so a box that was off is frozen, and loses the apps, the next day it is awake; an app it had to remove is recorded as a put-back and fails that run; `runs/fleet-freeze-last-run.json` is the record. |
+| `a11y-fleet-freeze-daily.timer` | hourly, 04:11 to 23:11 UTC, until every working box has been frozen that day | `src/fleet-leases/freeze-daily.ts`, which runs `freeze.yml` on the boxes it can lease: the freeze levers, then the Copilot eviction (`copilot.yml`), idempotent, no installs. It wakes a working box that is off and leaves a parked one alone; `runs/fleet-freeze-day.json` is the record (see below). |
 | `a11y-fleet-sweep.timer` | every 15 minutes (:05, :20, :35, :50) | `src/fleet-sweep.ts` (`fleet-sweep-schedule.yml`): a sweep runs when none has, the last is a day old, or a fleet job ended since. It wakes silent boxes, reads the fleet and writes `/var/lib/a11y-fleet-sweep/since.json`, the since-record behind `fleet:status` and `fleet status --json` (`boxAlerts`, A11-784). Installs nothing on a box. |
 
 `pnpm run fleet:status` and `pnpm run fleet:drift` exit 3 on any difference from the manifest, and a box that differs is out of capture: `lab:job` reads the workers it needs just before it dispatches and leaves a
@@ -157,6 +157,24 @@ An excused difference stays in `runs/fleet-drift.json`, marked `trial: "<owner>"
 
 **When the drift unit fails.** With `--record`: on drift at least 2 h old (each difference carries `since`), on a manifest it cannot read, and on a lost previous record. The 2 h are there because a trial deploy
 writes its records after its last box. `pnpm run fleet:drift` by hand exits 3 at once.
+
+**The freeze's day, and when its unit fails (A11-835).** A firing works on the working boxes not yet frozen today, and with none left it touches nothing. It waits up to 45 minutes for leases, freezes the boxes that
+are up, then wakes the silent ones and freezes those; auto-off powers them down again. What it could not freeze is left to the next firing. `runs/fleet-freeze-day.json` holds the day: `frozen`, `putBack`, the boxes still
+to do (`unreachable`, `failed`, `leased`, `unfinished`), `parked`, and `missed`. The unit fails:
+
+- at once, and until the box is frozen, when a lever or the Copilot eviction did not hold;
+- from 20:00 UTC, when a working box has not been frozen that day. Earlier it is only named, because a later firing may still freeze it.
+
+A lever that was put back and held is not a failure, nor is a Copilot app that was removed. `putBackTally` counts them, per lever and per box, by the day. Two are expected, because Windows undoes them itself after a
+restart: `PcaPatchDbTask` is enabled again within minutes, and `wuauserv` is sometimes set back to manual about 13 minutes later. Any other is printed as `not on the expected list`.
+
+A `missed` box stays listed over midnight, until it is frozen or parked. `pnpm run fleet:freeze` by hand writes `runs/fleet-freeze-last-run.json` instead, and does not change the day.
+
+**What reaches the board.** The board reads `boxAlerts` of `fleet status --json` and nothing else, so each failure is an entry there, one per box however many checks it fails: a box over the sweep's thresholds
+(`check: "sweep"`), a `missed` box (`"freeze"`), and a difference the drift check has seen for 2 h that is still there (`"drift"`). `condition` is `unreachable` for a box the freeze could not reach and `off-build` for
+the rest, the two the board knows; `reason` says what happened. If the freeze's day is over 36 h old, `fleet status` refuses and names the timer, as it does for a stale sweep; it also refuses when the day's file or `runs/fleet-drift.json` is damaged.
+
+`fleet:patch` refuses while the freeze unit runs. A box under a long capture keeps a firing waiting 45 minutes of each hour, so start the patch in the gap before the next :11.
 
 `fleet status --json` carries `trials` (`[{ box, owner, release, startedAt, owned, unownedSince, ... }]`) and `trialsUnread` (why the trial file could not be read, or `null`). A box off the build only for its
 trial is not in `boxAlerts`; when the trial lapses it is there at once, with the time it left the build.

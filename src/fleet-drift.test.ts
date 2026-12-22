@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { bookedReading, readFleetDrift, driftRecordOf, driftExitCode, DRIFT_EXIT, driftLines, youngDriftLines, driftingBoxes, parseDriftRecord, parseFreezeRun, previousRecordOf, readPreviousRecord, writeDriftRecord,
-  FLEET_DRIFT_PATH, FREEZE_RUN_PATH } from "./fleet-drift.ts";
+  FLEET_DRIFT_PATH } from "./fleet-drift.ts";
+import { FREEZE_DAY_PATH } from "./fleet-leases/freeze-day.ts";
+import type { FreezeDay } from "./fleet-leases/freeze-day.ts";
 import type { DriftRecord, FreezeRun } from "./fleet-drift.ts";
 import type { WorkerProbe } from "./fleet-status.ts";
 import { LeaseLedger } from "./fleet-leases/ledger.ts";
@@ -174,27 +176,32 @@ test("a carried difference is dropped when the manifest has moved: it was a fact
   assert.deepEqual(moved.differences, []);
 });
 
-test("the daily freeze's last run is carried into the record: what it put back, who it did not reach, who did not hold", async () => {
-  const freeze = parseFreezeRun(JSON.stringify({ checkedAt: "2026-10-25T04:11:07Z", scope: "the fleet", frozen: ["a11y-worker-2"],
-    putBack: { "a11y-worker-3": ["Windows Update service", "edgeupdate task"] }, unreachable: ["a11y-worker-9"], failed: ["a11y-worker-4"] }));
+/** The freeze's day as its wrapper writes it, with one box in each state. */
+const freezeDay = (over: Partial<FreezeDay> = {}): string => JSON.stringify({ day: "2026-10-25", startedAt: "2026-10-25T04:11:00Z", checkedAt: "2026-10-25T20:21:07Z", frozen: [boxName(2)], putBack: {},
+  putBackTally: { since: "2026-10-25", levers: {} }, unreachable: [], failed: [], leased: {}, unfinished: {}, parked: [], missed: {}, ...over } satisfies FreezeDay);
+
+test("the freeze's day is carried into the record: what it put back, who it has not frozen, and who it missed", async () => {
+  const freeze = parseFreezeRun(freezeDay({ putBack: { [boxName(3)]: ["wuauserv Start=4", "x disabled"] }, unreachable: [boxName(9)], failed: [boxName(4)], leased: { [boxName(5)]: "fleet-jobs:fj-1" },
+    unfinished: { [boxName(6)]: "the play wrote no record (exit 2)" }, missed: { [boxName(4)]: { why: "not-held", reason: "a lever did not hold", since: "2026-10-25T05:20:00Z" } } }));
   assert.ok(freeze);
   const record = await recordOf([answering(2)], { freeze });
-  assert.deepEqual(record.freeze, { checkedAt: "2026-10-25T04:11:07Z", scope: "the fleet",
-    putBack: { "a11y-worker-3": ["Windows Update service", "edgeupdate task"] }, unreachable: ["a11y-worker-9"], failed: ["a11y-worker-4"], leased: {} });
-  const lines = driftLines(record);
-  assert.ok(lines.includes("the freeze put back, at 2026-10-25T04:11:07Z: a11y-worker-3 (Windows Update service, edgeupdate task)"));
-  assert.ok(lines.includes("the freeze did not reach, at 2026-10-25T04:11:07Z: a11y-worker-9"));
-  assert.ok(lines.includes("the freeze did not hold on, at 2026-10-25T04:11:07Z: a11y-worker-4"));
+  assert.deepEqual(parseDriftRecord(JSON.stringify(record))?.freeze, freeze, "and it survives the record's file");
+  assert.deepEqual(driftLines(record).filter((line) => line.startsWith("the freeze")), [
+    "the freeze put back, at 2026-10-25T20:21:07Z: a11y-worker-3 (wuauserv Start=4, x disabled)",
+    "the freeze did not reach, at 2026-10-25T20:21:07Z: a11y-worker-9",
+    "the freeze did not hold on, at 2026-10-25T20:21:07Z: a11y-worker-4",
+    "the freeze has not got a lease yet on, at 2026-10-25T20:21:07Z: a11y-worker-5 (fleet-jobs:fj-1)",
+    "the freeze has no verdict yet on, at 2026-10-25T20:21:07Z: a11y-worker-6 (the play wrote no record (exit 2))",
+    "the freeze MISSED, at 2026-10-25T20:21:07Z: a11y-worker-4 (since 2026-10-25T05:20:00Z: a lever did not hold)",
+  ]);
   assert.equal(driftExitCode(record), 0, "a freeze line is carried for the record; only a difference from the manifest fails the check");
 });
 
-test("a freeze record that is missing or malformed is no freeze lines, not a crash; and the paths are the two files the plays write", () => {
-  assert.equal(parseFreezeRun(null), null);
-  assert.equal(parseFreezeRun("{not json"), null);
-  assert.equal(parseFreezeRun("[]"), null);
-  assert.equal(parseFreezeRun(JSON.stringify({ putBack: {} })), null, "no checkedAt, so it cannot be dated");
-  assert.equal(FREEZE_RUN_PATH, "runs/fleet-freeze-last-run.json");
-  assert.equal(FLEET_DRIFT_PATH, "runs/fleet-drift.json");
+test("a freeze day that is missing or malformed is no freeze lines, not a crash; and a drift record from before it still reads", () => {
+  for (const text of [null, "{not json", "[]", JSON.stringify({ putBack: {} })]) assert.equal(parseFreezeRun(text), null);
+  const old = { ...recordWith(null), freeze: { checkedAt: "2026-10-25T04:11:00Z", scope: "the fleet", putBack: {}, unreachable: [boxName(2)], failed: [] } };
+  assert.deepEqual(parseDriftRecord(JSON.stringify(old))?.freeze, { checkedAt: "2026-10-25T04:11:00Z", putBack: {}, unreachable: [boxName(2)], failed: [], leased: {}, unfinished: {}, missed: {} });
+  assert.deepEqual([FREEZE_DAY_PATH, FLEET_DRIFT_PATH], ["runs/fleet-freeze-day.json", "runs/fleet-drift.json"]);
 });
 
 test("A11-762: a recorded Display difference round-trips through the file, and a record from before the field (no Display in `expected`) reads with no expectation", async () => {
@@ -358,14 +365,10 @@ test("a ledger that cannot be read does not blind the check: every box is read, 
   t.done();
 });
 
-test("the freeze run carries `leased` into the record, a record from before it reads as none, and `skipped` survives a round trip", () => {
-  const run = parseFreezeRun(JSON.stringify({ checkedAt: "2026-10-25T04:11:00Z", scope: "the fleet", frozen: [], putBack: {}, unreachable: [], failed: [], leased: { [boxName(2)]: "fleet-jobs:fj-1" } }));
-  assert.deepEqual(run?.leased, { [boxName(2)]: "fleet-jobs:fj-1" });
-  assert.deepEqual(parseFreezeRun(JSON.stringify({ checkedAt: "2026-10-25T04:11:00Z", putBack: {} }))?.leased, {}, "negative control: freeze.yml's own record has none");
-  assert.match(driftLines({ ...recordWith(run) }).join("\n"), /the freeze never got a lease on, so did not freeze today, at 2026-10-25T04:11:00Z: a11y-worker-2 \(fleet-jobs:fj-1\)/);
+test("`skipped` survives a round trip, and a record from before booking has none", () => {
   const withSkipped = { ...recordWith(null), skipped: { [boxName(3)]: "under maintenance by x" } };
   assert.deepEqual(parseDriftRecord(JSON.stringify(withSkipped))?.skipped, withSkipped.skipped);
-  assert.deepEqual(parseDriftRecord(JSON.stringify({ ...withSkipped, skipped: undefined }))?.skipped, {}, "a record from before booking has none");
+  assert.deepEqual(parseDriftRecord(JSON.stringify({ ...withSkipped, skipped: undefined }))?.skipped, {});
 });
 
 function recordWith(freeze: FreezeRun | null): DriftRecord {

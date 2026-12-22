@@ -1,58 +1,59 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inventoryPathFor } from "../control-plane-fleet.ts";
 import { inventoryHosts } from "../fleet-discover.ts";
+import { leaveOutParked } from "../fleet-parked.ts";
+import { wakeFleet } from "../fleet-wake.ts";
+import type { WakeResult, WakeTarget } from "../fleet-wake.ts";
 import { ledgerOnThisHost } from "./booking.ts";
+import { FREEZE_DAY_PATH, afterFiring, dayExitCode, dayLines, isObject, leftToFreeze, openDay, parseFreezeDay, stringLists, strings } from "./freeze-day.ts";
+import type { Firing, FreezeDay, MissWhy } from "./freeze-day.ts";
 import type { LeaseLedger } from "./ledger.ts";
 import { LEASE_GRACE_MS, RENEW_EVERY_MS } from "./types.ts";
 
 /**
- * THE DAILY FREEZE, BOOKED (A11-244, under A11-205's docs/adr/0001). `a11y-fleet-freeze-daily.service` used to run `ansible-playbook freeze.yml` on every
- * box at once. This is its `ExecStart` now: it takes an exclusive `maintain` lease on each box first, so the freeze never lands in the middle of a capture,
- * and it never holds a box a job is waiting for longer than its own work.
+ * THE DAILY FREEZE, BOOKED (A11-244, under A11-205's docs/adr/0001) AND TRIED EVERY HOUR (A11-835). `a11y-fleet-freeze-daily.service` runs this from 04:11 to 23:11.
+ * A firing works on the working boxes not yet frozen today, and with none left it touches nothing. `freeze-day.ts` keeps the day and decides what is a failure.
  *
- * It queues one `maintain` waiter per inventory box, all at the run's start time, so a job queued before the run is served first and a job queued after it
- * waits behind the freeze's turn on that box. Then, every 30 s, it takes the boxes it can have, runs `freeze.yml --limit <those>` on them as one batch, lets
- * each box go as the batch ends, and renews whatever is still waiting. A box held by a capture is frozen in a LATER batch, when its lease is let go.
+ * It takes an exclusive `maintain` lease on each box first, so the freeze never lands in the middle of a capture, and it never holds a box a job is waiting for longer
+ * than its own work. It queues one waiter per box as of the DAY's first firing, so a job queued before that is served first and one queued after it waits behind the
+ * freeze's turn. Then, every 30 s, it takes the boxes it can have, runs `freeze.yml --limit <those>` on them as one batch, and lets each go as the batch ends.
  *
- * EVERY WAIT HAS AN END. At 6 hours it stops waiting: a box it never got is named in the record's `leased` (box -> who held it), is NOT frozen today, and the
- * run exits non-zero so `systemctl --failed` shows it. The next daily run, or `pnpm run fleet:freeze`, freezes it.
+ * A BOX THAT IS OFF IS WOKEN, but only after the play has said it cannot reach it and no box that is up is left to freeze: a wake takes up to five minutes. It keeps its
+ * lease from the wake to the end of its play, so auto-off leaves it on, and powers it off afterwards. A box that does not wake gives its lease and its place back at once,
+ * so no job waits behind it, and the next firing tries again. A parked box is not leased, woken or frozen.
+ *
+ * EVERY WAIT HAS AN END. After 45 minutes the firing stops waiting for leases, and the next one goes on.
  *
  * It runs only `ansible-playbook freeze.yml`, with `--limit` and one extra var (where the batch writes its record), so everything `freeze.yml` does and
  * refuses is unchanged. `no-scheduled-install.test.ts` reads this file and holds that no other program or playbook is named in it.
  */
-export const DEADLINE_MS = 6 * 60 * 60_000;
+export const DEADLINE_MS = 45 * 60_000;
 export const POLL_MS = 30_000;
-/** A batch the play wrote no record for is tried again this long after, until the deadline. */
+/** A batch the play gave no verdict on is tried again this long after, until the deadline. */
 export const RETRY_AFTER_MS = 10 * 60_000;
-/** One `ansible-playbook freeze.yml` batch is killed after this, so a hung play cannot outlast the deadline and be cut by systemd with no record. */
+/** One `ansible-playbook freeze.yml` batch is killed after this, so a hung play cannot outlast the unit and be cut by systemd with no record. */
 export const BATCH_TIMEOUT_MS = 90 * 60_000;
 /** What a batch is expected to take per run, for the estimated start of a job that waits behind it. */
 export const BATCH_ESTIMATE_MS = 10 * 60_000;
 
-/** The record `freeze.yml` writes (`runs/fleet-freeze-last-run.json`), plus `leased`: the boxes still leased at the deadline, so not frozen today. */
-export type FreezeRecord = {
-  checkedAt: string;
-  scope: string;
-  frozen: string[];
-  putBack: Record<string, string[]>;
-  unreachable: string[];
-  failed: string[];
-  leased: Record<string, string>;
-};
-
-type BatchRecord = Pick<FreezeRecord, "frozen" | "putBack" | "unreachable" | "failed">;
-export type Batch = { boxes: string[]; status: number | null; record: BatchRecord | null };
+/** What `freeze.yml` says of a batch: its record, cut to what the day needs. */
+type BatchRecord = { frozen: string[]; putBack: Record<string, string[]>; unreachable: string[]; failed: string[] };
+type Batch = { status: number | null; record: BatchRecord | null };
 
 export type FreezeDeps = {
   ledger: LeaseLedger;
-  /** The inventory's workers: every one of them is frozen, or named in `leased`. */
+  /** The boxes to freeze in this firing: each comes back in `frozen` or in `unfrozen`. */
   boxes: string[];
   /** Runs `freeze.yml` on these boxes and says how it ended. The batch writes its own record to `recordPath`. */
   runPlaybook: (boxes: string[], recordPath: string) => Promise<number | null>;
+  /** Wakes these boxes, and says why for each one that is still not up. */
+  wake: (boxes: string[]) => Promise<Record<string, string>>;
+  /** Where the firing stands in the queue: the day's first firing. Absent: now. */
+  queuedAt?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Calls `renew` on a clock until the returned function is called; a test supplies its own. */
@@ -62,38 +63,13 @@ export type FreezeDeps = {
   log?: (line: string) => void;
 };
 
-export type FreezeOutcome = { record: FreezeRecord; batches: Batch[]; exitCode: number };
-
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
-
 /** A batch's record as `freeze.yml` wrote it, or `null` when it is missing or is not that shape (the play stopped before it wrote one). */
 export function batchRecordOf(text: string | null): BatchRecord | null {
   if (text === null) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return null; }
   if (!isObject(parsed) || typeof parsed.checkedAt !== "string") return null;
-  const putBack = isObject(parsed.putBack) ? Object.fromEntries(Object.entries(parsed.putBack).map(([box, levers]) => [box, strings(levers)])) : {};
-  return { frozen: strings(parsed.frozen), putBack, unreachable: strings(parsed.unreachable), failed: strings(parsed.failed) };
-}
-
-const byName = (a: string, b: string): number => a.localeCompare(b, "en", { numeric: true });
-const sorted = (boxes: Iterable<string>): string[] => [...new Set(boxes)].sort(byName);
-
-/**
- * The day's record, in the shape `freeze.yml` writes. A batch that wrote no record leaves its boxes `failed`: they were reached by nobody, and "not frozen"
- * must never read as frozen. The record of a run that was cut short by the deadline says so in `leased`.
- */
-export function mergeRecords({ batches, leased, checkedAt }: { batches: Batch[]; leased: Record<string, string>; checkedAt: string }): FreezeRecord {
-  const parts = batches.map((batch) => batch.record ?? { frozen: [], putBack: {}, unreachable: [], failed: batch.boxes });
-  return {
-    checkedAt, scope: "the fleet",
-    frozen: sorted(parts.flatMap((part) => part.frozen)),
-    putBack: Object.fromEntries(parts.flatMap((part) => Object.entries(part.putBack)).sort(([a], [b]) => byName(a, b))),
-    unreachable: sorted(parts.flatMap((part) => part.unreachable)),
-    failed: sorted(parts.flatMap((part) => part.failed)),
-    leased: Object.fromEntries(Object.entries(leased).sort(([a], [b]) => byName(a, b))),
-  };
+  return { frozen: strings(parsed.frozen), putBack: stringLists(parsed.putBack), unreachable: strings(parsed.unreachable), failed: strings(parsed.failed) };
 }
 
 const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -108,14 +84,14 @@ class Booking {
   private readonly faults = new Map<string, string>();
   private readonly ledger: LeaseLedger;
   private readonly holder: string;
-  private readonly startedAt: number;
+  private readonly queuedAt: number;
 
   private readonly log: (line: string) => void;
 
-  constructor(ledger: LeaseLedger, holder: string, startedAt: number, log: (line: string) => void) {
+  constructor(ledger: LeaseLedger, holder: string, queuedAt: number, log: (line: string) => void) {
     this.ledger = ledger;
     this.holder = holder;
-    this.startedAt = startedAt;
+    this.queuedAt = queuedAt;
     this.log = log;
   }
 
@@ -130,13 +106,13 @@ class Booking {
   idOf(box: string): string { return `${this.holder}:${box}`; }
 
   /**
-   * Every poll puts every waiting box in the queue again. Asking twice keeps the place (the position is `enqueuedAt`, the run's start), and it refreshes the
+   * Every poll puts every waiting box in the queue again. Asking twice keeps the place (the position is `enqueuedAt`, the day's first firing), and it refreshes the
    * entry, so a waiter the ledger dropped as stale, or that a locked ledger never took, is back in its place on the next poll.
    */
   enqueue(boxes: string[]): void {
     for (const box of boxes) {
       const fault = this.tried(`could not queue ${box}`, () => this.ledger.enqueue({ id: this.idOf(box), holder: this.holder, kind: "maintain", label: "fleet-freeze-daily",
-        want: { named: [box] }, enqueuedAt: this.startedAt, ttlMs: LEASE_GRACE_MS }));
+        want: { named: [box] }, enqueuedAt: this.queuedAt, ttlMs: LEASE_GRACE_MS }));
       if (fault === null) this.faults.delete(box); else this.faults.set(box, fault);
     }
   }
@@ -146,7 +122,7 @@ class Booking {
     return pending.filter((box) => {
       try {
         const took = this.ledger.take(this.idOf(box), [box], { ttlMs: LEASE_GRACE_MS, expectedEnd: now + BATCH_ESTIMATE_MS });
-        if (!took.taken) this.waiting.set(box, took.heldBy[box]?.join(", ") ?? took.reason);
+        if (took.taken) this.waiting.delete(box); else this.waiting.set(box, took.heldBy[box]?.join(", ") ?? took.reason);
         return took.taken;
       } catch (cause) {
         this.waiting.set(box, messageOf(cause));
@@ -163,77 +139,119 @@ class Booking {
     for (const box of boxes) this.tried(`could not release ${box}`, () => this.ledger.releaseAll(this.idOf(box)));
   }
 
-  /** Box -> who it was waiting on when the run stopped waiting. */
-  blockedBy(boxes: string[]): Record<string, string> {
-    return Object.fromEntries(boxes.map((box) => [box, this.faults.get(box) ?? this.waiting.get(box) ?? "it was never offered a turn"]));
-  }
+  /** Who or what the box was last refused for, or null when nothing was in the way. */
+  blockedBy(box: string): string | null { return this.faults.get(box) ?? this.waiting.get(box) ?? null; }
 }
 
-/** What the run needs once its defaults are filled in. */
-type Run = {
-  booking: Booking; runPlaybook: FreezeDeps["runPlaybook"]; now: () => number; sleep: (ms: number) => Promise<void>; pollMs: number; log: (line: string) => void;
-};
-
-/** Where the run stands: the boxes still to freeze, the ones on a batch now, and the ones a play gave no record for (box -> how the play ended). */
-type Progress = { pending: Set<string>; running: Set<string>; unrecorded: Map<string, number | null>; retryAt: Map<string, number>; batches: Batch[] };
+/** What the firing needs once its defaults are filled in. */
+type Run = Required<Pick<FreezeDeps, "runPlaybook" | "wake" | "now" | "sleep" | "pollMs" | "log">> & { booking: Booking };
 
 /**
- * One round: queue the boxes that are due, take the free ones and freeze them as a batch, or wait one poll if none is free. A batch the play wrote a
- * record for is kept. The play wrote NO record when it refused before it froze anything (its `patch`-running guard, say) or died: nothing is known about
- * those boxes, so they are not frozen and not failed yet, and are tried again later until the deadline, where a box that never got a record is `failed`.
+ * Where the firing stands: the boxes still to freeze, which of them the play could not reach (`silent`: to be woken first), the ones on a batch now, the ones a play
+ * gave no verdict on (box -> how it ended), and what is settled.
  */
+type Progress = { pending: Set<string>; silent: Set<string>; running: Set<string>; noVerdict: Map<string, string>; retryAt: Map<string, number>; firing: Firing };
+
+const unfrozen = (progress: Progress, box: string, why: MissWhy, reason: string): void => { progress.firing.unfrozen[box] = { why, reason }; };
+
+/** One round: freeze the boxes that are up and free as a batch; with none, wake the free silent ones and freeze those; with none of either, wait one poll. */
 async function freezeRound(run: Run, progress: Progress): Promise<void> {
-  const { booking, now } = run;
-  const eligible = [...progress.pending].filter((box) => (progress.retryAt.get(box) ?? 0) <= now());
-  booking.enqueue(eligible);
-  const taken = booking.takeFree(eligible, now());
-  if (taken.length === 0) { await run.sleep(run.pollMs); return; }
-  for (const box of taken) { progress.pending.delete(box); progress.running.add(box); }
-  run.log(`freeze: ${taken.join(", ")} leased, freezing`);
-  const batch = await runBatch(taken, run.runPlaybook).finally(() => {
-    booking.release(taken);
-    for (const box of taken) progress.running.delete(box);
-  });
-  settle(batch, taken, progress, run);
+  const due = [...progress.pending].filter((box) => (progress.retryAt.get(box) ?? 0) <= run.now());
+  const up = take(run, progress, due.filter((box) => !progress.silent.has(box)));
+  if (up.length > 0) return holding(run, progress, up, () => freezeBatch(run, progress, up));
+  const silent = take(run, progress, due.filter((box) => progress.silent.has(box)));
+  if (silent.length > 0) return holding(run, progress, silent, () => wakeAndFreeze(run, progress, silent));
+  await run.sleep(run.pollMs);
 }
 
-function settle(batch: Batch, taken: string[], progress: Progress, run: Run): void {
-  if (batch.record !== null) {
-    progress.batches.push(batch);
-    for (const box of taken) progress.unrecorded.delete(box);
-    return;
-  }
-  run.log(`freeze: the play wrote no record for ${taken.join(", ")} (exit ${batch.status}); trying again in ${RETRY_AFTER_MS / 60_000} minutes`);
-  for (const box of taken) {
+/** Queue `boxes`, and move the ones that are free from pending to running. */
+function take(run: Run, progress: Progress, boxes: string[]): string[] {
+  run.booking.enqueue(boxes);
+  const taken = run.booking.takeFree(boxes, run.now());
+  for (const box of taken) { progress.pending.delete(box); progress.running.add(box); }
+  return taken;
+}
+
+/** Let `boxes` go once `work` is over, however it ends. */
+async function holding(run: Run, progress: Progress, boxes: string[], work: () => Promise<void>): Promise<void> {
+  await work().finally(() => letGo(run, progress, boxes));
+}
+
+function letGo(run: Run, progress: Progress, boxes: string[]): void {
+  run.booking.release(boxes);
+  for (const box of boxes) progress.running.delete(box);
+}
+
+async function wakeAndFreeze(run: Run, progress: Progress, boxes: string[]): Promise<void> {
+  run.log(`freeze: ${boxes.join(", ")} leased, waking`);
+  const asleep = await run.wake(boxes);
+  const down = boxes.filter((box) => box in asleep);
+  for (const box of down) unfrozen(progress, box, "not-reached", asleep[box]!);
+  letGo(run, progress, down);
+  const woken = boxes.filter((box) => !(box in asleep));
+  if (woken.length > 0) await freezeBatch(run, progress, woken);
+}
+
+async function freezeBatch(run: Run, progress: Progress, boxes: string[]): Promise<void> {
+  run.log(`freeze: ${boxes.join(", ")} leased, freezing`);
+  const batch = await runBatch(boxes, run.runPlaybook);
+  for (const [box, levers] of Object.entries(batch.record?.putBack ?? {})) progress.firing.putBack[box] = [...(progress.firing.putBack[box] ?? []), ...levers];
+  const verdict = verdictOf(batch);
+  if ("none" in verdict) return tryLater(run, progress, boxes, verdict.none);
+  for (const box of boxes) settle(progress, box, verdict);
+}
+
+/**
+ * What a play said of its boxes, or why it said nothing. The verdict is the record's: a play that wrote none refused before it froze anything (its `patch`-running
+ * guard, say) or died, and one that failed for a reason no box explains is not believed about the boxes it calls frozen.
+ */
+function verdictOf({ status, record }: Batch): BatchRecord | { none: string } {
+  if (record === null) return { none: `the play wrote no record (exit ${status})` };
+  if (status !== 0 && record.unreachable.length === 0 && record.failed.length === 0) return { none: `the play failed (exit ${status}) and its record names no box for it` };
+  return record;
+}
+
+function settle(progress: Progress, box: string, record: BatchRecord): void {
+  progress.noVerdict.delete(box);
+  if (record.failed.includes(box)) return unfrozen(progress, box, "not-held", "a lever or the Copilot eviction did not hold");
+  if (record.frozen.includes(box)) { progress.firing.frozen.push(box); return; }
+  if (!record.unreachable.includes(box)) return unfrozen(progress, box, "no-verdict", "the play's record does not name it");
+  if (progress.silent.has(box)) return unfrozen(progress, box, "not-reached", "it answered the wake, and the play could not connect to it");
+  progress.silent.add(box);
+  progress.pending.add(box);
+}
+
+function tryLater(run: Run, progress: Progress, boxes: string[], why: string): void {
+  run.log(`freeze: no verdict on ${boxes.join(", ")}: ${why}; trying again in ${RETRY_AFTER_MS / 60_000} minutes`);
+  for (const box of boxes) {
     progress.pending.add(box);
-    progress.unrecorded.set(box, batch.status);
+    progress.noVerdict.set(box, why);
     progress.retryAt.set(box, run.now() + RETRY_AFTER_MS);
   }
 }
 
-/** The day's outcome once the deadline has passed or every box is done: what never froze is `failed` (the play gave no record) or `leased` (it never got a lease). */
-function closeOut(run: Run, progress: Progress): FreezeOutcome {
+/** What the deadline left: a box with no verdict, one somebody else holds (a silent one too: a job may have woken it since), or one there was no time to wake. */
+function closeOut(run: Run, progress: Progress): Firing {
   const left = [...progress.pending];
-  const refused = left.filter((box) => progress.unrecorded.has(box));
-  const leased = run.booking.blockedBy(left.filter((box) => !progress.unrecorded.has(box)));
   run.booking.release(left);
-  if (left.length > 0) run.log(`freeze: ${left.length} box(es) were not frozen today at the deadline: ${left.map((box) => `${box} (${leased[box] ?? "the play wrote no record"})`).join(", ")}`);
-  const unfrozen = refused.map((box): Batch => ({ boxes: [box], status: progress.unrecorded.get(box) ?? null, record: null }));
-  const record = mergeRecords({ batches: [...progress.batches, ...unfrozen], leased, checkedAt: new Date(run.now()).toISOString() });
-  const playFailed = progress.batches.some((batch) => batch.status !== 0);
-  return { record, batches: progress.batches, exitCode: playFailed || left.length > 0 ? 1 : 0 };
+  for (const box of left) {
+    const why = progress.noVerdict.get(box);
+    const holder = run.booking.blockedBy(box);
+    if (why !== undefined) unfrozen(progress, box, "no-verdict", why);
+    else if (holder === null && progress.silent.has(box)) unfrozen(progress, box, "not-reached", "it did not answer, and there was no time left to wake it");
+    else unfrozen(progress, box, "never-free", holder ?? "it was never offered a turn");
+  }
+  return progress.firing;
 }
 
-/**
- * The whole run. Every dependency is injected, so a test drives it with a fake `ansible-playbook`, a clock and a ledger in a temp directory.
- */
-export async function runDailyFreeze(deps: FreezeDeps): Promise<FreezeOutcome> {
+/** One firing. Every dependency is injected, so a test drives it with a fake `ansible-playbook`, a clock and a ledger in a temp directory. */
+export async function runFiring(deps: FreezeDeps): Promise<Firing> {
   const now = deps.now ?? Date.now;
   const startedAt = now();
   const log = deps.log ?? (() => {});
-  const booking = new Booking(deps.ledger, `fleet-freeze:${new Date(startedAt).toISOString()}`, startedAt, log);
-  const run: Run = { booking, runPlaybook: deps.runPlaybook, now, sleep: deps.sleep ?? sleepFor, pollMs: deps.pollMs ?? POLL_MS, log };
-  const progress: Progress = { pending: new Set(deps.boxes), running: new Set(), unrecorded: new Map(), retryAt: new Map(), batches: [] };
+  const booking = new Booking(deps.ledger, `fleet-freeze:${new Date(startedAt).toISOString()}`, deps.queuedAt ?? startedAt, log);
+  const run: Run = { booking, runPlaybook: deps.runPlaybook, wake: deps.wake, now, sleep: deps.sleep ?? sleepFor, pollMs: deps.pollMs ?? POLL_MS, log };
+  const progress: Progress = { pending: new Set(deps.boxes), silent: new Set(), running: new Set(), noVerdict: new Map(), retryAt: new Map(), firing: { frozen: [], putBack: {}, unfrozen: {} } };
   const deadline = startedAt + (deps.deadlineMs ?? DEADLINE_MS);
   const stopRenewing = (deps.heartbeat ?? everyRenewal)(() => booking.renew([...progress.pending, ...progress.running]));
   try {
@@ -249,7 +267,7 @@ async function runBatch(boxes: string[], runPlaybook: FreezeDeps["runPlaybook"])
   const recordPath = join(dir, "record.json");
   try {
     const status = await runPlaybook(boxes, recordPath);
-    return { boxes, status, record: batchRecordOf(readOrNull(recordPath)) };
+    return { status, record: batchRecordOf(readOrNull(recordPath)) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -260,7 +278,6 @@ function readOrNull(path: string): string | null {
 }
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const RECORD_PATH = join(ROOT, "runs", "fleet-freeze-last-run.json");
 
 /**
  * The real `runPlaybook`: `freeze.yml` on `boxes`, from `ansible/` (the unit's `ANSIBLE_CONFIG=ansible.cfg` is relative to it), its output going to the journal.
@@ -276,25 +293,72 @@ export function playbookRunner({ program = "ansible-playbook", cwd = join(ROOT, 
   });
 }
 
-function writeRecord(path: string, record: FreezeRecord): void {
+/** The states of a wake after which Windows is not up. In every other one it is, and the freeze needs only that: the worker may be busy, or never get ready. */
+const NOT_UP = ["no-answer", "no-mac", "moved"];
+
+/**
+ * The real `wake`: each box by itself, so one whose packet cannot be sent does not lose the others. The reasons reach the board and the records, which hold no address,
+ * so a wake's own words, which do, go to the journal only.
+ */
+export function wakerOf(targets: WakeTarget[], log: (line: string) => void, wake: typeof wakeFleet = wakeFleet): FreezeDeps["wake"] {
+  const wakeOne = async (box: string): Promise<[string, string][]> => {
+    const target = targets.find(({ name }) => name === box);
+    if (target === undefined) return [[box, "it is not in the inventory"]];
+    try {
+      const results: WakeResult[] = await wake([target], { log });
+      const down = results.filter(({ state }) => NOT_UP.includes(state));
+      for (const { state, detail } of down) log(`freeze: ${box} did not wake (${state}): ${detail ?? "no detail"}`);
+      return down.map(({ state }) => [box, `it did not wake (${state})`]);
+    } catch (cause) {
+      log(`freeze: the wake of ${box} failed: ${messageOf(cause)}`);
+      return [[box, "the wake could not be sent"]];
+    }
+  };
+  return async (boxes) => Object.fromEntries((await Promise.all(boxes.map(wakeOne))).flat());
+}
+
+function writeDay(path: string, day: FreezeDay): void {
   mkdirSync(dirname(path), { recursive: true });
   const partial = `${path}.${process.pid}.tmp`;
-  writeFileSync(partial, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(partial, `${JSON.stringify(day, null, 2)}\n`);
   renameSync(partial, path);
 }
 
+/** The day so far. A file that is there and cannot be read is said, and today starts again: every box is then frozen again, which harms none. */
+function readDay(path: string, log: (line: string) => void): FreezeDay | null {
+  if (!existsSync(path)) return null;
+  const day = parseFreezeDay(readOrNull(path) ?? "");
+  if (day === null) log(`freeze: ${path} could not be read, so the boxes it said were missed and the put-back count are lost; today starts again`);
+  return day;
+}
+
+type FiringDeps = Omit<FreezeDeps, "boxes" | "queuedAt" | "now" | "log"> & { working: string[]; parked: string[]; dayPath: string; now: () => number; log: (line: string) => void };
+
+/** One firing of the timer: open the day, freeze what is left of it, write it down, and say the verdict. Returns the exit code. */
+export async function fire({ working, parked, dayPath, ...deps }: FiringDeps): Promise<number> {
+  const startedAt = new Date(deps.now());
+  const opened = openDay(readDay(dayPath, deps.log), { working, parked, at: startedAt });
+  const boxes = leftToFreeze(opened, working);
+  if (boxes.length === 0) deps.log("freeze: every working box has been frozen today, nothing to do");
+  const firing = await runFiring({ ...deps, boxes, queuedAt: Date.parse(opened.startedAt) });
+  const day = afterFiring(opened, firing, { startedAt, endedAt: new Date(deps.now()) });
+  writeDay(dayPath, day);
+  for (const line of dayLines(day, working)) deps.log(`freeze: ${line}`);
+  return dayExitCode(day, working, startedAt);
+}
+
 async function main(): Promise<void> {
-  const boxes = inventoryHosts(readFileSync(inventoryPathFor(), "utf8")).map(({ name }) => name);
-  if (boxes.length === 0) {
+  const declared = inventoryHosts(readFileSync(inventoryPathFor(), "utf8"));
+  if (declared.length === 0) {
     // `ansible-playbook` exits 0 on zero hosts, so a daily run could "pass" having frozen nothing.
     process.stderr.write("freeze: no workers in inventory.yml, nothing was frozen\n");
     process.exitCode = 2;
     return;
   }
   const log = (line: string): void => { process.stdout.write(`${line}\n`); };
-  const { record, exitCode } = await runDailyFreeze({ ledger: ledgerOnThisHost(log), boxes, runPlaybook: playbookRunner(), log });
-  writeRecord(RECORD_PATH, record);
-  process.exitCode = exitCode;
+  const { usable } = leaveOutParked(declared);
+  process.exitCode = await fire({ ledger: ledgerOnThisHost(log), working: usable.map(({ name }) => name), parked: declared.filter(({ parked }) => parked).map(({ name }) => name),
+    dayPath: join(ROOT, FREEZE_DAY_PATH), runPlaybook: playbookRunner(), wake: wakerOf(usable, log), now: Date.now, log });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();

@@ -1,7 +1,7 @@
 ---
 # RE-APPLY THE FREEZE TO EVERY REACHABLE BOX, EVICT THE COPILOT APPS FROM IT, AND NAME THE ONES THAT WERE NOT REACHED -- A11-205, under docs/adr/0001; A11-604.
 #
-#     ansible-playbook freeze.yml                        # the daily timer's play (`freeze-schedule.yml`)
+#     ansible-playbook freeze.yml                        # what the daily timer runs, on the boxes it could lease (`freeze-schedule.yml`)
 #     ansible-playbook freeze.yml --limit a11y-worker-4  # one box
 #
 # ## What it does, and what it cannot do
@@ -18,17 +18,20 @@
 # reaches it the first day it is awake. An app it had to remove is recorded as a put-back, and a box whose eviction did not hold is not counted frozen. It runs
 # after the freeze for the role's reason: the Edge updater, which installs one of the apps, runs until the freeze stops it.
 #
-# ## A box that is off is named, and frozen the next day it is awake
+# ## What fails the run (A11-835)
 #
-# `ignore_unreachable` keeps one box that is powered off from ending the run for the rest. Each box is pinged first and the answer is kept, so the closing
-# play can name every box that was not reached and every box that was reached but did not hold. The run EXITS NON-ZERO when something had to be put back or
-# removed, a box did not hold, or a box was not reached, so a failed unit shows where `systemctl --failed` looks. A box that was off gets the freeze and the
-# eviction at the next daily run it is awake for, and the hourly drift check reads its builds before then.
+# A box that was not reached, and a box that was reached but did not hold. `ignore_unreachable` keeps one box that is powered off from ending the run for the
+# rest: each box is pinged first and the answer is kept, so the closing play can name both. This play wakes nothing. The daily timer's wrapper wakes a box this
+# play could not reach and runs it again (`src/fleet-leases/freeze-daily.ts`).
+#
+# A PUT-BACK THAT HELD PASSES, and so does a Copilot app that was removed: both are in the record, and the wrapper counts them. A PARKED box (`a11y_parked`) that
+# does not answer is listed as parked and passes; one that answers is frozen like any other.
 #
 # ## The record
 #
 # `runs/fleet-freeze-last-run.json` on the control plane: `checkedAt`, the boxes frozen, per box the levers put back and the Copilot apps removed, the boxes not
-# reached, the boxes that failed. `fleet:drift` carries these lines into its own hourly record (Step 3), so one record says everything about the freeze.
+# reached, the parked ones among those, the boxes that failed. That file is a run by hand's. The daily timer has each batch's record written to a file of its own and
+# keeps the day in `runs/fleet-freeze-day.json`, which `fleet:drift` carries into its hourly record.
 - name: The workers must be in the inventory
   # `ansible-playbook` prints "skipping: no hosts matched" and EXITS 0 on zero hosts, so a daily run could "pass" having frozen nothing.
   hosts: localhost
@@ -113,7 +116,7 @@
         worker_copilot_held: "{{ apps_read_back_gone and copilot_machine_policy is not unreachable and copilot_user_policy is not unreachable }}"
         worker_copilot_removed: "{{ copilot_evicted.found if apps_read_back_gone and copilot_evicted.changed else [] }}"
 
-- name: Record the run, and fail on a put-back or a box that was not reached
+- name: Record the run, and fail on a box that was not reached or did not hold
   # ON THE WORKERS, RUN ONCE, because `hosts: localhost` matches nothing on the control plane (the first live run printed "skipping: no hosts matched" for it, and the record
   # was never written). Every host is still in the play: a failed freeze or eviction is rescued, so none was removed.
   hosts: a11y_workers
@@ -130,7 +133,10 @@
         {%- if hostvars[h].freeze_ping is defined and not (hostvars[h].freeze_ping.unreachable | default(false)) -%}{%- set _ = r.append(h) -%}{%- endif -%}
       {%- endfor -%}
       {{ r }}
-    freeze_unreachable: "{{ freeze_workers | reject('in', freeze_reached) | list }}"
+    freeze_silent: "{{ freeze_workers | reject('in', freeze_reached) | list }}"
+    # Kept off on purpose (A11-825): not reaching it is what was asked for.
+    freeze_parked: "{{ freeze_silent | select('in', freeze_workers | map('extract', hostvars) | selectattr('a11y_parked', 'defined') | map(attribute='inventory_hostname') | list) | list }}"
+    freeze_unreachable: "{{ freeze_silent | reject('in', freeze_parked) | list }}"
     # Frozen is set LAST by the role's freeze, after its read-back: a box that failed part way never reaches it. A box is not counted frozen until its Copilot
     # eviction held too.
     freeze_frozen: >-
@@ -166,7 +172,7 @@
       ansible.builtin.copy:
         dest: "{{ freeze_record_path }}"
         mode: "0644"
-        content: "{{ {'checkedAt': (lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ')), 'scope': (ansible_limit | default('the fleet')), 'frozen': freeze_frozen, 'putBack': freeze_put_back, 'unreachable': freeze_unreachable, 'failed': freeze_failed} | to_nice_json }}"
+        content: "{{ {'checkedAt': (lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ')), 'scope': (ansible_limit | default('the fleet')), 'frozen': freeze_frozen, 'putBack': freeze_put_back, 'unreachable': freeze_unreachable, 'parked': freeze_parked, 'failed': freeze_failed} | to_nice_json }}"
 
     - name: Say who was frozen, who had to be put back, and who was not reached
       ansible.builtin.debug:
@@ -174,12 +180,12 @@
           {{ freeze_frozen | length }} of {{ freeze_workers | length }} box(es) frozen.
           Put back: {{ freeze_put_back if freeze_put_back | length > 0 else 'nothing' }}.
           Not reached: {{ freeze_unreachable if freeze_unreachable | length > 0 else 'none' }}.
+          Parked, so not expected: {{ freeze_parked if freeze_parked | length > 0 else 'none' }}.
           Reached but did not hold: {{ freeze_failed if freeze_failed | length > 0 else 'none' }}.
 
-    - name: Something was put back or did not hold, or a box was not reached
-      when: (freeze_put_back | length > 0) or (freeze_unreachable | length > 0) or (freeze_failed | length > 0)
+    - name: A box was not reached, or did not hold
+      when: (freeze_unreachable | length > 0) or (freeze_failed | length > 0)
       ansible.builtin.fail:
         msg: >-
-          Put back or removed (a lever or a Copilot app was there): {{ freeze_put_back | list }}.
-          Not reached, so NOT frozen today: {{ freeze_unreachable }}.
+          Not reached, so NOT frozen: {{ freeze_unreachable }}.
           Reached but the freeze or the Copilot eviction did not hold: {{ freeze_failed }}.

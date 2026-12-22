@@ -5,31 +5,39 @@
  *
  * `fleet status --json` reaches the control plane over its SSH and runs this from `/root/control`, the tree the sweep (`fleet-sweep.ts`) runs from, so the record
  * and the manifest it is read against agree. It calls `fleetStatus()` in-process, as the sweep does, with the reads it does not need left empty, and maps
- * `since.overdue` to `boxAlerts`. `overdueOf` (`fleet-since.ts`) stays the only place the thresholds (24 h unreachable, 2 h off the build) are applied.
+ * `since.overdue` to `boxAlerts`. `overdueOf` (`fleet-since.ts`) applies the sweep's thresholds (24 h unreachable, 2 h off the build).
+ *
+ * Two more checks fail a unit on this host, and each failure is an alert too, because `boxAlerts` is the only list the board reads (A11-835): a box the daily freeze
+ * missed (`freeze-day.ts`), and a difference the hourly drift check has seen for 2 h that the live reading still shows. A box is listed once, however many checks it fails.
  *
  * A box off the build only by a trial somebody owns is in `trials` and not in `boxAlerts` (A11-835). The trial file and its owner's jobs are read from this host's disk.
  *
  * Read-only: it wakes no box and never touches the record, which only the sweep's timer writes.
  *
  * A reading that cannot be trusted is a failure and never a short or empty list: exit 1, nothing on stdout, one line on stderr naming the cause (the record is
- * missing or unreadable, it is older than `SWEEP_STALE_MS`, or the manifest could not be read). Alerts do not change the exit code.
+ * missing or unreadable, it is older than `SWEEP_STALE_MS`, or the manifest could not be read; or the freeze's day or the
+ * drift record is unreadable, or the day is older than `FREEZE_DAY_STALE_MS`). A record that is not there is not a failure: that is the time before its first firing. Alerts do not change the exit code.
  */
-import { realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { fleetStatus } from "../fleet-status.ts";
 import type { ParkedBox } from "../fleet-parked.ts";
 import type { WorkerProbe } from "../fleet-status.ts";
 import type { SwitchReport } from "../fleet-switch.ts";
-import { workersToRead } from "../fleet-drift.ts";
-import { SINCE_RECORD_PATH, SWEEP_STALE_MS, readSinceFile } from "../fleet-since.ts";
+import { FLEET_DRIFT_PATH, differenceWords, driftAged, readPreviousRecord, workersToRead } from "../fleet-drift.ts";
+import type { DriftRecord } from "../fleet-drift.ts";
+import { FREEZE_DAY_PATH, FREEZE_DAY_STALE_MS, parseFreezeDay } from "../fleet-leases/freeze-day.ts";
+import type { FreezeDay } from "../fleet-leases/freeze-day.ts";
+import { OFF_BUILD_OVERDUE_MS, SINCE_RECORD_PATH, SWEEP_STALE_MS, nameOf, readSinceFile } from "../fleet-since.ts";
 import type { Overdue } from "../fleet-since.ts";
-import type { ExpectedFleet } from "../fleet-pins.ts";
+import type { DriftField, ExpectedFleet } from "../fleet-pins.ts";
 import { ownerJobsHere, readTrialsHere } from "../fleet-trials-here.ts";
 import type { TrialStatus } from "../fleet-trials.ts";
 import type { JobStore } from "../fleet-jobs/store.ts";
 import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
 
-export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string };
+/** The board reads the first three. `check` is what failed and `reason` is its own words, for a person. */
+export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string; check: "sweep" | "freeze" | "drift"; reason: string };
 export type BoxStatus = {
   readAt: string; sweptAt: string; boxAlerts: BoxAlert[]; parked: ParkedBox[];
   /** Every recorded trial, and why the records could not be read (then none is excused). */
@@ -39,7 +47,7 @@ export type BoxStatus = {
 /** What this half needs of a `fleetStatus()` reading. */
 export type Reading = {
   since: { sweptAt: string | null; unread: string | null; overdue: Overdue[] };
-  drift: { unreadable: string | null };
+  drift: { unreadable: string | null; differences: { box: string; field: DriftField; trial?: string }[] };
   parked: ParkedBox[];
   trials: TrialStatus[];
   trialsUnread: string | null;
@@ -49,15 +57,52 @@ export type RemoteResult = { code: number; stdout: string; stderr: string };
 
 const refuse = (why: string): RemoteResult => ({ code: 1, stdout: "", stderr: `${why}\n` });
 
+/** What the two timers of `freeze-schedule.yml` left on this host. Absent: neither has run yet. */
+export type Checks = { freeze: FreezeDay | { unreadable: string } | null; drift: DriftRecord | { unreadable: string } | null };
+const NO_CHECKS: Checks = { freeze: null, drift: null };
+
+/** The boxes the freeze owes. One that was off reads as unreachable; one with a lever that did not hold, or that was never frozen though it is up, as off the build. */
+const freezeAlerts = (day: Checks["freeze"]): BoxAlert[] =>
+  Object.entries(day === null || "unreadable" in day ? {} : day.missed).map(([box, { why, reason, since }]) =>
+    ({ box, condition: why === "not-reached" ? "unreachable" : "off-build", since, check: "freeze", reason: `not frozen: ${reason}` }));
+
+/** The drift that fails the hourly unit, while the live reading still shows that field differ on that box and no trial excuses it. */
+function driftAlerts(record: Checks["drift"], live: Reading["drift"]["differences"]): BoxAlert[] {
+  const stillThere = ({ box, field }: { box: string; field: DriftField }) => live.some((now) => nameOf(now.box) === box && now.field === field && now.trial === undefined);
+  return (record === null || !("differences" in record) ? [] : driftAged(record, OFF_BUILD_OVERDUE_MS)).filter(stillThere)
+    .map((difference) => ({ box: difference.box, condition: "off-build", since: difference.since, check: "drift", reason: differenceWords(difference) }));
+}
+
+/** Each box once, by the first check that names it. A parked box is waiting for a person already. */
+function oneEach(alerts: BoxAlert[], parked: ParkedBox[]): BoxAlert[] {
+  const named = new Set(parked.map(({ box }) => box));
+  return alerts.filter(({ box }) => !named.has(box) && named.add(box));
+}
+
+const sweepAlerts = (overdue: Overdue[]): BoxAlert[] => overdue.map(({ box, kind, since, action }) => ({ box, condition: kind, since, check: "sweep", reason: action }));
+
+const alertsOf = ({ since, drift, parked }: Reading, { freeze, drift: recorded }: Checks): BoxAlert[] =>
+  oneEach([...sweepAlerts(since.overdue), ...freezeAlerts(freeze), ...driftAlerts(recorded, drift.differences)], parked);
+
+/** Why the two checks' records cannot be trusted, or null. */
+function checksRefusal({ freeze, drift }: Checks, now: Date): string | null {
+  if (drift !== null && !("differences" in drift)) return `the drift check's record could not be read: ${drift.unreadable}`;
+  if (freeze === null) return null;
+  if ("unreadable" in freeze) return `the freeze's day could not be read: ${freeze.unreadable}`;
+  const age = now.getTime() - Date.parse(freeze.checkedAt);
+  return age > FREEZE_DAY_STALE_MS ? `the freeze last ran ${Math.floor(age / 3_600_000)} h ago (${freeze.checkedAt}): a11y-fleet-freeze-daily.timer is not running` : null;
+}
+
 /** The answer for a reading taken at `now`, or the refusal naming why it cannot be trusted. PURE. */
-export function boxStatusOf(reading: Reading, now: Date): RemoteResult {
+export function boxStatusOf(reading: Reading, now: Date, checks: Checks = NO_CHECKS): RemoteResult {
   const { since, drift, parked, trials, trialsUnread } = reading;
   if (since.unread !== null || since.sweptAt === null) return refuse(`the box record could not be read: ${since.unread ?? "no sweep record"}`);
   const age = now.getTime() - Date.parse(since.sweptAt);
   if (age > SWEEP_STALE_MS) return refuse(`the box record is ${Math.floor(age / 3_600_000)} h old (swept ${since.sweptAt}): a11y-fleet-sweep.timer is not running`);
   if (drift.unreadable !== null) return refuse(`the manifest could not be read, so off-build boxes cannot be told: ${drift.unreadable}`);
-  const boxAlerts = since.overdue.map(({ box, kind, since: from }): BoxAlert => ({ box, condition: kind, since: from }));
-  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts, parked, trials, trialsUnread };
+  const stale = checksRefusal(checks, now);
+  if (stale !== null) return refuse(stale);
+  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: alertsOf(reading, checks), parked, trials, trialsUnread };
   return { code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" };
 }
 
@@ -81,9 +126,16 @@ export function readLive({ sincePath = SINCE_RECORD_PATH, trialsPath, jobs, expe
   });
 }
 
-export async function remote(read: () => Promise<Reading> = () => readLive(), now: () => Date = () => new Date()): Promise<RemoteResult> {
+/** The two records, from the checkout this runs in: the one their units write them to. */
+export function readChecks({ freezePath = FREEZE_DAY_PATH, driftPath = FLEET_DRIFT_PATH }: { freezePath?: string; driftPath?: string } = {}): Checks {
+  const drift = readPreviousRecord(driftPath);
+  return { freeze: existsSync(freezePath) ? parseFreezeDay(readFileSync(freezePath, "utf8")) ?? { unreadable: `${freezePath} is not a freeze day` } : null,
+    drift: drift.previousUnreadable ? { unreadable: `${driftPath} is not a drift record` } : drift.previous };
+}
+
+export async function remote(read: () => Promise<Reading> = () => readLive(), now: () => Date = () => new Date(), checks: () => Checks = () => readChecks()): Promise<RemoteResult> {
   try {
-    return boxStatusOf(await read(), now());
+    return boxStatusOf(await read(), now(), checks());
   } catch (cause) {
     return refuse(`the fleet could not be read: ${cause instanceof Error ? cause.message : String(cause)}`);
   }

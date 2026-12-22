@@ -1,12 +1,14 @@
 [Unit]
-# A11-205: THE FREEZE IS RE-ASSERTED ONCE A DAY, not only when a person provisions. Installed by `freeze-schedule.yml`, which explicitly ensures this timer is
+# A11-205: THE FREEZE IS RE-ASSERTED ON EVERY WORKING BOX ONCE A DAY, not only when a person provisions. It fires hourly (A11-835) until each has been. Installed by `freeze-schedule.yml`, which explicitly ensures this timer is
 # `state: started, enabled: true` every time it runs.
-Description=a11y: re-apply the freeze once a day
+Description=a11y: re-apply the freeze once a day, trying every hour until each working box has it
 
 [Timer]
-# Daily, local time, at a minute that is clear of the hourly drift check (:23, :37 and :47 are other timers' minutes). `Persistent=true` runs a firing the host
-# slept through, so a control plane that was off at 04:11 freezes when it is back. A BOX that was off is named by the run and frozen at the next one it is awake for.
-OnCalendar=*-*-* 04:11:00
+# Hourly, 04:11 to 23:11, on the host's clock, which is UTC. The minute is clear of the hourly drift check (:17) and of the other timers (:23, :37 and :47). A firing with
+# nothing left to freeze touches no box. So a deploy running at 04:11, which skips a firing (the service's `ExecCondition`), costs an hour and not the day: on three days
+# in December 2026 it cost the day, and nothing said so. From 20:00 a box that is still not frozen fails the unit (`src/fleet-leases/freeze-day.ts`).
+# `Persistent=true` runs a firing the host slept through.
+OnCalendar=*-*-* 04..23:11:00
 Persistent=true
 AccuracySec=1min
 Unit=a11y-fleet-freeze-daily.service
