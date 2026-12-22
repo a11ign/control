@@ -166,11 +166,12 @@ export function controlPlaneFleet({ reads, sources, groupVarsText }: { reads: { 
   const parked: Map<string, Parked> = new Map();
   for (const { path, text } of reads) {
     try {
+      // FIRST: the carried reader refuses a bad mark too (A11-856), and calls a misplaced one a bad value of its parent key.
+      mergeFirstWins(parked, parkedByName(text));
       const urls = workersFromInventory(text, { port });
       const names = workerNamesFromInventory(text, { port });
       for (const url of urls) byUrl.set(url, names[url] ?? url.replace(/^https?:\/\//, ""));
       mergeFirstWins(macs, macsByHost(text));
-      mergeFirstWins(parked, parkedByName(text));
     } catch (error) {
       // THE PARSER'S OWN WORDS, never a label of mine: it throws for a malformed host line AND for an
       // empty worker group, and calling both "does not parse" was the wrong errand for the second.

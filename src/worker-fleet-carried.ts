@@ -276,8 +276,11 @@ export function configuredWorkers(): Array<{ name: string; url: string; }> {
 /** A line that declares a host address, ignoring anything commented out. */
 const HOST_LINE = /^\s*ansible_host\s*:\s*(\S+)\s*$/;
 
-/** A mapping key, with or without an inline value. Indentation is the only thing that says where it sits. */
-const KEY_LINE = /^(\s*)([A-Za-z_][\w.-]*)\s*:/;
+/**
+ * A mapping key, bare or quoted, with or without an inline value. Indentation is the only thing that says where it sits.
+ * As in YAML, the colon that ends it is one followed by a space or the end of the line, so `box.lan:22:` is one key.
+ */
+const KEY_LINE = /^(\s*)("[^"]*"|'[^']*'|[A-Za-z0-9_][\w.:-]*?)\s*:(?=\s|$)/;
 
 /**
  * The inventory group whose hosts are capture workers.
@@ -323,7 +326,7 @@ function descend(stack: Frame[], line: string) {
   while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
   // Only a key that OPENS a block is part of the path. A parked box carries `a11y_parked: "<why>"` above its `ansible_host`
   // (`park.yml`), and as a frame that line named the box `a11y_parked`, which refused every deploy (A11-813).
-  if (NOTHING_AFTER_THE_KEY.test(line.slice(match[0].length))) stack.push({ indent, key: match[2] });
+  if (NOTHING_AFTER_THE_KEY.test(line.slice(match[0].length))) stack.push({ indent, key: match[2].replace(/^["']|["']$/g, "") });
 }
 
 // An anchor or a tag (`hosts: &boxes`) still opens the block below it.
@@ -367,6 +370,14 @@ const CAPTURE_LINE = new RegExp(`^(\\s*)${CAPTURE_KEY}\\s*:\\s*(\\S+)\\s*$`);
 const CAPTURE_SUSPECT = new RegExp(`${CAPTURE_KEY}\\s*:`);
 
 /**
+ * A host var marking a PARKED box (A11-825): out of the capture set until a person checks it, and still enrolled.
+ * The accepted value is the one control's `fleet-parked.ts` accepts, date and reason as one quoted string.
+ */
+const PARKED_KEY = "a11y_parked";
+const PARKED_SUSPECT = new RegExp(`^\\s*${PARKED_KEY}\\s*:`);
+const PARKED_LINE = new RegExp(`^\\s*${PARKED_KEY}\\s*:\\s*"(\\d{4}-\\d{2}-\\d{2}): ([^"]*[^"\\s])"\\s*(?:#.*)?$`);
+
+/**
  * A host as the inventory declares it — the ADDRESS and the NAME together.
  *
  * They travel as one value because separating them is what sent `fleet:sleep` at the wrong machine: every
@@ -374,12 +385,15 @@ const CAPTURE_SUSPECT = new RegExp(`${CAPTURE_KEY}\\s*:`);
  * nothing mapped between them. `collectHost` explains the incident.
  *
  * `capture` is false for a host that declares `a11y_capture: false`: enrolled, served, deployed to, and not
- * handed corpus cases.
+ * handed corpus cases. `parked` is present only for a host that declares `a11y_parked`, which is not handed them either.
  */
-export type Host = {name: string|undefined, host: string, capture: boolean};
+export type Host = {name: string|undefined, host: string, capture: boolean, parked?: Parked};
+
+/** When and why a box was parked, as `a11y_parked` states it. */
+export type Parked = {since: string, reason: string};
 
 /**
- * The hosts of one inventory group, each with whether it is in the capture set.
+ * The hosts of one inventory group, each with whether it is in the capture set and whether it is parked.
  *
  * ONE reader for both questions ("the whole fleet" and "the capture set"), because a second pass over the
  * file is a second parser, and this repo has paid for that shape already (`fleet-discover.mjs`).
@@ -395,11 +409,17 @@ function hostsInGroup(text: string, group: string): Host[] {
   const stack: Frame[] = [];
   /** @type {Map<string, {capture: boolean, line: number}>} */
   const declared: Map<string, { capture: boolean; line: number; }> = new Map();
+  /** @type {Map<string, Parked & {line: number}>} */
+  const parked: Map<string, Parked & { line: number; }> = new Map();
   text.split(/\r?\n/).forEach((line, index) => {
     if (!line.trim() || line.trimStart().startsWith("#")) return;
     const match = line.match(HOST_LINE);
     if (match) {
       collectHost(hosts, { match, index, stack, group });
+      return;
+    }
+    if (PARKED_SUSPECT.test(line)) {
+      readParkedDeclaration(parked, { line, index, stack });
       return;
     }
     if (CAPTURE_SUSPECT.test(line)) {
@@ -417,7 +437,7 @@ function hostsInGroup(text: string, group: string): Host[] {
   if (!hosts.length) {
     throw new Error(`no hosts found under ${group}.hosts in inventory.yml. Add one before running.`);
   }
-  return applyCaptureDeclarations(hosts, declared, group);
+  return applyDeclarations(hosts, { declared, parked, group });
 }
 
 /**
@@ -439,9 +459,37 @@ function readCaptureDeclaration(declared: Map<string, { capture: boolean; line: 
       + "This reader takes those two literals and nothing else, so a host is never left in or out of the "
       + "capture set by a spelling it did not understand.");
   }
-  const indent = (match as RegExpMatchArray)[1].length;
-  const owner = [...stack].reverse().find((frame) => frame.indent < indent)?.key;
-  declared.set(owner ?? "", { capture: value === "true", line: index + 1 });
+  const owner = ownerOf(stack, (match as RegExpMatchArray)[1].length);
+  declared.set(owner, { capture: value === "true", line: index + 1 });
+}
+
+/**
+ * Record `a11y_parked` against the host whose var it is. A value that does not parse is refused: read as "not
+ * parked" it would put a dead box back in the capture set.
+ *
+ * @param {Map<string, Parked & {line: number}>} parked
+ * @param {{line: string, index: number, stack: Frame[]}} at
+ */
+function readParkedDeclaration(parked: Map<string, Parked & { line: number; }>, { line, index, stack }: { line: string; index: number; stack: Frame[]; }) {
+  const owner = ownerOf(stack, line.length - line.trimStart().length);
+  const match = line.match(PARKED_LINE);
+  if (!match) {
+    throw new Error(
+      `inventory.yml:${index + 1} does not parse: ${line.trim()}\n`
+      + `${PARKED_KEY} of ${owner} must be "<YYYY-MM-DD>: <reason>" in double quotes.`);
+  }
+  parked.set(owner, { since: match[1], reason: match[2], line: index + 1 });
+}
+
+/**
+ * The nearest key enclosing a line at this indent: whose var the line is.
+ *
+ * @param {Frame[]} stack
+ * @param {number} indent
+ * @returns {string}
+ */
+function ownerOf(stack: Frame[], indent: number): string {
+  return [...stack].reverse().find((frame) => frame.indent < indent)?.key ?? "";
 }
 
 /**
@@ -452,20 +500,29 @@ function readCaptureDeclaration(declared: Map<string, { capture: boolean; line: 
  * not.
  *
  * @param {Host[]} hosts
- * @param {Map<string, {capture: boolean, line: number}>} declared
- * @param {string} group
+ * @param {{declared: Map<string, {capture: boolean, line: number}>, parked: Map<string, Parked & {line: number}>, group: string}} found
  * @returns {Host[]}
  */
-function applyCaptureDeclarations(hosts: Host[], declared: Map<string, { capture: boolean; line: number; }>, group: string): Host[] {
+function applyDeclarations(hosts: Host[], { declared, parked, group }: { declared: Map<string, { capture: boolean; line: number; }>; parked: Map<string, Parked & { line: number; }>; group: string; }): Host[] {
   const names = new Set(hosts.map((host) => host.name));
-  for (const [owner, { line }] of declared) {
+  refuseStray(declared, { key: CAPTURE_KEY, names, group });
+  refuseStray(parked, { key: PARKED_KEY, names, group });
+  return hosts.map((host) => {
+    const capture = declared.get(host.name ?? "")?.capture ?? true;
+    const mark = parked.get(host.name ?? "");
+    return mark ? { ...host, capture, parked: { since: mark.since, reason: mark.reason } } : { ...host, capture };
+  });
+}
+
+/** @param {Map<string, {line: number}>} declarations @param {{key: string, names: Set<string|undefined>, group: string}} against */
+function refuseStray(declarations: Map<string, { line: number; }>, { key, names, group }: { key: string; names: Set<string | undefined>; group: string; }) {
+  for (const [owner, { line }] of declarations) {
     if (!names.has(owner)) {
       throw new Error(
-        `inventory.yml:${line} declares ${CAPTURE_KEY} on \`${owner}\`, which is not a host in ${group}.\n`
-        + `Declare it directly under the host (\`${group}.hosts.<name>.${CAPTURE_KEY}\`); it is not read anywhere else.`);
+        `inventory.yml:${line} declares ${key} on \`${owner}\`, which is not a host in ${group}.\n`
+        + `Declare it directly under the host (\`${group}.hosts.<name>.${key}\`); it is not read anywhere else.`);
     }
   }
-  return hosts.map((host) => ({ ...host, capture: declared.get(host.name ?? "")?.capture ?? true }));
 }
 
 /**
@@ -474,7 +531,7 @@ function applyCaptureDeclarations(hosts: Host[], declared: Map<string, { capture
  * `scope` says which question is asked. `"fleet"` (the default) is every enrolled worker -- what `doctor`,
  * `worker:code`, `fleet:status` and the deploy tooling mean, and they must keep seeing a worker that is
  * serving but not capturing. `"capture"` is the fleet minus every host that declares `a11y_capture: false`
- * -- what `A11Y_WORKERS` means. It is a string and not a flag because a boolean argument does not say
+ * or `a11y_parked` -- what `A11Y_WORKERS` means. It is a string and not a flag because a boolean argument does not say
  * which of the two you got.
  *
  * Exported and pure so the strictness above is testable: a reader that has never been shown to reject
@@ -486,13 +543,19 @@ function applyCaptureDeclarations(hosts: Host[], declared: Map<string, { capture
  */
 export function workersFromInventory(text: string, { port = DEFAULT_WORKER_PORT, group = WORKER_GROUP, scope = "fleet" }: { port?: number; group?: string; scope?: "fleet" | "capture"; } = {}): string[] {
   const hosts = hostsInGroup(text, group);
-  const chosen = scope === "capture" ? hosts.filter((host) => host.capture) : hosts;
+  const chosen = scope === "capture" ? hosts.filter(isInCaptureSet) : hosts;
   if (!chosen.length) {
     // An empty A11Y_WORKERS means "find the local VMs", which do not exist on the control plane -- so an
     // inventory with every host excluded must fail HERE, naming the cause, not as something unrelated.
-    throw new Error(`every host under ${group}.hosts declares ${CAPTURE_KEY}: false, so the capture set is empty.`);
+    const orParked = hosts.some((host) => host.parked) ? ` or ${PARKED_KEY}` : "";
+    throw new Error(`every host under ${group}.hosts declares ${CAPTURE_KEY}: false${orParked}, so the capture set is empty.`);
   }
   return chosen.map(({ host }) => `http://${host}:${port}`);
+}
+
+/** @param {Host} host @returns {boolean} */
+function isInCaptureSet(host: Host): boolean {
+  return host.capture && !host.parked;
 }
 
 /**

@@ -15,6 +15,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import * as carried from "./worker-fleet-carried.ts";
+import { parkedByName } from "./fleet-parked.ts";
 import * as http from "@a11ign/screenreader-fleet/worker-http";
 import * as env from "@a11ign/screenreader-fleet/fleet-env";
 import * as flags from "@a11ign/screenreader-fleet/cli-flags";
@@ -243,4 +244,43 @@ test("a key that carries only an anchor still opens its block (A11-813)", () => 
     "all:", "  children:", "    a11y_workers: &boxes", "      hosts:", "        a11y-worker-2: &second  # anchored", "          ansible_host: 10.0.0.2",
   ].join("\n");
   assert.deepEqual(Object.values(carried.workerNamesFromInventory(inventory)), ["a11y-worker-2"]);
+});
+
+// A11-856. The original installed here is the pinned 0.11.0, which cannot read `a11y_parked`, so these assert literal values.
+const oneParkable = (...mark: string[]) => [
+  "all:", "  children:", "    a11y_workers:", "      hosts:",
+  "        a11y-worker-2:", ...mark, "          ansible_host: 10.0.0.2",
+  "        a11y-worker-3:", "          ansible_host: 10.0.0.3",
+].join("\n");
+
+test("a parked box is out of the capture scope and still in the whole fleet (A11-856)", () => {
+  const inventory = oneParkable(
+    "          # BEGIN parked (ansible/park.yml)", "          a11y_parked: \"2026-12-22: no answer to Wake on LAN\"", "          # END parked (ansible/park.yml)");
+  assert.deepEqual(carried.workersFromInventory(inventory, { scope: "capture" }), ["http://10.0.0.3:8765"]);
+  assert.deepEqual(carried.workersFromInventory(inventory), ["http://10.0.0.2:8765", "http://10.0.0.3:8765"]);
+});
+
+test("the carried reader and parkedByName accept and refuse the same marks (A11-856)", () => {
+  const accepted = [
+    'a11y_parked: "2026-12-22: no answer"', 'a11y_parked : "2026-12-22: no answer"  # seen by hand',
+    'a11y_parked: "2026-12-22: had a11y_capture: false and ansible_host: wrong"',
+  ];
+  for (const mark of accepted) {
+    const inventory = oneParkable(`          ${mark}`);
+    assert.deepEqual([...parkedByName(inventory).keys()], ["a11y-worker-2"], mark);
+    assert.deepEqual(carried.workersFromInventory(inventory, { scope: "capture" }), ["http://10.0.0.3:8765"], mark);
+  }
+  const refused = [
+    "a11y_parked: true", "a11y_parked:", 'a11y_parked: "no date"', 'a11y_parked: "2026-12-22: "',
+    'a11y_parked: "2026-12-22: trailing space "', "a11y_parked: 2026-12-22: unquoted", "a11y_parked: '2026-12-22: single quoted'",
+    'a11y_parked: "2026-12-22: a "quoted" word"', 'a11y_parked: "2026-12-22: no answer" extra',
+  ];
+  for (const mark of refused) {
+    const inventory = oneParkable(`          ${mark}`);
+    assert.throws(() => parkedByName(inventory), /a11y_parked of a11y-worker-2 must be/, mark);
+    assert.throws(() => carried.workersFromInventory(inventory), /a11y_parked of a11y-worker-2 must be/, mark);
+  }
+  const onTheGroup = oneParkable().replace("      hosts:", '      a11y_parked: "2026-12-22: all of them"\n      hosts:');
+  assert.throws(() => parkedByName(onTheGroup), /a11y_parked belongs to a host/);
+  assert.throws(() => carried.workersFromInventory(onTheGroup), /declares a11y_parked on .*not a host in a11y_workers/);
 });

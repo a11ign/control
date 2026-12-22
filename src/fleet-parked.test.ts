@@ -50,6 +50,12 @@ test("a malformed mark refuses the fleet rather than reading the box as usable",
   assert.match(fleet.refusal ?? "", /a11y_parked of a11y-worker-2/);
 });
 
+test("a mark in the wrong place is refused for its place, whatever its value (A11-856)", () => {
+  const text = `${inventory([])}      vars:\n        a11y_parked: true\n`;
+  const fleet = controlPlaneFleet({ reads: [{ path: "inv", text }], sources: [], groupVarsText: "a11y_port: 8765\n" });
+  assert.match(fleet.refusal ?? "", /a11y_parked belongs to a host under a11y_workers/);
+});
+
 test("fleet:wake with no names and converge skip a parked box and name it; a box named is still woken", () => {
   const declared = inventoryHosts(inventory());
   const all = wakeSelection(declared, []);
