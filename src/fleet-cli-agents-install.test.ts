@@ -22,9 +22,9 @@ test("the play runs on the agents host itself, over a local connection", () => {
   assert.match(TASKS, /hosts: localhost\n\s+connection: local/);
 });
 
-test("the checkout defaults to ~/.agent-org/fleet-cli at ref main, and the wrapper stays at ~/.local/bin/fleet", () => {
+test("the checkout defaults to ~/.atomaut/fleet-cli at ref main, and the wrapper stays at ~/.local/bin/fleet", () => {
   assert.match(TASKS, /fleet_cli_ref: main/);
-  assert.match(TASKS, /fleet_cli_dir: "\{\{ lookup\('ansible\.builtin\.env', 'HOME'\) \}\}\/\.agent-org\/fleet-cli"/);
+  assert.match(TASKS, /fleet_cli_dir: "\{\{ lookup\('ansible\.builtin\.env', 'HOME'\) \}\}\/\.atomaut\/fleet-cli"/);
   assert.match(TASKS, /fleet_cli_wrapper: "\{\{ lookup\('ansible\.builtin\.env', 'HOME'\) \}\}\/\.local\/bin\/fleet"/);
 });
 
@@ -47,7 +47,7 @@ test("it installs the lockfile alone, with no install script", () => {
 
 test("it writes the two-line wrapper the host has always had", () => {
   assert.match(TASKS, /dest: "\{\{ fleet_cli_wrapper \}\}"/);
-  assert.match(PLAY, /^\s+#!\/bin\/sh\n\s+#[^\n]*\n\s+exec node "\$HOME\/\.agent-org\/fleet-cli\/src\/fleet-jobs\/cli\.ts" "\$@"$/m);
+  assert.match(PLAY, /^\s+#!\/bin\/sh\n\s+#[^\n]*\n\s+exec node "\$HOME\/\.atomaut\/fleet-cli\/src\/fleet-jobs\/cli\.ts" "\$@"$/m);
 });
 
 test("it reads back `fleet job agreement` against exit 2 and the `needs --dir` text, and `fleet lease list --json` as JSON", () => {

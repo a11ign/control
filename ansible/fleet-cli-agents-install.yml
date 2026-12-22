@@ -4,7 +4,8 @@
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml -e fleet_cli_ref=<branch|tag>   # another ref, to prove a branch before it merges
 #
-# Run it ON the agents host (it targets localhost over a local connection), again after any change to `src/fleet-jobs/cli.ts` merges, and after `fleet:jobs-install` moves the service.
+# `a11ign-fleet-cli-follow.timer` runs it every 15 minutes when the checkout is behind `main` and no fleet job is queued or running (`fleet-cli-follow-schedule.yml`, A11-839).
+# By hand, run it ON the agents host (it targets localhost over a local connection), again after any change to `src/fleet-jobs/cli.ts` merges, and after `fleet:jobs-install` moves the service.
 # This play does NOT move the job service. A fix to the remote half (`remote.ts`, `runner.ts`, what they import) needs `pnpm run fleet:jobs-install` first; A11-766 is the example (A11-768).
 # Before this play the host's checkout was placed by hand (A11-247) and nothing ever moved it, so it missed every CLI change since (`fleet job agreement` among them).
 #
@@ -22,7 +23,7 @@
   vars:
     fleet_cli_ref: main
     fleet_cli_repo_url: https://github.com/a11ign/control.git
-    fleet_cli_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.agent-org/fleet-cli"
+    fleet_cli_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.atomaut/fleet-cli"
     fleet_cli_wrapper: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/fleet"
     fleet_cli_corepack: /usr/bin/corepack
     # An appliance checkout: no repository hook runs on it (`guest-git-runs-no-hooks.test.ts` gives the reason for the guests).
@@ -120,7 +121,7 @@
             content: |
               #!/bin/sh
               # The fleet job service's CLI (control's src/fleet-jobs/cli.ts), for workers and for the board's wait reads (A11-247). Installed by ansible/fleet-cli-agents-install.yml (A11-734).
-              exec node "$HOME/.agent-org/fleet-cli/src/fleet-jobs/cli.ts" "$@"
+              exec node "$HOME/.atomaut/fleet-cli/src/fleet-jobs/cli.ts" "$@"
             mode: "0755"
 
         # READ BACK, by running the command: the old CLI answered `usage: fleet job status|wait|cancel|list|fetch` here and exited 2 too, so the text is what tells them apart.

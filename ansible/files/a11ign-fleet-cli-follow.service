@@ -1,0 +1,18 @@
+[Unit]
+# KEEPS THE AGENTS HOST'S `fleet` COMMAND ON `main` -- A11-839. A USER unit of the agents host, not of the control machine. Its checkout moved only when somebody ran
+# `fleet-cli-agents-install.yml`. The program runs that play, when the checkout is behind `main` and the job service has no queued or running job. The play installs
+# control's own packages from the lockfile, and puts the old commit back when the new one fails its read-back. It reaches no fleet box.
+# Installed by `fleet-cli-follow-schedule.yml`.
+Description=a11ign: bring the fleet command's checkout to main when no fleet job is queued or running
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.atomaut/fleet-cli
+# A unit gets no login shell's PATH. `node` and the `fleet` command are in ~/.local/bin, Ansible and corepack in /usr/bin.
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# V8's compile cache goes under the home, not /tmp (#2458).
+Environment=NODE_COMPILE_CACHE=%h/.cache/node-compile-cache
+# How this host reaches the control machine. A missing file is left to the program, which then cannot read the jobs and says so.
+EnvironmentFile=-%h/.config/a11ign/fleet.env
+TimeoutStartSec=45min
+ExecStart=%h/.local/bin/node %h/.atomaut/fleet-cli/src/checkout-follow/cli-copy.ts

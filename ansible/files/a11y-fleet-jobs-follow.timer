@@ -1,0 +1,13 @@
+[Unit]
+# A11-839: ASKS EVERY 15 MINUTES WHETHER THE JOB SERVICE'S CHECKOUT IS BEHIND `main`. Nearly every firing fetches, finds it current and exits.
+Description=a11y: ask every 15 minutes whether the fleet job service's checkout is behind main
+
+[Timer]
+# At :11, :26, :41 and :56, clear of the sweep (:05), the drift check (:17) and the daily freeze (04:11 is one of its firings, and the two share nothing).
+OnCalendar=*-*-* *:11/15:00
+Persistent=true
+AccuracySec=1min
+Unit=a11y-fleet-jobs-follow.service
+
+[Install]
+WantedBy=timers.target

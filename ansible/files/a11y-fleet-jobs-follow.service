@@ -1,0 +1,21 @@
+[Unit]
+# KEEPS THE JOB SERVICE'S CHECKOUT ON `main` -- A11-839. `/root/fleet-jobs` moved only when somebody ran `fleet-jobs-install.yml`. The program runs that play on this
+# machine, when the checkout is behind `main` and the job store holds no queued or running job; otherwise it waits for the next firing. The play installs control's own
+# published layers from the lockfile and restarts the job service. It reaches no fleet box. Installed by `fleet-jobs-follow-schedule.yml`.
+Description=a11y: bring the fleet job service's checkout to main when no job is queued or running
+
+[Service]
+Type=oneshot
+# It runs from `/root/control`, not from the checkout it moves.
+WorkingDirectory=/root/control
+# Its state file, outside every checkout: which commit the copy is on, since when it is behind, and what failed.
+StateDirectory=a11y-checkout-follow
+# `ansible-playbook` lives in /root/.local/bin, which systemd's default PATH omits (#2725), and Ansible keeps its temporary files under HOME.
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin
+Environment=HOME=/root
+# The play refuses to start without this name. It is the key that reaches this machine by ssh, and a play that runs on the machine itself never opens it.
+Environment=A11Y_PVE_KEY=/root/.ssh/a11y-lab_ed25519
+# Above the program's own 30-minute limit on the play, which restarts a service that may take 660 s to stop.
+TimeoutStartSec=45min
+# The loader is a host fact, named by absolute path, as `a11y-fleet-auto-off.service` does.
+ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/checkout-follow/jobs-copy.ts

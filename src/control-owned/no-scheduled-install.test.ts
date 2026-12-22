@@ -42,6 +42,10 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
     why: "Posts the gate's heartbeat. Read-only on the fleet." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/fleet-jobs\/src\/fleet-jobs\/service\.ts$/,
     why: "The fleet job service (A11-243): a long-lived process, not a timer. It sends each worker its own /capture, wakes a box only through fleet-wake as lab:job does, and writes records to its store; it starts no play and names no playbook (src/fleet-jobs/fleet-jobs-unit.test.ts reads its sources). It installs nothing on any box." },
+  { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/checkout-follow\/jobs-copy\.ts$/,
+    why: "Keeps the job service's checkout on main (A11-839): it installs control's own published layers, from the lockfile, into control's own checkout /root/fleet-jobs through fleet-jobs-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
+  { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/checkout-follow\/cli-copy\.ts$/,
+    why: "Keeps the agents host's `fleet` command on main (A11-839): it installs control's own packages, from the lockfile, into control's own checkout ~/.atomaut/fleet-cli through fleet-cli-agents-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
   { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
     why: "The install server (A11-827): it serves four files over HTTP to a box that asks, answering GET and HEAD only. It starts nothing on any box." },
   { command: /^\/usr\/bin\/systemd-run --unit=a11y-job-corpus-snapshot /,
@@ -189,6 +193,35 @@ test("the fleet sweep wakes and READS: its program starts no process and runs no
   assert.match(read("ansible/files/a11y-fleet-sweep.timer"), /^OnCalendar=\*-\*-\* \*:05\/15:00$/m, "every 15 minutes, at :05, :20, :35 and :50");
   const derived = deriveShippedUnits({ playbooks: () => readdirSync(ANSIBLE).filter((name) => name.endsWith(".yml")).map((name) => read(`ansible/${name}`)) });
   assert.ok("units" in derived && derived.units.includes("a11y-fleet-sweep.timer") && derived.units.includes("a11y-fleet-sweep.service"), "control-unit-drift derives the pair as shipped");
+});
+
+/** Every program in `sources` that starts a process, and every playbook they name: what the follow programs can reach. */
+const reachOf = (sources: string[]) => {
+  const code = sources.join("\n").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  return {
+    programs: [...new Set([...code.matchAll(/\bspawn(?:Sync)?\(([^,\n]+),/g)].map((m) => m[1]))].sort(),
+    playbooks: [...new Set([...code.matchAll(/["'`]([\w./-]+\.yml)["'`]/g)].map((m) => m[1]))].sort(),
+    otherWays: /(?<!\.)\b(exec|execSync|execFile|execFileSync|fork)\(|\bssh\b|fleet-playbook/.test(code),
+  };
+};
+
+test("the follow programs (A11-839) install into control's own checkouts only: two playbooks, the lockfile install, and both plays name no fleet box", () => {
+  const folder = `${ROOT}src/checkout-follow/`;
+  const sources = readdirSync(folder).filter((name) => name.endsWith(".ts") && !/\.(test|fixture)\.ts$/.test(name));
+  assert.ok(sources.includes("jobs-copy.ts") && sources.includes("cli-copy.ts") && sources.includes("follow.ts"), `the readdir found the programs: ${sources}`);
+  const reach = reachOf(sources.map((name) => readFileSync(`${folder}${name}`, "utf8")));
+  assert.deepEqual(reach, {
+    programs: ['"ansible-playbook"', '"corepack"', '"flock"', '"git"', '"systemctl"', '"tar"', "process.execPath"],
+    playbooks: ["fleet-cli-agents-install.yml", "fleet-jobs-install.yml"],
+    otherWays: false,
+  });
+  for (const playbook of reach.playbooks) {
+    const hosts = [...read(`ansible/${playbook}`).matchAll(/^\s*(?:- )?hosts: (.*)$/gm)].map((m) => m[1]);
+    assert.ok(hosts.length > 0 && hosts.every((host) => host === "localhost" || host === "a11y_control"), `${playbook} targets ${hosts}`);
+  }
+  // negative control: a third playbook, and a way round the spawns, are both seen
+  const other = reachOf(['spawnSync("ansible-playbook", ["patch.yml"]);', "execFileSync(x);"]);
+  assert.deepEqual([other.playbooks, other.otherWays], [["patch.yml"], true]);
 });
 
 test("control-unit-drift derives the freeze and drift pairs as shipped, and the patch window's names as NOT shipped", () => {

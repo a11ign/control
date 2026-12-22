@@ -1,0 +1,73 @@
+---
+# Install the user timer that keeps the agents host's `fleet` command on `main` (A11-839).
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-follow-schedule.yml
+#
+# Run it ON the agents host, as the user who owns `~/.atomaut/fleet-cli` (it targets localhost over a local connection, as `fleet-cli-agents-install.yml` does), once that
+# checkout holds `src/checkout-follow/`. The timer fires every 15 minutes; `src/checkout-follow/cli-copy.ts` runs `fleet-cli-agents-install.yml` when the checkout is
+# behind and no fleet job is queued or running, and writes `~/.local/state/a11ign/fleet-cli.json`.
+- name: Install and enable the fleet command's follow timer on the agents host (A11-839)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cli_follow_home: "{{ lookup('ansible.builtin.env', 'HOME') }}"
+    cli_follow_program: "{{ cli_follow_home }}/.atomaut/fleet-cli/src/checkout-follow/cli-copy.ts"
+    cli_follow_unit_dir: "{{ cli_follow_home }}/.config/systemd/user"
+    cli_follow_units:
+      - a11ign-fleet-cli-follow.timer
+      - a11ign-fleet-cli-follow.service
+
+  tasks:
+    - name: Is the program the timer runs in the checkout
+      ansible.builtin.stat:
+        path: "{{ cli_follow_program }}"
+      register: cli_follow_program_found
+
+    - name: Refuse to install a timer whose program is not there
+      ansible.builtin.assert:
+        that: cli_follow_program_found.stat.exists
+        fail_msg: "{{ cli_follow_program }} does not exist: run fleet-cli-agents-install.yml first. Nothing was installed."
+
+    - name: The user's unit folder exists
+      ansible.builtin.file:
+        path: "{{ cli_follow_unit_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Install the unit files
+      ansible.builtin.copy:
+        src: "files/{{ item }}"
+        dest: "{{ cli_follow_unit_dir }}/{{ item }}"
+        mode: "0644"
+      loop: "{{ cli_follow_units }}"
+      register: cli_follow_units_installed
+
+    - name: Pick up any unit that changed
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      when: cli_follow_units_installed.results | selectattr('changed') | list | length > 0
+
+    - name: Enable and start the timer
+      ansible.builtin.systemd:
+        name: a11ign-fleet-cli-follow.timer
+        scope: user
+        state: started
+        enabled: true
+
+    # Read back over systemd's own view: the timer must be listed with a next firing.
+    - name: Read the timer's own state back
+      ansible.builtin.command:
+        argv: [systemctl, --user, list-timers, a11ign-fleet-cli-follow.timer, --no-legend]
+      register: cli_follow_timer_listed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: The timer must be listed with a next firing
+      ansible.builtin.assert:
+        that:
+          - "'a11ign-fleet-cli-follow.timer' in cli_follow_timer_listed.stdout"
+        fail_msg: "`systemctl --user list-timers a11ign-fleet-cli-follow.timer` must list the timer (A11-839). Got: {{ cli_follow_timer_listed.stdout }}"
+        success_msg: "a11ign-fleet-cli-follow.timer is installed, enabled and scheduled"

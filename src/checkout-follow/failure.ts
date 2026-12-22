@@ -1,0 +1,18 @@
+/** The part of a follow that failed. It is written in the state file, so the names are a contract with its readers. */
+export type Step = "plays" | "fetch" | "fast-forward" | "install" | "move" | "swap" | "jobs" | "play";
+
+/** A follow that stopped, at a named step. The reason is one line, because the state file and `fleet status` show it as one. */
+export class StepFailure extends Error {
+  readonly step: Step;
+  constructor(step: Step, reason: string) { super(oneLine(reason)); this.step = step; }
+}
+
+const REASON_LIMIT = 400;
+export const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, REASON_LIMIT);
+
+export const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/** Run one step; whatever it throws is a failure of that step. */
+export function during<T>(step: Step, work: () => T): T {
+  try { return work(); } catch (error) { throw error instanceof StepFailure ? error : new StepFailure(step, messageOf(error)); }
+}

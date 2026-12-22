@@ -1,0 +1,19 @@
+import { spawnSync } from "node:child_process";
+import { StepFailure } from "./failure.ts";
+
+/**
+ * The plays `fleet-playbook.ts` can start, by the name their unit carries. Ansible loads task files lazily, so a tree moved under one changes it mid-run. A copy of
+ * `LAUNCHABLE_PLAYBOOK_NAMES`, held equal by a test and not imported: the import would pull in auto-off's whole closure, installed packages included.
+ */
+export const PLAYS_THAT_HOLD_THE_CHECKOUT = ["deploy", "sleep", "provision-role", "recover", "inventory-install",
+  "control-host-install", "os-rollback", "collect-logs", "patch", "freeze", "freeze-proof"];
+
+/** The running plays' units, by name. `active (exited)`, which a finished play leaves behind, is not one of the states asked for. Throws when systemd cannot be asked. */
+export function playsInFlight(): string[] {
+  const asked = spawnSync("systemctl", ["list-units", "--no-legend", "--plain", "--state=running,activating,deactivating,reloading",
+    ...PLAYS_THAT_HOLD_THE_CHECKOUT.map((name) => `a11y-fleet-${name}.service`)], { encoding: "utf8" });
+  if (asked.error || asked.status !== 0) {
+    throw new StepFailure("plays", `systemd could not say whether a play is running: ${asked.error?.message ?? (asked.stderr.trim() || `systemctl exited ${asked.status}`)}`);
+  }
+  return asked.stdout.split("\n").map((line) => line.trim().split(/\s+/)[0]!).filter(Boolean);
+}
