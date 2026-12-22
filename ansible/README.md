@@ -151,6 +151,7 @@ difference in the record until it answers and agrees.
 **A box on a trial is not drift (A11-835).** `fleet:deploy --trial` records each box it lands on in `/var/lib/a11y-fleet-trials/trials.json`. The drift check, the sweep, `fleet:status` and `fleet status`
 excuse that box's worker code and NVDA, and nothing else, while all of these hold: the box serves the trial's code; its NVDA is the one `--trial-nvda` named; the trial started, or its owner's last fleet job ended,
 under 2 h ago, or one is queued or running; and the trial is under 48 h old. Anything else, a trial file or a job store that cannot be read included, is drift, and the record's `trialRefusals` says why.
+The records are on the control plane: `pnpm run fleet:drift` on another host excuses nothing and says so (`fleet:status` reads them from anywhere).
 An excused difference stays in `runs/fleet-drift.json`, marked `trial: "<owner>"`, because the job service reads that list to keep ordinary jobs off the box. `fleet:status`, `lab:job` and the closing read of
 `fleet:patch` stay strict: captures still stop on a trial box.
 

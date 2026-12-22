@@ -53,8 +53,8 @@ test("readJobEnds reads finishedAt of done, failed and cancelled jobs from a rea
 
 test("A11-835: a box off the build for its trial gets no overdue line; the record keeps its time, and one not on trial is said", async () => {
   const boxes = Object.fromEntries(["a11y-worker-2", "a11y-worker-3"].map((box) => [box, { unreachableSince: null, offBuildSince: ago(9), offBuildFields: ["Worker code" as const] }]));
-  const off = { ...rows({ "a11y-worker-2": "ready", "a11y-worker-3": "ready" }), onTrial: ["a11y-worker-2"],
-    drift: { unreadable: null, differences: [{ box: "a11y-worker-2", field: "Worker code" as const }, { box: "a11y-worker-3", field: "Worker code" as const }] } };
+  const off = { ...rows({ "a11y-worker-2": "ready", "a11y-worker-3": "ready" }),
+    drift: { unreadable: null, differences: [{ box: "a11y-worker-2", field: "Worker code" as const, trial: "A11-813" }, { box: "a11y-worker-3", field: "Worker code" as const }] } };
   const h = harness({ readings: [off], previous: () => ({ record: { version: 1, sweptAt: ago(25), boxes } }) });
   assert.equal(await sweep(h.deps), 0);
   assert.equal(h.lines.some((line) => line.startsWith("a11y-worker-2")), false, h.lines.join("\n"));

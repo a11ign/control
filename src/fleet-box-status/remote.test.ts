@@ -1,6 +1,6 @@
 /** The remote half of `fleet status` (A11-784): `boxAlerts` from the sweep's record, crossed with a live reading by the same `overdueOf` `fleet:status` uses. */
 import { test } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -118,6 +118,7 @@ test("A11-835: the live reading takes the trials from this host's disk: an owned
     const expected = { Windows: "1", Edge: "2", NVDA: "3", "Worker code": "manifest", Display: "1920x1080" };
     const sincePath = join(dir, "since.json"), trialsPath = join(dir, "trials.json");
     const jobs = new JobStore(join(dir, "jobs"));
+    mkdirSync(jobs.dir);
     writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt: hoursAgo(1), boxes: { [box]: { unreachableSince: null, offBuildSince: hoursAgo(9), offBuildFields: ["NVDA", "Worker code"] } } }));
     const answerWith = async (startedAt: string) => {
       writeFileSync(trialsPath, JSON.stringify([{ box, owner: "A11-813", release: "r@0.26.0", code: "trial", core: "c", startedAt, nvda: "4" }]));

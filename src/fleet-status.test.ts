@@ -1887,22 +1887,24 @@ test("A11-825: a parked, overdue box leaves `overdue` for `parked`, the one besi
   ]);
 });
 
-test("A11-835: a box off the build only for its owned trial leaves `overdue` for `onTrial`; `drift` and the exit code still stop captures", async () => {
+test("A11-835: a box off the build only for its owned trial leaves `overdue`, a real difference beside a trial is named alone, and `drift` and the exit code still stop captures", async () => {
   const at = Date.UTC(2026, 11, 22, 13);
   const ago = (hours: number) => new Date(at - hours * 3_600_000).toISOString();
-  const names = ["a11y-worker-15", "a11y-worker-16"];
+  const names = ["a11y-worker-14", "a11y-worker-15", "a11y-worker-16"];
   const off = { unreachableSince: null, offBuildSince: ago(9), offBuildFields: ["Worker code" as const] };
   const trial = (box: string, startedAt: string) => ({ box, owner: "A11-813", release: "r@0.26.0", code: "trial", core: "c", startedAt, nvda: null });
   const status = await fleetStatus({
     workers: () => names.map((name) => ({ name, url: `http://${name}:8765` })),
-    probe: async (w) => ({ ...w, reachable: true, health: { ok: true, ready: true, busy: false, code: "trial", environment: { browserVersion: "2", screenReaderVersion: "3", windowsBuild: "1", displayMode: "1920x1080" } } }),
+    probe: async (w) => ({ ...w, reachable: true, health: { ok: true, ready: true, busy: false, code: "trial", environment: { browserVersion: w.name === names[2] ? "9" : "2", screenReaderVersion: "3", windowsBuild: "1", displayMode: "1920x1080" } } }),
     expected: () => ({ Windows: "1", Edge: "2", NVDA: "3", "Worker code": "manifest", Display: "1920x1080" }),
     linkRead: () => new Map(), macRead: () => new Map(), switchRead: () => ({ lines: [] }) as never, now: () => at, ownerJobs: () => [],
-    trialsRead: () => ({ records: [trial(names[0]!, ago(1)), trial(names[1]!, ago(5))] }),
-    sinceRead: () => ({ record: { version: 1, sweptAt: ago(1), boxes: { [names[0]!]: off, [names[1]!]: off } } }),
+    trialsRead: () => ({ records: [trial(names[0]!, ago(1)), trial(names[1]!, ago(5)), trial(names[2]!, ago(1))] }),
+    sinceRead: () => ({ record: { version: 1, sweptAt: ago(1), boxes: Object.fromEntries(names.map((name) => [name, off])) } }),
   });
-  assert.deepEqual(status.onTrial, [names[0]]);
-  assert.deepEqual(status.since.overdue.map(({ box }) => box), [names[1]], "the trial nobody owns is raised");
-  assert.deepEqual(status.drift.differences.map(({ box }) => box), names);
+  assert.deepEqual(status.since.overdue.map(({ box, action }) => [box, action]), [
+    [names[1], "converge: pnpm run fleet:deploy (across the whole fleet)"], [names[2], "converge: pnpm run fleet:provision (across the whole fleet)"]], "the trial nobody owns, and the Edge that no trial made");
+  assert.deepEqual(status.drift.differences.map(({ box, field, trial }) => [box, field, trial]),
+    [[names[0], "Worker code", "A11-813"], [names[1], "Worker code", undefined], [names[2], "Edge", undefined], [names[2], "Worker code", "A11-813"]]);
+  assert.equal(status.drift.failed, true);
   assert.equal(exitCodeOf(status), EXIT.BUILD_SPLIT);
 });

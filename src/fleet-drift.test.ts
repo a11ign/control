@@ -135,7 +135,7 @@ test("a manifest that cannot be read FAILS the reading with its reason, because 
 
 test("the record's shape: names and versions only, the fields the announcement reads, and no address", async () => {
   const record = await recordOf([answering(2), answering(5, { edge: "157.0.1.1" }), silent(9)]);
-  assert.deepEqual(Object.keys(record).sort(), ["carryLost", "checkedAt", "differences", "expected", "firstSeenAt", "freeze", "parked", "reachable", "skipped", "total", "trialRefusals", "unreachable", "unreadable"]);
+  assert.deepEqual(Object.keys(record).sort(), ["carryLost", "checkedAt", "differences", "expected", "firstSeenAt", "freeze", "parked", "reachable", "skipped", "total", "trialBoxes", "trialRefusals", "unreachable", "unreadable"]);
   assert.deepEqual(record.expected, EXPECTED);
   assert.equal(record.checkedAt, NOW.toISOString());
   assert.deepEqual(Object.keys(record.differences[0]).sort(), ["box", "carried", "field", "has", "since", "wants"]);
@@ -159,7 +159,7 @@ test("a box that differed and now does not answer keeps its last difference, mar
   assert.deepEqual(asleep.differences, [{ box: boxName(5), field: "Edge", has: "157.0.1.1", wants: "156.0.4314.42", carried: true, since: NOW.toISOString() }]);
   assert.equal(asleep.firstSeenAt, NOW.toISOString());
   assert.equal(driftExitCode(asleep), 3);
-  assert.match(driftLines(asleep)[0], /\(last read; the box did not answer this time\)$/);
+  assert.match(driftLines(asleep)[0], /\(last read; it could not be compared again this time\)$/);
   // and the box, answering again on the manifest, clears it
   const back = await recordOf([answering(2), answering(5)], { previous: asleep, now: new Date("2026-10-25T12:00:00.000Z") });
   assert.deepEqual(back.differences, []);
@@ -369,7 +369,7 @@ test("the freeze run carries `leased` into the record, a record from before it r
 });
 
 function recordWith(freeze: FreezeRun | null): DriftRecord {
-  return { checkedAt: NOW.toISOString(), firstSeenAt: null, expected: EXPECTED, unreadable: null, reachable: 1, total: 1, unreachable: [], differences: [], freeze, carryLost: [], skipped: {}, parked: [], trialRefusals: [] };
+  return { checkedAt: NOW.toISOString(), firstSeenAt: null, expected: EXPECTED, unreadable: null, reachable: 1, total: 1, unreachable: [], differences: [], freeze, carryLost: [], skipped: {}, parked: [], trialBoxes: [], trialRefusals: [] };
 }
 
 test("when every box is under a lease the line says so, not that no box answered", async () => {
@@ -480,9 +480,30 @@ test("A11-835: `since` starts again when a deploy moves the box's worker code, f
   assert.deepEqual(same.differences.map(({ since }) => since), [NOW.toISOString(), NOW.toISOString()], "negative control: the code did not move");
 });
 
-test("A11-835: a record from before `since` dates its differences by its own reading", () => {
-  const old = JSON.stringify({ checkedAt: NOW.toISOString(), differences: [{ box: boxName(5), field: "Edge", has: "1", wants: "2", carried: false }] });
-  assert.equal(parseDriftRecord(old)?.differences[0]?.since, NOW.toISOString());
+test("A11-835: a record from before `since` dates its differences by its run of differences, so known drift does not pass the first reading after it", () => {
+  const old = { checkedAt: NOW.toISOString(), differences: [{ box: boxName(5), field: "Edge", has: "1", wants: "2", carried: false }] };
+  assert.equal(parseDriftRecord(JSON.stringify({ ...old, firstSeenAt: at(-72 * HOUR).toISOString() }))?.differences[0]?.since, at(-72 * HOUR).toISOString());
+  assert.equal(parseDriftRecord(JSON.stringify(old))?.differences[0]?.since, NOW.toISOString());
+});
+
+test("A11-835: a box put back from its trial and then asleep is not drift; one whose trial is still recorded is judged as before", async () => {
+  const onTrial = await trialRecord([answering(2), answering(6, { ...ON_TRIAL, edge: "157.0.1.1" })], reading(trialOn(6)));
+  const asleep = (trials: TrialReading) => trialRecord([answering(2), silent(6)], trials, { previous: onTrial, now: at(HOUR / 2) });
+  assert.deepEqual((await asleep(reading())).differences.map(({ field }) => field), ["Edge"], "what the trial made is gone; the real difference stays");
+  assert.deepEqual((await asleep(reading(trialOn(6)))).differences.map(({ field }) => field), ["Edge", "NVDA", "Worker code"]);
+  const unread = await asleep({ trials: { unreadable: "x" }, jobsOf: () => [] });
+  assert.equal(unread.differences.length, 3, "an unread trial file is not a put-back");
+  const later = await trialRecord([answering(2), silent(6)], reading(), { previous: parseDriftRecord(JSON.stringify(unread)), now: at(HOUR) });
+  assert.deepEqual(later.differences.map(({ field }) => field), ["Edge"], "nor does it, or a trial that lapsed first, hide the put-back that follows");
+});
+
+test("A11-835: an hour with an unreadable manifest does not restart the age of known drift", async () => {
+  const off = [answering(2), answering(5, { edge: "157.0.1.1" })];
+  const first = await recordOf(off);
+  const blind = driftRecordOf({ ...await read(off, () => { throw new Error("no manifest"); }), previous: first, freeze: null, now: at(4 * HOUR) });
+  assert.deepEqual(blind.differences.map(({ box, carried, since }) => [box, carried, since]), [[boxName(5), true, NOW.toISOString()]]);
+  const after = await recordOf(off, { previous: blind, now: at(5 * HOUR) });
+  assert.equal(driftExitCode(after, { minAgeMs: OFF_BUILD_OVERDUE_MS }), 3);
 });
 
 test("A11-835: the program itself: a new difference passes with --record and fails without it", async () => {

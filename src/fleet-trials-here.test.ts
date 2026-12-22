@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ownerJobsHere, readTrialsHere } from "./fleet-trials-here.ts";
+import { ownerJobsHere, readTrialsHere, trialReadingHere } from "./fleet-trials-here.ts";
 import { JobStore } from "./fleet-jobs/store.ts";
 
 function inTemp(run: (dir: string) => void): void {
@@ -50,5 +50,14 @@ test("jobs that cannot be read are null, never fewer jobs; another owner's damag
   assert.equal(ownerJobsHere("A11-813", store), null);
   writeFileSync(join(store.jobDir(B), "request.json"), "{not json");
   assert.equal(ownerJobsHere("A11-1", store), null, "a request that cannot be read may be this owner's");
-  assert.equal(ownerJobsHere("A11-1", { list: () => { throw new Error("EACCES"); } } as unknown as JobStore), null);
+  store.failUnreadable(B, "request.json is unreadable", "2026-12-22T02:30:00.000Z");
+  assert.deepEqual(ownerJobsHere("A11-1", store), [], "a damaged request the service has settled does not block every owner for ever");
+  assert.equal(ownerJobsHere("A11-1", { dir, list: () => { throw new Error("EACCES"); } } as unknown as JobStore), null);
+}));
+
+test("a host with no job store is not the control plane: its trials and jobs are unread, not none", () => inTemp((dir) => {
+  const { trials, jobsOf } = trialReadingHere({ path: join(dir, "trials.json"), store: new JobStore(join(dir, "absent")) });
+  assert.match("unreadable" in trials ? trials.unreadable : "", /the trials are on the control plane/);
+  assert.equal(jobsOf("A11-813"), null);
+  assert.deepEqual(trialReadingHere({ path: join(dir, "trials.json"), store: new JobStore(dir) }).trials, { records: [] }, "negative control");
 }));

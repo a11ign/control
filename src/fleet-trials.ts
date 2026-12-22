@@ -177,15 +177,15 @@ export function excuseTrials<T extends TrialDifference>({ differences, manifestC
   }) };
 }
 
-/** The boxes whose every difference a trial made: on trial, and not off the build. */
-export function boxesOnTrial(differences: { box: string; trial?: string }[]): string[] {
-  const drifting = new Set(differences.filter(({ trial }) => trial === undefined).map(({ box }) => box));
-  return [...new Set(differences.map(({ box }) => box))].filter((box) => !drifting.has(box));
-}
+/** The differences no trial made: drift. */
+export const notByTrial = <T extends { trial?: string }>(differences: T[]): T[] => differences.filter(({ trial }) => trial === undefined);
 
-/** The overdue boxes less those off the build for a trial; a silent one stays. The sweep's record keeps their time, so a box whose trial lapses is overdue at once. */
-export function overdueWithoutTrials<T extends { box: string; kind: string }>(overdue: T[], onTrial: string[]): T[] {
-  return overdue.filter(({ box, kind }) => kind !== "off-build" || !onTrial.includes(box));
+/**
+ * A fleet reading with only its drift, for `overdueOf`: a box that differs only by its own trial is then not overdue, and one that differs in more is named for
+ * that alone. The sweep's record keeps the box's time, so a box whose trial lapses is overdue at once.
+ */
+export function withoutTrialDifferences<R extends { drift: { differences: { trial?: string }[] } }>(reading: R): R {
+  return { ...reading, drift: { ...reading.drift, differences: notByTrial(reading.drift.differences) } };
 }
 
 const hours = (ms: number): string => {

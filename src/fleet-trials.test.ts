@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NO_TRIALS, TRIAL_MAX_MS, boxesOnTrial, excuseTrials, overdueWithoutTrials, afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
+import { NO_TRIALS, TRIAL_MAX_MS, excuseTrials, withoutTrialDifferences, afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
 import type { OwnerJob, TrialReading, TrialRecord } from "./fleet-trials.ts";
 
 const HOUR = 3_600_000;
@@ -179,11 +179,9 @@ test("A11-835: a record from before `nvda` is read, and excuses whatever NVDA it
   assert.ok("unreadable" in parseTrials(JSON.stringify([{ ...young(), nvda: 2026 }])));
 });
 
-test("A11-835: a box is on trial only when every difference is the trial's; its off-build item goes and an unreachable one stays", () => {
-  const judged = [{ box: "w2", trial: "A11-724" }, { box: "w3", trial: "A11-724" }, { box: "w3" }];
-  assert.deepEqual(boxesOnTrial(judged), ["w2"]);
-  const overdue = [{ box: "w2", kind: "off-build" }, { box: "w2", kind: "unreachable" }, { box: "w3", kind: "off-build" }];
-  assert.deepEqual(overdueWithoutTrials(overdue, ["w2"]), overdue.slice(1));
+test("A11-835: a reading without its trials keeps only drift, and the rest of the reading", () => {
+  const reading = { rows: ["w2"], drift: { unreadable: null, differences: [{ box: "w2", trial: "A11-724" }, { box: "w3" }] } };
+  assert.deepEqual(withoutTrialDifferences(reading), { rows: ["w2"], drift: { unreadable: null, differences: [{ box: "w3" }] } });
 });
 
 test("A11-835: the TRIAL line says when a trial is too old to excuse its box", () => {
