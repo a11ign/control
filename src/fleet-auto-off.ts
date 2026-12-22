@@ -49,7 +49,7 @@
  * auto-off used to remove any worker with a well-formed MAC, so two boxes that never woke on their reserved
  * address were in the pool (worker 4 never appeared on the network, worker 6 woke at another address).
  * The pool's admission is now a proof, written by `fleet-wake.ts` when a worker that was SILENT came up
- * ready on its inventory address after one packet, and dropped by any wake that fails. Without a recent
+ * ready on its inventory address after our packets, and dropped by any wake that fails. Without a recent
  * proof the worker is `keep wake-unproven` and named so in every report, so a box that has never proved a
  * wake is a visible to-do and never a silent absence. A fresh checkout holds no proof: nothing is powered
  * off until an operator has put one box through `fleet:sleep` then `fleet:wake`, which is the safe direction.
@@ -140,7 +140,7 @@ import { inventoryPathFor } from "./control-plane-fleet.ts";
 import { magicPacket, readWakeProof, DEFAULT_PROOF_PATH, PROOF_WINDOW_MS } from "./fleet-wake.ts";
 import { recordCaptures, DEFAULT_CAPTURES_STATE_PATH } from "./fleet-watch.ts";
 import { readFleetLock } from "./fleet-lock.ts";
-import { bookShutdown, ledgerOnThisHost, signalsOf } from "./fleet-leases/booking.ts";
+import { AWAITED_MARKER, bookShutdown, ledgerOnThisHost, signalsOf } from "./fleet-leases/booking.ts";
 import type { ShutdownLease, Signals } from "./fleet-leases/booking.ts";
 import type { FleetLockState } from "./fleet-lock.ts";
 export type ProofTransport = import("./fleet-wake.ts").ProofTransport;
@@ -441,6 +441,12 @@ export function autoOffDecision(input: DecisionInput, now: number, idleThreshold
 }
 
 /**
+ * What `sleep.yml` runs, with the box's name after it, directly before the shutdown: does a queued job want this box (A11-834)? Run by the node and loader
+ * that run this file, since the control plane's `node` needs the loader to read TypeScript.
+ */
+const AWAITED_COMMAND = [process.execPath, ...process.execArgv, fileURLToPath(new URL("./fleet-leases/awaited.ts", import.meta.url))];
+
+/**
  * THE SHUTDOWN, going through `sleep.yml` -- REUSED, NOT REIMPLEMENTED (done-when 2). `sleep.yml` itself
  * re-asks `/health` for `busy` immediately before the shutdown, so this file's own poll -- which could be
  * `POLL_INTERVAL_MS` stale by the time this runs -- is never the last word.
@@ -449,7 +455,8 @@ export function autoOffDecision(input: DecisionInput, now: number, idleThreshold
  * is invoked LOCALLY, exactly as a human typing `sleep.yml`'s own header comment would.
  */
 export function dispatchShutdown(name: string, { run = spawnSync }: { run?: typeof spawnSync; } = {}): { status: number | null; log: string; } {
-  const result = run("ansible-playbook", [`${ANSIBLE_DIR}sleep.yml`, "-l", name], {
+  const asking = JSON.stringify({ a11y_awaited_command: AWAITED_COMMAND });
+  const result = run("ansible-playbook", [`${ANSIBLE_DIR}sleep.yml`, "-l", name, "-e", asking], {
     env: { ...process.env, ANSIBLE_CONFIG: `${ANSIBLE_DIR}ansible.cfg` },
     encoding: "utf8",
   });
@@ -494,6 +501,8 @@ const THIS_FILE = fileURLToPath(import.meta.url).slice(REPO_ROOT.length);
 /** Files that decide what a shutdown does but are not imported: the playbook it dispatches and the unit that runs it. */
 const RUN_BESIDE_THE_CODE = [
   `${ANSIBLE_DIR.slice(REPO_ROOT.length)}sleep.yml`,
+  // Run by the playbook, so no import reaches it.
+  "src/fleet-leases/awaited.ts",
   `${ANSIBLE_DIR.slice(REPO_ROOT.length)}files/a11y-fleet-auto-off.service`,
   `${ANSIBLE_DIR.slice(REPO_ROOT.length)}files/a11y-fleet-auto-off.timer`,
 ];
@@ -762,6 +771,11 @@ function dispatchOff<T extends { worker: { name: string; }; decision: Decision; 
       // environment read as an infinite, successful-looking retry instead of a visible error. A failed
       // dispatch never actually reached `sleep.yml`, so it does not stamp `shutdownRequestedAt` either --
       // that field means a shutdown was requested, and none was.
+      const awaited = dispatched.status === 0 ? undefined : dispatched.log.split("\n").find((line) => line.includes(AWAITED_MARKER));
+      if (awaited !== undefined) {
+        process.stderr.write(`fleet-auto-off: ${worker.name} left up: ${awaited.trim()}\n`);
+        return { ...entry, decision: { action: "keep", reason: "lease-pending" } as Decision };
+      }
       if (dispatched.status !== 0) {
         process.stderr.write(`fleet-auto-off: dispatchShutdown failed for ${worker.name} `
           + `(status=${dispatched.status}): ${dispatched.log}\n`);

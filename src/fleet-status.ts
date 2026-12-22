@@ -75,8 +75,8 @@ import { main as fleetCli, realDeps as fleetCliDeps } from "./fleet-jobs/cli.ts"
 import { exitWhenFlushed } from "./fleet-jobs/exit.ts";
 import { readSinceLive, sinceReport, sinceReportLines } from "./fleet-since.ts";
 import type { SinceRead } from "./fleet-since.ts";
-import { parseTrials, readTrialsCommand, trialLines, trialStatuses } from "./fleet-trials.ts";
-import type { OwnerJob, TrialRecord } from "./fleet-trials.ts";
+import { excuseTrials, parseTrials, trialsUnreadLine, readTrialsCommand, trialLines, trialStatuses, withoutTrialDifferences } from "./fleet-trials.ts";
+import type { OwnerJob, TrialReading, TrialsRead } from "./fleet-trials.ts";
 
 /**
  * as `doctor`.
@@ -1273,7 +1273,7 @@ export function buildSplitAdvice(split: BuildSplit): string {
  * - A manifest that cannot be read, or whose worker code cannot be derived, FAILS the check with its reason rather than comparing nothing: a check with
  *   no expectation would pass every box.
  */
-export type Difference = { box: string; field: DriftField; has: string | null; wants: string; };
+export type Difference = { box: string; field: DriftField; has: string | null; wants: string; /** The ticket whose trial made it on purpose (A11-835). */ trial?: string; };
 export type FleetDrift = {
   failed: boolean;
   /** What the manifest wants of every box, or `null` when it could not be read. */
@@ -1330,7 +1330,7 @@ export function driftAdvice(drift: FleetDrift, split: BuildSplit): string {
 }
 
 /** The trial records the control plane holds, or why they could not be read. Never throws, for the reason `probeWorker` does not. */
-export function readTrialsLive({ run = spawnSync, controlPlane = controlPlaneFromEnvironment }: { run?: typeof spawnSync; controlPlane?: () => { host: string; key: string; }; } = {}): { records: TrialRecord[] } | { unreadable: string } {
+export function readTrialsLive({ run = spawnSync, controlPlane = controlPlaneFromEnvironment }: { run?: typeof spawnSync; controlPlane?: () => { host: string; key: string; }; } = {}): TrialsRead {
   let target: { host: string; key: string; };
   try { target = controlPlane(); } catch (error) { return { unreadable: `this shell was never told where the control plane is (${String((error as Error).message ?? error).split(" -- ")[0]})` }; }
   const result = run("ssh", ["-i", target.key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=10", `root@${target.host}`, readTrialsCommand()],
@@ -1365,7 +1365,7 @@ export async function fleetStatus(deps?: {
         /** What the manifest wants of every box. Absent, it is `deploy-pins.json` and the pinned worker release (`readExpectedFleet`). */
         expected?: () => ExpectedFleet | Promise<ExpectedFleet>;
         /** The trial records on the control plane (A11-731). */
-        trialsRead?: () => { records: TrialRecord[] } | { unreadable: string } | Promise<{ records: TrialRecord[] } | { unreadable: string }>;
+        trialsRead?: () => TrialsRead | Promise<TrialsRead>;
         /** An owner's fleet jobs, or null when the job service cannot be asked. */
         ownerJobs?: (owner: string) => OwnerJob[] | null | Promise<OwnerJob[] | null>;
         now?: () => number;
@@ -1387,10 +1387,9 @@ export async function fleetStatus(deps?: {
   // changes `reachable`, so a switch that does not answer cannot hide the capture-port reading above.
   const switchReading = await (deps?.switchRead ?? readSwitchLive)(workers);
   const expectation = await expectationOf(deps?.expected ?? readExpectedFleet);
-  const trials = await trialsOf(deps);
-  const drift = driftOf(probes, expectation);
+  const { drift, ...trials } = await trialsOf(deps, driftOf(probes, expectation));
   const parked = parkedBoxes(workers, rows);
-  const since = withoutParked(await sinceOf(deps, { rows, drift }), parked);
+  const since = withoutParked(await sinceOf(deps, withoutTrialDifferences({ rows, drift })), parked);
   const guests = probes
     .filter((p) => p.reachable)
     // `policy: undefined`, not null. `fleetConsistency` takes `policy?: Record<string, unknown>` -- an
@@ -1459,19 +1458,21 @@ async function sinceOf(deps: Parameters<typeof fleetStatus>[0], reading: Paramet
 
 /**
  * THE TRIALS ON THE BOXES (A11-731), each with its owner and whether anybody still owns it. A record that cannot be read is named, never read as "no trials"; an owner whose jobs
- * cannot be read is "owner unread", never "owned". `fleet:status --json` carries `trials: [{ box, owner, release, startedAt, owned, unownedSince, ... }]`.
+ * cannot be read is "owner unread", never "owned". `drift` comes back with each difference such a trial made marked, and as strict as it was (A11-835). `fleet:status --json` carries `trials: [{ box, owner, release, startedAt, owned, unownedSince, ... }]`.
  */
-async function trialsOf(deps: Parameters<typeof fleetStatus>[0]) {
+async function trialsOf(deps: Parameters<typeof fleetStatus>[0], drift: FleetDrift) {
   const read = deps?.trialsRead ?? readTrialsLive;
   const jobs = deps?.ownerJobs ?? readOwnerJobsLive;
   const now = (deps?.now ?? Date.now)();
   const records = await read();
-  if ("unreadable" in records) return { statuses: [], lines: [`TRIAL records unread: ${records.unreadable}`], unread: records.unreadable };
+  if ("unreadable" in records) return { statuses: [], lines: [trialsUnreadLine(records.unreadable)], unread: records.unreadable, drift };
   const owners = [...new Set(records.records.map((record) => record.owner))];
   const answers = new Map<string, OwnerJob[] | null>();
   for (const owner of owners) answers.set(owner, await jobs(owner));
-  const statuses = trialStatuses({ records: records.records, jobsOf: (owner) => answers.get(owner) ?? null, now });
-  return { statuses, lines: trialLines(statuses, now), unread: null as string | null };
+  const reading: TrialReading = { trials: records, jobsOf: (owner) => answers.get(owner) ?? null };
+  const statuses = trialStatuses({ records: records.records, jobsOf: reading.jobsOf, now });
+  const { differences } = excuseTrials({ differences: drift.differences, manifestCode: drift.expected?.["Worker code"] ?? null, reading, now });
+  return { statuses, lines: trialLines(statuses, now), unread: null as string | null, drift: { ...drift, differences } };
 }
 
 /** The manifest's expectation, or why there is none: a read that throws is a result the drift check reports, and does not take the whole report down. */

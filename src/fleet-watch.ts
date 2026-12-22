@@ -141,7 +141,7 @@ export type SinceState = Record<string, number>;
 
 /** One field the guests disagree about, as `fleetConsistency` reports it: `values` is keyed by the guest's URL. */
 export type Drift = {field: string, values: Record<string, unknown>};
-export type StatusReader = () => Promise<{rows: FleetRow[], mismatches?: Drift[], reportedOnly?: Drift[]}>;
+export type StatusReader = () => Promise<{rows: FleetRow[], mismatches?: Drift[], reportedOnly?: Drift[], parked?: {box: string}[]}>;
 /**
  * `watch` only ever reads `.rows` off whatever `fleetStatus` returns, so it is typed against exactly
  * that -- not `typeof fleetStatus` -- which is what lets a fixture return `{rows: [...]}` alone rather
@@ -752,12 +752,19 @@ function mirrorOrSay(text: string, mirror: AutoOffMirror) {
 /**
  * Write the drift record this watch just read, whole, beside the epoch ms it was read at: `{ readAt, record }`, as `mirrorAutoOffRecord` does. `readAt` is the
  * reader's only clock, so a run that could not read writes nothing and the mirror AGES -- an old `readAt` says "nobody looked", which is not the same claim as a
- * record that lists no difference. The record is kept verbatim: it holds inventory names, fields and versions, never an address (`fleet-drift.ts`).
+ * record that lists no difference. The record is kept as it was written (it holds inventory names, fields and versions, never an address, `fleet-drift.ts`), except that
+ * a difference a trial made is left out (A11-835): `incident:fleet-drift` announces everything the mirror lists, and a trial is not drift.
  *
  * @param {string} text the control host's drift record, or `{}` when the hourly check has not written one
  */
 export function mirrorFleetDriftRecord(text: string, { readAt, path = FLEET_DRIFT_MIRROR_PATH, write = replaceFile }: AutoOffMirror) {
-  write(path, `${JSON.stringify({ readAt, record: JSON.parse(text) }, null, 2)}\n`);
+  write(path, `${JSON.stringify({ readAt, record: withoutTrialDifferences(JSON.parse(text)) }, null, 2)}\n`);
+}
+
+/** The drift record without the entries marked with a trial's owner. A record with no list of differences is passed on as it is. */
+function withoutTrialDifferences(record: { differences?: unknown }): unknown {
+  if (!Array.isArray(record.differences)) return record;
+  return { ...record, differences: record.differences.filter((difference) => typeof difference?.trial !== "string") };
 }
 
 /**
@@ -920,8 +927,14 @@ export async function watchFleet(deps: WatchDeps = {}): Promise<WatchFound> {
   writeState(statePath, next, deps.write);
   recordFleetTick(status.rows, { path: deps.capturesPath ?? DEFAULT_CAPTURES_STATE_PATH, at, read: deps.read, write: deps.write });
   const { offFleet, unitDrift, installServer } = recordOffFleet(status, at, deps, await installServerTick(deps.installServer));
-  const buildIncident = deps.buildIncident ? deps.buildIncident(status) : NO_INCIDENT_TICK;
+  const buildIncident = deps.buildIncident ? deps.buildIncident(withoutParkedRows(status)) : NO_INCIDENT_TICK;
   return { overdue: overdue(status.rows, next, at, thresholdMs), offFleet, unitDrift, installServer, buildIncident };
+}
+
+/** The reading without its parked boxes (A11-835). A parked box never answers, so it would count as "not read" and hold a build incident open for ever. */
+function withoutParkedRows<T extends { rows: FleetRow[]; parked?: { box: string }[] }>(status: T): T {
+  const parked = new Set((status.parked ?? []).map(({ box }) => box));
+  return { ...status, rows: status.rows.filter((row) => !parked.has(workerKey(row.name))) };
 }
 
 /** The install-server lines not posted before, and why part of the server could not be told. */

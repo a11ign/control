@@ -1,11 +1,12 @@
 /** The remote half of `fleet status` (A11-784): `boxAlerts` from the sweep's record, crossed with a live reading by the same `overdueOf` `fleet:status` uses. */
 import { test } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { SWEEP_STALE_MS, OFF_BUILD_OVERDUE_MS, UNREACHABLE_OVERDUE_MS, sinceReport } from "../fleet-since.ts";
 import type { SinceRead, SinceRecord } from "../fleet-since.ts";
+import { JobStore } from "../fleet-jobs/store.ts";
 import { boxStatusOf, readLive, remote } from "./remote.ts";
 import type { Reading } from "./remote.ts";
 
@@ -17,7 +18,7 @@ const never = { offBuildSince: null, offBuildFields: [] as never[] };
 /** A reading as `fleetStatus` builds it: the record's `since` report over the live rows and drift. */
 function reading(read: SinceRead, states: Record<string, string>, { differences = [], unreadable = null, now = after(0) }: { differences?: { box: string; field: "Edge" }[]; unreadable?: string | null; now?: Date } = {}): Reading {
   const live = { rows: Object.entries(states).map(([name, state]) => ({ name, state })), drift: { unreadable, differences } };
-  return { since: sinceReport(read, live, now), drift: { unreadable }, parked: [] };
+  return { since: sinceReport(read, live, now), drift: { unreadable }, parked: [], trials: [], trialsUnread: null };
 }
 const recordOf = (boxes: SinceRecord["boxes"], sweptAt = T0): SinceRead => ({ record: { version: 1, sweptAt: sweptAt.toISOString(), boxes } });
 const alertsAt = (r: Reading, now: Date) => JSON.parse(boxStatusOf(r, now).stdout).boxAlerts as { box: string; condition: string; since: string }[];
@@ -106,4 +107,34 @@ test("the live reading takes the record from its file on this host, never over s
     for (const [key, value] of [["A11Y_CONTROL_HOST", saved.host], ["A11Y_CONTROL_HOST_FILE", saved.file]] as const) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("A11-835: the live reading takes the trials from this host's disk: an owned one raises nothing, a lapsed one is off-build", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-box-trial-"));
+  try {
+    const box = "a11y-worker-16";
+    const now = new Date();
+    const hoursAgo = (hours: number) => new Date(now.getTime() - hours * HOUR).toISOString();
+    const expected = { Windows: "1", Edge: "2", NVDA: "3", "Worker code": "manifest", Display: "1920x1080" };
+    const sincePath = join(dir, "since.json"), trialsPath = join(dir, "trials.json");
+    const jobs = new JobStore(join(dir, "jobs"));
+    mkdirSync(jobs.dir);
+    writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt: hoursAgo(1), boxes: { [box]: { unreachableSince: null, offBuildSince: hoursAgo(9), offBuildFields: ["NVDA", "Worker code"] } } }));
+    const answerWith = async (startedAt: string) => {
+      writeFileSync(trialsPath, JSON.stringify([{ box, owner: "A11-813", release: "r@0.26.0", code: "trial", core: "c", startedAt, nvda: "4" }]));
+      const result = await remote(() => readLive({ sincePath, trialsPath, jobs, expected: () => expected, workers: () => [{ name: box, url: "http://192.0.2.16:8765" }],
+        probe: async (worker) => ({ ...worker, reachable: true, health: { ok: true, ready: true, busy: false, code: "trial",
+          environment: { browserVersion: "2", screenReaderVersion: "4", windowsBuild: "1", displayMode: "1920x1080" } } }) }));
+      assert.equal(result.code, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const owned = await answerWith(hoursAgo(1));
+    assert.deepEqual(owned.boxAlerts, []);
+    assert.deepEqual(owned.trials.map((t: { box: string; owner: string; owned: boolean }) => [t.box, t.owner, t.owned]), [[box, "A11-813", true]]);
+    assert.equal(owned.trialsUnread, null);
+    assert.deepEqual((await answerWith(hoursAgo(5))).boxAlerts, [{ box, condition: "off-build", since: hoursAgo(9) }], "nobody has run a job for it in 2 h");
+    writeFileSync(trialsPath, "{not json");
+    const unread = await remote(() => readLive({ sincePath, trialsPath, jobs, workers: () => [], expected: () => expected }));
+    assert.match(JSON.parse(unread.stdout).trialsUnread, /not JSON/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

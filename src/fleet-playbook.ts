@@ -2318,18 +2318,25 @@ async function enforcePatchGate({ chosen, limitFlag, apply, preflight }: { chose
   return { dryRun: outcome === "plan" || preflight, followBudgetMs: patchFollowBudgetMs({ boxes, limitFlag, target }) };
 }
 
+type DeployedTrial = Pick<Trial, "package" | "version" | "code" | "nvda"> & { core: string };
+
+/** The records of a trial that landed on `boxes`. The NVDA it named goes in, so the drift check excuses that version and no other (A11-835). */
+export function trialRecordsOf(trial: DeployedTrial, { boxes, owner, startedAt }: { boxes: string[]; owner: string; startedAt: string }): TrialRecord[] {
+  return recordsForDeploy({ boxes, owner, release: `${trial.package}@${trial.version}`, code: trial.code, core: trial.core, nvda: trial.nvda ?? null, startedAt });
+}
+
 /**
  * A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box. Prints the
  * per-box report and exits 6 when the trial was partial; returns when the ordinary ending stands (every box took it, or none did).
  */
-function reportTrialDeploy(trial: Pick<Trial, "package" | "version" | "code"> & { core: string }, limitFlag: string | undefined, log: string, owner: string): void {
+function reportTrialDeploy(trial: DeployedTrial, limitFlag: string | undefined, log: string, owner: string): void {
   if (!limitFlag) return;
   const boxes = limitFlag.split(",");
   const ending = trialEnding({ boxes, log, release: `${trial.package}@${trial.version}`, code: trial.code });
   process.stdout.write(`\n${ending.report}\n`);
   const deployed = trialOutcome({ boxes, log }).deployed;
   if (deployed.length) {
-    const added = recordsForDeploy({ boxes: deployed, owner, release: `${trial.package}@${trial.version}`, code: trial.code, core: trial.core, startedAt: new Date().toISOString() });
+    const added = trialRecordsOf(trial, { boxes: deployed, owner, startedAt: new Date().toISOString() });
     updateTrialRecords((records) => withTrials(records, added), `recording the trial of ${deployed.join(", ")} for ${owner}`);
   }
   if (ending.exit !== null) process.exit(ending.exit);

@@ -48,6 +48,7 @@ function submit(args: string[], context: FactsContext): number {
   const payload: FactsSubmitPayload = { label: values.label, boxes, submittedBy: context.submitter() };
   const reply = context.call(["submit"], { input: JSON.stringify(payload) });
   if (!reply.reached || reply.code !== REMOTE_EXIT.OK) { context.err(`${failureOf(reply)}\n`); return USAGE; }
+  context.err(reply.stderr);
   const { id } = JSON.parse(reply.stdout) as { id: string };
   context.out(`${id}\n`);
   context.err(`submitted a facts read as ${id}; follow it with: fleet job wait ${id} --timeout 30m\n`);

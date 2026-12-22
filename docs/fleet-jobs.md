@@ -17,6 +17,22 @@ pnpm run fleet -- job list --label A11-243
 
 `--pages` takes a file (a JSON list of URLs or `{ "url" }`, `capture_fleet.py`'s `{ "sample": [{ "url" }] }`, or one URL per line) or URLs, and may be given more than once. `--boxes` is a number of boxes (the least loaded that are ready, woken), `ready` (every ready box), or box names separated by commas. `--passes N` captures every page N times, each pass on a different box. `--steps` and `--probe tables,typing,dialog` are the options the current scripts take; `--body-json <file>` merges any other field of the worker's `/capture` body (the window size, say), so a new worker option needs no change here. `--freeze <freeze.json>` copies a `make_freeze.py` reference into the job; its commit and `namedAt` go in the manifest, and a freeze named in the future is refused. `--label` is required: the ticket key.
 
+### A box that does not wake is dropped by name (A11-834)
+
+A box the job was given is woken before it starts. A silent box is sent a magic packet, and another about every 20 to 37 s for as long as it says nothing at all, until it answers or 300 s have passed. A box that answers anything, a refusal included, is up and is sent no more.
+
+A box that still does not come up is **left out, and the job runs on the rest**. Its pages move to the other boxes, keeping a page's passes apart where they can; a job with fewer boxes left than passes still runs, with a note that two passes of a page can share a box (in the manifest's `notes`; a `selfAgreement` over such passes is not a comparison across boxes). A group moves whole. A group a re-capture pinned to the dead box is not moved: its cases are failed records that name the box. The job **fails** only when no named box is left (a count or `ready` job with no box stays queued as before), or when it was submitted with `--every-box`.
+
+**How it is reported.** The job is `done`, and each dropped box is in the job's `dropped` list, naming the box and what was seen, never its address:
+
+```
+dropped a11y-worker-16: did not come up when woken: 15 packets sent and NOTHING ANSWERED within the deadline (...) — ... -- wake proof dropped: auto-off keeps it on until a wake proves it
+```
+
+`fleet job status` prints it (`--json` carries `dropped: [{ box, reason }]`), `fleet job wait` prints it when the job ends `done`, and `results/manifest.json` carries the same list. **Read it before using the results**: a job that ran short is still `done`.
+
+`fleet capture submit --every-box`, with `--boxes` naming the boxes, is for a job that means nothing without all of them, such as a gate: one box that does not wake fails the job with `did not come up when woken: ...`, and nothing is captured. It is refused beside a count or `ready`, which name no set of boxes. It covers the start of the job only; a box that leaves mid-job behaves as without it.
+
 ### `wait` always ends
 
 `--timeout` is required (`90s`, `30m`, `2h`; at most 24h). There is no default and no unbounded form.
@@ -89,6 +105,8 @@ Three things act on boxes on a timer, from the control plane. Each takes the sam
 | The hourly drift check (`a11y-fleet-drift.service`, `fleet-drift.ts --record`) | a shared **`read`** on every box | Reads beside a capture. A box under a `maintain` lease is **not asked** that hour: it is recorded as unread with `under maintenance by <holder>` (`skipped` in `runs/fleet-drift.json`), and its last differences are carried, as for any box that did not answer. It never queues. |
 | The daily freeze re-apply (`a11y-fleet-freeze-daily.service`, `src/fleet-leases/freeze-daily.ts`) | an exclusive **`maintain`** per box | Queues one waiter per inventory box at the run's start, freezes the boxes it can have as a batch (`freeze.yml --limit <boxes>`), lets each go as its batch ends, and takes the rest later. It stops waiting after **6 hours**: a box it never got is named in `leased` in `runs/fleet-freeze-last-run.json` (and in the hourly record's `freeze`), is not frozen that day, and the unit fails (`systemctl --failed`). |
 | The idle power-off (`fleet-auto-off.ts --apply`) | a non-queueing exclusive **`maintain`** across each `sleep.yml` dispatch | A box under a `capture` or `maintain` lease, or named by a queued job, is kept `lease-pending`; every box is kept `batch-queued` while a job waits for "any N" or `ready` boxes. If the shutdown lease cannot be taken, the box is kept. |
+
+**Auto-off sees a job from the moment it is submitted (A11-834).** `submit`, `recapture` and `fleet facts submit` join the ledger's queue themselves, before the request is written, so the box is kept though the service has not looked yet. Directly before `shutdown.exe`, `sleep.yml` asks the queue once more (`src/fleet-leases/awaited.ts`) and leaves the box up if a job wants it, or if the ledger cannot be read; auto-off reports `keep lease-pending`. A check that cannot run also leaves the box up, and auto-off logs it as a failed dispatch. A job that arrives after `shutdown.exe` cannot stop it, and the repeated wake covers that case. A person's `fleet:sleep` asks nothing.
 
 **Why a shared `read` lease is safe for the drift check.** It sends only `GET /health` and `GET /progress` to each worker (`probeWorker` in `fleet-status.ts`). Those are the reads that already run *during* every capture: the job runner's health check, auto-off's idle probe on every tick, and `sleep.yml`'s busy re-check. The worker's `busy` flag exists to answer them mid-capture. Waiting behind captures instead would push the "at least hourly" check (A11-205) past an hour whenever the fleet is busy. The lease records that the reading is happening, and it is refused only beside a `maintain`.
 

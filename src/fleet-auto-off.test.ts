@@ -34,6 +34,8 @@ import {
 import { readFleetLock, FLEET_LOCK_PATH } from "./fleet-lock.ts";
 import { LeaseLedger } from "./fleet-leases/ledger.ts";
 import { bookShutdown, signalsOf } from "./fleet-leases/booking.ts";
+import { remote } from "./fleet-jobs/remote.ts";
+import { JobStore } from "./fleet-jobs/store.ts";
 import { realBooking, SHUTDOWN_LEASE_MS } from "./fleet-auto-off.ts";
 
 // ---------------------------------------------------------------------------------------------------------
@@ -284,7 +286,11 @@ test("dispatchShutdown: runs ansible-playbook against sleep.yml, limited to the 
   const result = dispatchShutdown("a11y-worker-2", { run });
   assert.equal(seenCommand, "ansible-playbook");
   assert.match(seenArgs[0], /sleep\.yml$/, "must name sleep.yml -- reused, never reimplemented (done-when 2)");
-  assert.deepEqual(seenArgs.slice(1), ["-l", "a11y-worker-2"], "must limit to exactly the one worker, never the fleet");
+  assert.deepEqual(seenArgs.slice(1, 4), ["-l", "a11y-worker-2", "-e"], "must limit to exactly the one worker, never the fleet");
+  // A11-834: the play is handed the command that asks the queue, run by this process's own node and loader.
+  const { a11y_awaited_command: awaited } = JSON.parse(seenArgs[4]!) as { a11y_awaited_command: string[] };
+  assert.equal(awaited[0], process.execPath);
+  assert.equal(awaited.at(-1), fileURLToPath(new URL("./fleet-leases/awaited.ts", import.meta.url)));
   assert.match(String(seenEnv?.ANSIBLE_CONFIG), /ansible\.cfg$/);
   assert.equal(result.status, 0);
 });
@@ -940,6 +946,7 @@ const REPO = fileURLToPath(new URL("../", import.meta.url));
 const THIS = "src/fleet-auto-off.ts";
 const BESIDE = [
   "ansible/sleep.yml",
+  "src/fleet-leases/awaited.ts",
   "ansible/files/a11y-fleet-auto-off.service",
   "ansible/files/a11y-fleet-auto-off.timer",
 ];
@@ -1788,4 +1795,50 @@ test("A11-244 8 report-only mode takes no lease, and `realBooking` reads the led
     if (saved === undefined) delete process.env.A11Y_FLEET_LEASES_DIR; else process.env.A11Y_FLEET_LEASES_DIR = saved;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-834: a job is seen from the moment it is submitted, and a box the play left up for a job is kept, not failed.
+// ---------------------------------------------------------------------------------------------------------
+
+/** A real `submit` on the ledger auto-off reads, with a live service heartbeat and NO tick: what the service has not yet looked at. */
+function submitFor(ledger: LeaseLedger, box: string) {
+  const dir = mkdtempSync(join(tmpdir(), "auto-off-submit-"));
+  const store = new JobStore(dir);
+  writeFileSync(store.servicePath(), JSON.stringify({ pid: 1, commit: "c", startedAt: new Date(IDLE_THRESHOLD_MS).toISOString(), heartbeatAt: new Date(IDLE_THRESHOLD_MS).toISOString() }));
+  const payload = { label: "A11-834", pages: ["https://x.test/a"], boxes: { kind: "named", names: [box] }, passes: 1, body: {}, freeze: null, submittedBy: "t@h" };
+  const result = remote(["submit"], { store, ledger, now: () => IDLE_THRESHOLD_MS, stdin: () => JSON.stringify(payload) });
+  assert.equal(result.code, 0, result.stderr);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+test("A11-834 a job submitted between auto-off's reading and its power-off keeps the box it names; without it the box is put off", async () => {
+  for (const submits of [true, false]) {
+    const t = ledgerAtNow();
+    // The signals are read first; the submit lands before the shutdown lease is asked for.
+    const racing = { signals: t.booking.signals, shutdown: (box: string) => { if (submits) submitFor(t.ledger, box); return t.booking.shutdown(box); } };
+    let dispatched = 0;
+    const result = await idleBoxTick(playIs("none"), { booking: racing, apply: true, checkout: PROCEED, dispatch: () => { dispatched += 1; return { status: 0, log: "" }; } });
+    assert.equal(dispatched, submits ? 0 : 1);
+    assert.deepEqual(result.decisions[0].decision, submits ? { action: "keep", reason: "lease-pending" } : { action: "off", reason: "idle-five-minutes" });
+    t.done();
+  }
+});
+
+test("A11-834 a box the play left up for a job reads `keep lease-pending`, is not stamped as shut down, and is not reported as a failed dispatch", async () => {
+  let saved = "";
+  let said = "";
+  const realWrite = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { said += chunk; return true; }) as typeof process.stderr.write;
+  try {
+    const result = await tick({
+      workers: WORKERS, probe: async () => ({ outcome: "idle" }), now: () => IDLE_THRESHOLD_MS, statePath: "x.json",
+      read: alreadyIdleSince0, proofTransport: provenAt0, write: (_p, data) => { saved = String(data); }, apply: true, checkout: PROCEED,
+      dispatch: () => ({ status: 2, log: 'TASK [Leave a box that a job wants]\nfatal: [a11y-worker-2]: FAILED! => {"msg": "A11Y-BOX-AWAITED: a11y-worker-2 is left up. a11y-worker-2 is wanted by fleet-jobs:j"}' }),
+    });
+    assert.deepEqual(result.decisions.find((d) => d.worker.name === "a11y-worker-2")!.decision, { action: "keep", reason: "lease-pending" });
+  } finally { process.stderr.write = realWrite; }
+  assert.deepEqual((JSON.parse(saved) as { shutdownRequestedAt: unknown }).shutdownRequestedAt, {});
+  assert.match(said, /a11y-worker-2 left up: .*wanted by fleet-jobs:j/);
+  assert.doesNotMatch(said, /dispatchShutdown failed/);
 });
