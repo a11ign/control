@@ -89,7 +89,7 @@ import {
 import {
   ATTENTION_KINDS, KIND, VERDICT, checkoutSource, controlUnitDrift, readControlHost, type Reading,
 } from "./control-unit-drift.ts";
-import { installServerDrift, liveReaders, type InstallServerReading } from "./install-server-drift.ts";
+import { installServerDrift, liveReaders, type InstallServerReading, type Readers } from "./install-server-drift.ts";
 
 export const ORG_READING_ISSUE = 928;
 
@@ -1065,40 +1065,57 @@ function postDailyUse(post: boolean) {
   if (state) console.log(useBody(useReading(state, Date.now()), Date.now()));
 }
 
-async function main() {
-  const post = process.argv.includes("--post");
-  const thresholdArg = process.argv.find((a) => a.startsWith("--threshold-ms="));
+/**
+ * What a run reaches outside this process, each with its live default, so a test runs the command's own tick. `watch` is laid over the live readers,
+ * and the install server is asked through `installReaders` so that the wiring from the port to the comment is the thing under test.
+ */
+export type TickSeams = {
+  watch?: Partial<WatchDeps>;
+  installReaders?: Readers;
+  readRefusal?: () => AutoOffReading;
+  mirrorDrift?: () => boolean;
+  dailyUse?: (post: boolean) => void;
+  comment?: (body: string) => void;
+};
+
+const commentOnOrgReading = (body: string) => { execFileSync("gh", ["issue", "comment", String(ORG_READING_ISSUE), "--body", body], { stdio: "inherit" }); };
+
+/** The scheduled run's readers. Without `--post` nothing is written that a posting run would need: no incident and no ledger line. */
+function scheduledWatchDeps(argv: string[], { installReaders = liveReaders, watch }: TickSeams): WatchDeps {
+  const post = argv.includes("--post");
+  const thresholdArg = argv.find((a) => a.startsWith("--threshold-ms="));
   const thresholdMs = thresholdArg ? Number(thresholdArg.slice("--threshold-ms=".length)) : undefined;
+  return { ...(thresholdMs === undefined ? {} : { thresholdMs }), unitDrift: readUnitDrift,
+    installServer: () => installServerDrift(installReaders),
+    fleetLock: (now) => readFleetLock(now, { log: (line) => console.error(line) }),
+    buildIncident: (status) => fleetBuildIncidentTick(status, post ? ghIncidentDeps() : readOnlyIncidentDeps(ghIncidentDeps())),
+    ...(post ? {} : { writeOffFleet: () => undefined }), ...watch };
+}
+
+/** One run of the command: read, say what is new, comment it under `--post`, and answer the exit code. */
+export async function runTick(argv: string[], seams: TickSeams = {}): Promise<number> {
+  const { readRefusal = readRefusalOrSay, mirrorDrift = mirrorDriftOrSay, dailyUse = postDailyUse, comment = commentOnOrgReading } = seams;
+  const post = argv.includes("--post");
   let found;
   try {
-    found = await watchFleet({ ...(thresholdMs === undefined ? {} : { thresholdMs }), unitDrift: readUnitDrift,
-      installServer: () => installServerDrift(liveReaders),
-      fleetLock: (now) => readFleetLock(now, { log: (line) => console.error(line) }),
-      buildIncident: (status) => fleetBuildIncidentTick(status, post ? ghIncidentDeps() : readOnlyIncidentDeps(ghIncidentDeps())),
-      ...(post ? {} : { writeOffFleet: () => undefined }) });
+    found = await watchFleet(scheduledWatchDeps(argv, seams));
   } catch (cause) {
     console.error(`CANNOT ASK: ${cause instanceof Error ? cause.message : String(cause)}`);
-    process.exitCode = EXIT.CANNOT_ASK;
-    return;
+    return EXIT.CANNOT_ASK;
   }
-  postDailyUse(post);
-  const refusal = readRefusalOrSay();
+  dailyUse(post);
+  const refusal = readRefusal();
   // Every run mirrors, as `readRefusalOrSay` does for the auto-off record: the mirror's `readAt` is when anyone last looked, and a dry run looked.
-  const driftMirrored = mirrorDriftOrSay();
+  const driftMirrored = mirrorDrift();
   if (found.unitDrift.notShipped.length) {
     console.log(`unit-drift, reported and not raised: ${found.unitDrift.notShipped.join(", ")} installed on the control host and shipped by no playbook`);
   }
   const exitCode = exitCodeFor(found, refusal, driftMirrored);
-  if (exitCode !== EXIT.ATTENTION) {
-    process.exitCode = exitCode;
-    return;
-  }
+  if (exitCode !== EXIT.ATTENTION) return exitCode;
   const body = attentionBody(found, refusal);
   console.log(body);
-  if (post) {
-    execFileSync("gh", ["issue", "comment", String(ORG_READING_ISSUE), "--body", body], { stdio: "inherit" });
-  }
-  process.exitCode = EXIT.ATTENTION;
+  if (post) comment(body);
+  return exitCode;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();
+if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) process.exitCode = await runTick(process.argv);

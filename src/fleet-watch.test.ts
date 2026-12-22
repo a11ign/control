@@ -1,6 +1,6 @@
 // no-token: gh -- every test below drives pure functions or `watch()` with an injected `getStatus`/
-// `read`/`write`; none of them calls `main()`, so fleet-watch.ts's own `execFileSync("gh", ...)` (only
-// reached from `main()` under `--post`) is never exercised here.
+// `read`/`write`; the one test that calls `runTick` injects its `comment`, so fleet-watch.ts's own
+// `execFileSync("gh", ...)` is never exercised here.
 //
 // #1815: "the fleet is the org's scarcest resource and the only major subsystem with no eyes on it."
 // Every test below is fixture-driven -- a fake `fleetStatus`, a fake clock, an in-memory `read`/`write` --
@@ -16,7 +16,7 @@ import {
   offFleetLines, offFleetBody, watchFleet, DEFAULT_OFF_FLEET_STATE_PATH, fleetLockLines,
   unitDriftTick, unitDriftBody, installServerBody, exitCodeFor, EXIT, UNREAD,
   FLEET_DRIFT_MIRROR_PATH, mirrorFleetDriftRecord, readFleetDriftRecord, mirrorDriftOrSay,
-  withUseTick, useReading, useBody, postUseOnce, readCapturesState, MIN_USE_TICKS, USE_RESERVATION_MAX_MS, pidAlive, type CapturesState,
+  runTick, withUseTick, useReading, useBody, postUseOnce, readCapturesState, MIN_USE_TICKS, USE_RESERVATION_MAX_MS, pidAlive, type CapturesState,
   type Drift, type FleetRow as WatchRow, type StatusReader,
 } from "./fleet-watch.ts";
 import { fleetConsistency } from "./worker-fleet-carried.ts";
@@ -1062,7 +1062,33 @@ test("installServerBody names each file and kind and the live-reading command", 
   assert.match(body, /install-server-drift\.ts/);
 });
 
-test("A11-827: the command's own run gives the tick the live install-server reading", () => {
-  const source = readFileSync(fileURLToPath(new URL("./fleet-watch.ts", import.meta.url)), "utf8");
-  assert.match(source, /installServer: \(\) => installServerDrift\(liveReaders\),/);
+/** The command's own run with its live install-server wiring, over a server that answers 404 to everything, and no fleet, ssh or GitHub behind the rest. */
+async function runCommand(argv: string[]) {
+  const comments: string[] = [];
+  const asked: string[] = [];
+  const logged: string[] = [];
+  const spy = console.log; console.log = (message: string) => { logged.push(message); };
+  try {
+    const exit = await runTick(argv, {
+      watch: { getStatus: async () => reading([boxRow(2)], {}), now: () => 1_000, ...memoryStore(), unitDrift: undefined, fleetLock: undefined, buildIncident: undefined },
+      installReaders: {
+        served: async (file) => { asked.push(file); return { status: 404, body: Buffer.from("") }; },
+        fromMain: () => Buffer.from(""),
+        wait: async () => undefined,
+      },
+      readRefusal: () => null, mirrorDrift: () => true, dailyUse: () => undefined, comment: (body) => { comments.push(body); },
+    });
+    return { exit, asked, comments, logged: logged.join("\n") };
+  } finally { console.log = spy; }
+}
+
+test("A11-827: the command's own run asks the install server and comments what it found, exit 1", async () => {
+  const posting = await runCommand(["--post"]);
+  assert.ok(posting.asked.includes("deploy-pins.json"), "the server was asked");
+  assert.equal(posting.exit, EXIT.ATTENTION);
+  assert.equal(posting.comments.length, 1);
+  assert.match(posting.comments[0], /^- deploy-pins\.json missing$/m);
+  const dry = await runCommand([]);
+  assert.match(dry.logged, /^- deploy-pins\.json missing$/m, "a dry run says it");
+  assert.deepEqual(dry.comments, [], "and posts nothing");
 });
