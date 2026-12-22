@@ -1,62 +1,56 @@
 // @ts-check
 /**
- * An external heartbeat: the control plane reads the gate's last tick and messages the chairman when it is
- * older than ten minutes -- #3851, class fix 1c of the 2026-10-06 host-hang incident (#3846).
+ * An external heartbeat: the control plane asks the agents host whether it answers, and messages the chairman when it has not
+ * for ten minutes -- #3851, class fix 1c of the 2026-10-06 host-hang incident (#3846).
  *
  * The agents host hung for 2 h 15 min and nothing noticed, because every watcher this org has runs ON the
  * host that was frozen. **A host that freezes cannot report its own freeze**, so this runs on the control
- * plane and reads the tick from GitHub, never by ssh to the box it is watching (an ssh to a hung host blocks).
+ * plane and asks over HTTPS, never by ssh to the box it is watching (an ssh to a hung host blocks).
  *
- * ## The three questions the row asked, answered where the code is
+ * ## What it asks, and why that needs no credential (A11-831)
  *
- *   1. READ FROM: the `updated_at` of the tick's standing comment, issue comment `6026375754` on
- *      `a11ign/a11ign#3880`, authored by `a11ign-ai-workers` and edited by the tick (agent-org#333, #3896). It was
- *      the Actions variable `GATE_LAST_TICK` until #3897: the control plane's #1875 token gets a 403 on
- *      `actions/variables` (measured 2026-10-06 22:04Z, #3851), and a comment is an object a tokenless read sees.
- *      The timestamp is GitHub's own, so the age needs no trust in the agents host's clock. Lag added: one API
- *      round trip after the tick's end, then up to one timer period (1 min) of this unit. Every read has a hard timeout.
+ *   1. READ FROM: `GET` of the agents host's event receiver at its public address (a11ign's `.agent-org/host.json`), which
+ *      answers 405 `{"error":"POST only"}`. A program running on that host sends that exact answer, so a frozen host cannot
+ *      give it, and a GET stores and logs nothing there. It was a GitHub comment the old gate's tick edited; that tick
+ *      stopped at the cutover to atomaut, and the token that read it expired.
  *   2. ROUTE: the control plane's own Telegram route. The credential files are the chairman's to place
- *      (`needs:chairman` on #3851); their paths are named below and are PROVISIONAL until he names them.
- *   3. WHAT IS A TICK: the comment is edited only after the completion record, on a tick that reached its
- *      end, so a tick that started and died writes nothing and goes stale like a tick that never ran.
+ *      (`needs:chairman` on #3851); their paths are named below.
  *
- * ## Three verdicts, and a missing answer is never `fresh`
+ * ## Three verdicts, and no answer is never `fresh` for long
  *
- *   - `fresh`        the last tick is at most ten minutes old
- *   - `stale`        older than ten minutes
- *   - `cannot-tell`  the read timed out or failed (a 404 for a deleted comment and a 403 are HTTP statuses named
- *                    in the message: a deleted object is not a dead tick), or the body is not a comment whose
- *                    `updated_at` is a time no earlier than its own `created_at`. **CANNOT_TELL is
- *                    not "alive"**: it is a message saying so, because a heartbeat that goes quiet when it
- *                    cannot see is the freeze it exists to catch, one level up.
+ *   - `fresh`        the expected answer came now, or at most ten minutes ago (an atomaut update restarts the receiver)
+ *   - `stale`        no HTTP answer, and the last good one is older than ten minutes: the host, its network or Funnel
+ *   - `cannot-tell`  some other HTTP answer for over ten minutes (the address answers, the receiver does not), or any
+ *                    failure when no good answer was ever recorded. **CANNOT_TELL is not "alive"**.
  *
- * ## One message per outage, and one when it ends
+ * ## A failure stays visible
  *
- * The standing verdict is kept in `$STATE_DIRECTORY` (systemd's `StateDirectory=`), so a run 11 minutes into
- * an outage and the next at 12 minutes send one message between them. A different bad verdict is a new
- * message; the first `fresh` after a bad one sends a recovery line and re-arms. **The standing verdict is
- * recorded only AFTER a send succeeded**: a message that did not leave is retried on the next run, never
- * counted as told, and the run exits non-zero so the failed unit is itself visible.
+ * The state is kept in `$STATE_DIRECTORY` (systemd's `StateDirectory=`). A bad verdict sends one message, repeats it every
+ * 24 hours while it stands, and the first `fresh` after it sends a recovery line. **A message is recorded as told only AFTER
+ * the send succeeded**: one that did not leave is retried on the next run. A run whose verdict is `stale` or `cannot-tell`,
+ * or whose message did not leave, exits 1, so the unit shows as failed.
  */
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const STALE_AFTER_MS = 10 * 60_000;
+export const REMIND_AFTER_MS = 24 * 60 * 60_000;
 export const READ_TIMEOUT_MS = 20_000;
 export const SEND_TIMEOUT_MS = 20_000;
-export const HEARTBEAT_REPO = "a11ign/a11ign";
-/** The tick's standing comment, on a11ign/a11ign#3880 (#3897). Its `updated_at` is the last completed tick. */
-export const HEARTBEAT_COMMENT_ID = "6026375754";
+/** The agents host's event receiver, as `a11ign/.agent-org/host.json` publishes it. */
+export const RECEIVER_URL = "https://agents.tail15a8bb.ts.net/webhook";
 
 const MS_PER_MINUTE = 60_000;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
 const MS_PER_SECOND = 1_000;
 const NOT_STANDING = "none";
+const RECEIVER_STATUS = 405;
+const RECEIVER_ERROR = "POST only";
 
 /**
- * Where the control plane's Telegram credential would live: beside `gh-token` (#1875), `root:root 0600`, never
+ * Where the control plane's Telegram credential would live: `root:root 0600`, never
  * in git. PROVISIONAL: #3851 carries `needs:chairman` because a credential is not this row's to mint, and the
  * chairman names the real paths there. Until a file exists at them every run says `no route` and exits 1, which
  * is a failed unit and not a quiet one. Overridable so the paths can move without editing this file.
@@ -64,106 +58,90 @@ const NOT_STANDING = "none";
 export const TELEGRAM_TOKEN_FILE = join(homedir(), ".config", "a11y-witness", "telegram-bot-token");
 export const TELEGRAM_CHAT_FILE = join(homedir(), ".config", "a11y-witness", "telegram-chairman");
 
-export type Verdict = { status: "fresh", ageMs: number, atMs: number } | { status: "stale", ageMs: number, atMs: number } | { status: "cannot-tell", reason: string };
 export type Standing = "fresh" | "stale" | "cannot-tell" | typeof NOT_STANDING;
-export type Read = { ok: true, value: string } | { ok: false, reason: string };
+export type BadStanding = "stale" | "cannot-tell";
+/** What the address said: the receiver's own answer, some other HTTP answer, or none at all. */
+export type Answer = { kind: "receiver" } | { kind: "other"; reason: string } | { kind: "none"; reason: string };
+export type Verdict = { status: "fresh"; lastGoodAtMs: number } | { status: BadStanding; lastGoodAtMs: number | null; reason: string };
+/** What is kept between runs: what the chairman was last told and when, and since when the answer has been missing. */
+export type State = { standing: Standing; toldAtMs: number | null; lastGoodAtMs: number | null; badSinceMs: number | null };
 
-/**
- * What the comment says about the last tick, or why it cannot be read as one.
- *
- * `updated_at` is GitHub's clock, so there is no skew verdict: the tick is never stamped by a host this unit
- * does not trust. A stamp before the comment's own `created_at` is a body that is not this comment, not a tick.
- *
- * @param {string} body the comment's `{created_at, updated_at}` as `readGateLastTick` asks for them
- */
-export function judgeTick(body: string, nowMs: number): Verdict {
-  const times = readTimes(body);
-  if (!times.ok) return { status: "cannot-tell", reason: times.reason };
-  const { createdMs, updatedMs } = times;
-  if (updatedMs < createdMs) return { status: "cannot-tell", reason: "the comment's updated_at is earlier than its created_at" };
-  const ageMs = nowMs - updatedMs;
-  const age = { ageMs: Math.max(ageMs, 0), atMs: updatedMs };
-  return ageMs > STALE_AFTER_MS ? { status: "stale", ...age } : { status: "fresh", ...age };
-}
+export const EMPTY_STATE: State = { standing: NOT_STANDING, toldAtMs: null, lastGoodAtMs: null, badSinceMs: null };
 
-function readTimes(body: string): { ok: true; createdMs: number; updatedMs: number; } | { ok: false; reason: string; } {
-  let parsed;
+/** One `GET` under a hard timeout. Every way it can fail is an answer, never a throw. */
+export async function askReceiver({ fetchImpl = fetch }: { fetchImpl?: typeof fetch } = {}): Promise<Answer> {
+  let response: Response;
   try {
-    parsed = JSON.parse(body);
+    response = await fetchImpl(RECEIVER_URL, { redirect: "manual", signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+  } catch (error) {
+    const { name, cause } = error as Error & { cause?: { code?: string } };
+    return { kind: "none", reason: name === "TimeoutError" ? `no answer inside ${READ_TIMEOUT_MS / MS_PER_SECOND} s` : cause?.code ?? name };
+  }
+  if (response.status === RECEIVER_STATUS && await bodyError(response) === RECEIVER_ERROR) return { kind: "receiver" };
+  return { kind: "other", reason: `HTTP ${response.status}, not the receiver's answer` };
+}
+
+/** The `error` field of a JSON body; a body that never arrives or is not JSON has none. */
+async function bodyError(response: Response): Promise<unknown> {
+  try {
+    return (await response.json())?.error;
   } catch {
-    return { ok: false, reason: `the body is not JSON: ${JSON.stringify(body.trim().slice(0, 40))}` };
+    return undefined;
   }
-  const createdMs = isoMs(parsed?.created_at);
-  const updatedMs = isoMs(parsed?.updated_at);
-  if (createdMs === null || updatedMs === null) return { ok: false, reason: "the body has no created_at and updated_at that are times" };
-  return { ok: true, createdMs, updatedMs };
 }
 
-/** @returns {number | null} epoch ms of an ISO-8601 string, else null */
-function isoMs(value: unknown): number | null {
-  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)) return null;
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? null : ms;
+export function judge(answer: Answer, lastGoodAtMs: number | null, nowMs: number): Verdict {
+  if (answer.kind === "receiver") return { status: "fresh", lastGoodAtMs: nowMs };
+  if (lastGoodAtMs === null) return { status: "cannot-tell", lastGoodAtMs, reason: `${answer.reason}; no good answer was ever recorded` };
+  if (nowMs - lastGoodAtMs <= STALE_AFTER_MS) return { status: "fresh", lastGoodAtMs };
+  return { status: answer.kind === "none" ? "stale" : "cannot-tell", lastGoodAtMs, reason: answer.reason };
 }
 
-function minutes(ms: number): string {
-  return ms < MS_PER_MINUTE ? `${Math.round(ms / MS_PER_SECOND)} s` : `${Math.round(ms / MS_PER_MINUTE)} min`;
+function duration(ms: number): string {
+  if (ms < MS_PER_MINUTE) return `${Math.round(ms / MS_PER_SECOND)} s`;
+  return ms < MS_PER_HOUR ? `${Math.round(ms / MS_PER_MINUTE)} min` : `${Math.round(ms / MS_PER_HOUR)} h`;
 }
 
-/**
- * The message for a change of verdict, or null when there is nothing new to say.
- *
- * @param {Standing} standing what the chairman was last told
- */
-export function messageFor(standing: Standing, verdict: Verdict): { text: string; standing: Standing; } | null {
+/** Since the last good answer, or since the first bad run when none was ever recorded. */
+function lasted(verdict: Verdict, badSinceMs: number, nowMs: number): string {
+  if (verdict.lastGoodAtMs === null) return `No good answer since ${new Date(badSinceMs).toISOString()} (${duration(nowMs - badSinceMs)}).`;
+  return `The last good answer was ${duration(nowMs - verdict.lastGoodAtMs)} ago (${new Date(verdict.lastGoodAtMs).toISOString()}).`;
+}
+
+/** The message this run owes the chairman, or null when there is nothing to say yet. */
+export function messageFor(state: State, verdict: Verdict, nowMs: number): { text: string; standing: Standing } | null {
   if (verdict.status === "fresh") {
-    if (standing === NOT_STANDING) return null;
-    return { standing: NOT_STANDING, text: `Gate heartbeat RECOVERED: the last tick is ${minutes(verdict.ageMs)} old (${new Date(verdict.atMs).toISOString()}).` };
+    // Inside the ten-minute grace this run heard nothing from the receiver, so it cannot say the host answers again.
+    if (state.standing === NOT_STANDING || verdict.lastGoodAtMs < nowMs) return null;
+    return { standing: NOT_STANDING, text: "Gate heartbeat RECOVERED: the agents host answers again." };
   }
-  if (verdict.status === standing) return null;
+  if (verdict.status === state.standing && state.toldAtMs !== null && nowMs - state.toldAtMs < REMIND_AFTER_MS) return null;
+  const since = lasted(verdict, state.badSinceMs ?? nowMs, nowMs);
   if (verdict.status === "stale") {
-    return { standing: "stale", text: `Gate heartbeat STALE: the agents host's last completed tick is ${minutes(verdict.ageMs)} old (${new Date(verdict.atMs).toISOString()}), over the ${minutes(STALE_AFTER_MS)} limit. The host may be frozen.` };
+    return { standing: "stale", text: `Gate heartbeat STALE: the agents host does not answer (${verdict.reason}). ${since} The host may be frozen, or its network or Funnel may be down.` };
   }
-  return { standing: "cannot-tell", text: `Gate heartbeat CANNOT TELL: the control plane could not read the gate's last tick (${verdict.reason}). This is not "alive".` };
+  return { standing: "cannot-tell", text: `Gate heartbeat CANNOT TELL: the agents host's receiver does not answer (${verdict.reason}). ${since} This is not "alive".` };
 }
 
-/** One run: read, judge, and message only on a change. Every effect is injected. */
-export async function run({ now, read, send, loadStanding, saveStanding }: {
-        now: () => number; read: () => Promise<Read> | Read; send: (text: string) => Promise<{ ok: true; } | { ok: false; reason: string; }>;
-        loadStanding: () => Standing; saveStanding: (s: Standing) => void;
+/** One run: ask, judge, and message when one is owed. Every effect is injected. */
+export async function run({ now, ask, send, loadState, saveState }: {
+        now: () => number; ask: () => Promise<Answer>; send: (text: string) => Promise<{ ok: true; } | { ok: false; reason: string; }>;
+        loadState: () => State; saveState: (s: State) => void;
     }): Promise<{ verdict: Verdict; sent: string | null; failure: string | null; }> {
-  const reading = await read();
-  const verdict = reading.ok ? judgeTick(reading.value, now()) : { status: ("cannot-tell" as const), reason: reading.reason };
-  const message = messageFor(loadStanding(), verdict);
-  if (!message) return { verdict, sent: null, failure: null };
+  const answer = await ask();
+  const state = loadState();
+  const nowMs = now();
+  const verdict = judge(answer, state.lastGoodAtMs, nowMs);
+  const observed: State = { ...state, lastGoodAtMs: verdict.lastGoodAtMs, badSinceMs: verdict.status === "fresh" ? null : state.badSinceMs ?? nowMs };
+  const message = messageFor(observed, verdict, nowMs);
+  if (!message) {
+    saveState(observed);
+    return { verdict, sent: null, failure: null };
+  }
   const sent = await send(message.text);
+  saveState(sent.ok ? { ...observed, standing: message.standing, toldAtMs: nowMs } : observed);
   if (!sent.ok) return { verdict, sent: null, failure: `message not sent, will retry next run: ${sent.reason}` };
-  saveStanding(message.standing);
   return { verdict, sent: message.text, failure: null };
-}
-
-/** `gh api` for the standing comment, under a hard timeout that KILLS: a hung `gh` must not hold the unit. */
-export function readGateLastTick({ spawn = spawnSync, env = process.env, readToken = readGhToken }: { spawn?: typeof spawnSync; env?: NodeJS.ProcessEnv; readToken?: () => string; } = {}): Read {
-  const token = env.GH_TOKEN || readToken().trim();
-  if (!token) return { ok: false, reason: "this host has no GitHub credential" };
-  const result = spawn("gh", ["api", `repos/${HEARTBEAT_REPO}/issues/comments/${HEARTBEAT_COMMENT_ID}`, "--jq", "{created_at, updated_at}"], {
-    env: { ...env, GH_TOKEN: token }, encoding: "utf8", timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL",
-  });
-  if (result.error) return { ok: false, reason: `gh did not answer inside ${READ_TIMEOUT_MS / MS_PER_SECOND} s (${(result.error as NodeJS.ErrnoException).code ?? "error"})` };
-  if (result.status !== 0) return { ok: false, reason: `gh exited ${result.status}: ${firstLine(result.stderr)}` };
-  return { ok: true, value: String(result.stdout) };
-}
-
-function firstLine(text: string | null | undefined): string {
-  return String(text ?? "").trim().split("\n")[0].slice(0, 200) || "no message";
-}
-
-/** The #1875 token path, read here rather than imported: `fleet-playbook.ts` parses flags at import. */
-export const GH_TOKEN_FILE = join(homedir(), ".config", "a11y-witness", "gh-token");
-
-/** @returns {string} the token file's contents, or "" when it is absent. */
-function readGhToken(): string {
-  return readOptionalFile(GH_TOKEN_FILE);
 }
 
 function readOptionalFile(path: string): string {
@@ -225,40 +203,42 @@ export function telegramSender({ fetchImpl = fetch, readFile = readOptionalFile,
 }
 
 /** @returns {string} the state file, under systemd's `StateDirectory=` (`$STATE_DIRECTORY`). */
-function standingPath(): string {
+function statePath(): string {
   return join(process.env.STATE_DIRECTORY || join(homedir(), ".local", "state", "a11y-gate-heartbeat"), "standing.json");
 }
 
-/** @returns {Standing} what the chairman was last told; a missing or unreadable file is "nothing told". */
-function loadStanding(): Standing {
-  const raw = readOptionalFile(standingPath());
-  if (!raw) return NOT_STANDING;
+/** The state a file's text holds. A field it lacks or garbles is as if never recorded, so an older file of `{standing}` alone loads. */
+export function stateFrom(raw: string): State {
+  if (!raw) return EMPTY_STATE;
+  let parsed;
   try {
-    const { standing } = JSON.parse(raw);
-    return standing === "stale" || standing === "cannot-tell" ? standing : NOT_STANDING;
+    parsed = JSON.parse(raw);
   } catch (error) {
     // A torn file must not become silence about an outage: say so, and re-tell the chairman rather than skip.
     console.error(`standing file unreadable, treated as nothing told: ${(error as Error).message}`);
-    return NOT_STANDING;
+    return EMPTY_STATE;
   }
+  const time = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  return {
+    standing: parsed?.standing === "stale" || parsed?.standing === "cannot-tell" ? parsed.standing : NOT_STANDING,
+    toldAtMs: time(parsed?.toldAtMs), lastGoodAtMs: time(parsed?.lastGoodAtMs), badSinceMs: time(parsed?.badSinceMs),
+  };
 }
 
-function saveStanding(standing: Standing) {
-  const path = standingPath();
+function saveState(state: State) {
+  const path = statePath();
   mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(`${path}.tmp`, `${JSON.stringify({ standing })}\n`);
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(state)}\n`);
   renameSync(`${path}.tmp`, path);
 }
 
 async function main() {
-  const result = await run({ now: Date.now, read: readGateLastTick, send: telegramSender(), loadStanding, saveStanding });
+  const result = await run({ now: Date.now, ask: askReceiver, send: telegramSender(), loadState: () => stateFrom(readOptionalFile(statePath())), saveState });
   const { verdict } = result;
-  const age = verdict.status === "cannot-tell" ? verdict.reason : `last tick ${minutes(verdict.ageMs)} old`;
-  console.log(`gate heartbeat: ${verdict.status} (${age})${result.sent ? " -- chairman messaged" : ""}`);
-  if (result.failure) {
-    console.error(result.failure);
-    process.exitCode = 1;
-  }
+  const detail = verdict.status === "fresh" ? `last good answer ${duration(Date.now() - verdict.lastGoodAtMs)} ago` : verdict.reason;
+  console.log(`gate heartbeat: ${verdict.status} (${detail})${result.sent ? " -- chairman messaged" : ""}`);
+  if (result.failure) console.error(result.failure);
+  if (result.failure || verdict.status !== "fresh") process.exitCode = 1;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();

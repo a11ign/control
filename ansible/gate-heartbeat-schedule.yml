@@ -5,10 +5,11 @@
 #
 # ## What this ships
 #
-# `gate-heartbeat.mjs` reads the gate's last completed tick from GitHub (the `GATE_LAST_TICK` Actions variable,
-# a11ign/a11ign#3880) and messages the chairman on Telegram when it is older than ten minutes, once per outage. This
-# playbook installs the systemd unit pair and enables and starts the timer, which fires it every minute. The unit does
-# not need the agents host: that is why it lives on the control plane (`files/a11y-gate-heartbeat.service`'s header).
+# `gate-heartbeat.ts` asks the agents host's event receiver over HTTPS and messages the chairman on Telegram when it has not
+# answered for ten minutes, again every 24 hours while that lasts. This playbook installs the systemd unit pair and
+# enables and starts the timer, which fires it every minute. The unit does not need the agents host: that is why it lives
+# on the control plane (`files/a11y-gate-heartbeat.service`'s header). It then deletes the control plane's old GitHub
+# token file, which nothing reads any more (A11-831), after asserting that `/root/control` holds the code that does not.
 #
 # ## NOT RUN BY A MANIFEST SCRIPT, AND NOT YET RUN
 #
@@ -92,3 +93,28 @@
           `systemctl is-enabled a11y-gate-heartbeat.timer` on {{ inventory_hostname }} must say `enabled`
           Got: {{ heartbeat_timer_enabled.stdout }}
         success_msg: "a11y-gate-heartbeat.timer is installed and enabled, as #3851 requires"
+
+    # A11-831: the old token is dead and neither former reader names its file. The guard is on the checkout the unit and
+    # the write plays run, so a `/root/control` still on the old code keeps the file. The content is never read.
+    - name: Look for a reader of the token file in the control plane's checkout
+      ansible.builtin.command:
+        argv: [grep, -l, gh-token, /root/control/src/gate-heartbeat.ts, /root/control/src/fleet-playbook.ts]
+      register: heartbeat_token_readers
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # `grep` exits 1 for "read both, matched neither"; 0 is a reader and 2 is a file it could not read.
+    - name: Nothing may still read the token file (A11-831)
+      ansible.builtin.assert:
+        that:
+          - heartbeat_token_readers.rc == 1
+        fail_msg: >-
+          /root/control on {{ inventory_hostname }} still names the token file, or could not be read
+          (grep exit {{ heartbeat_token_readers.rc }}: {{ heartbeat_token_readers.stdout }}{{ heartbeat_token_readers.stderr }}).
+          The file is kept.
+
+    - name: Delete the dead GitHub token file (A11-831)
+      ansible.builtin.file:
+        path: /root/.config/a11y-witness/gh-token
+        state: absent
