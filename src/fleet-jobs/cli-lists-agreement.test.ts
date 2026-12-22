@@ -1,6 +1,6 @@
 /**
  * A11-734, built under A11-732: `fleet job agreement` is on the CLI workers run, and the CLI's own usage text lists it. The installed wrapper
- * (`~/.local/bin/fleet`) runs `~/.agent-org/fleet-cli/src/fleet-jobs/cli.ts`; the usage line a worker reads first (no arguments) used to leave out `diff` and `agreement`.
+ * (`~/.local/bin/fleet`) runs `~/.atomaut/fleet-cli/src/fleet-jobs/cli.ts`; the usage line a worker reads first (no arguments) used to leave out `diff` and `agreement`.
  * The CLI is run as a child process, the way the wrapper runs it, so what is read is what a worker sees.
  */
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
 const REPO_CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
-const INSTALLED_CLI = join(homedir(), ".agent-org/fleet-cli/src/fleet-jobs/cli.ts");
+const INSTALLED_CLI = join(homedir(), ".atomaut/fleet-cli/src/fleet-jobs/cli.ts");
 /** The usage code `EXIT.USAGE` names in cli.ts. */
 const USAGE = 2;
 
