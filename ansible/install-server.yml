@@ -1,0 +1,140 @@
+---
+# Lay the install server (port 8099) on the control plane -- A11-827.
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/install-server.yml
+#
+# ## What this ships
+#
+# `a11y-bootstrap.service`: serves the four files a new box fetches at first logon (`first-boot.cmd`, `bootstrap-windows-worker.ps1`, `deploy-pins.json`,
+# `operator-key.pub`), with screenreader-fleet's `serve-bootstrap.sh`. It touches no fleet box. The port, the unit name and the file names are the ones install
+# media already fetches.
+#
+# ## Its own checkout, and why
+#
+# `/root/fleet-bootstrap` is screenreader-fleet's `main`, used by nothing else: the unit moves it forward at every start. The hand-installed unit ran from the
+# core's checkout, which other plays move and whose `main` no longer tracks these files.
+#
+# ## Run it again only when the unit changes
+#
+# The unit keeps its own files current. `src/install-server-drift.ts` says when it has not.
+#
+# ## Read back
+#
+# The play does not stop at "started": it fetches all four files over port 8099, and compares the pins with control's checkout and the bootstrap with the new one.
+- name: The control plane must be in the inventory before anything claims to have run
+  # `ansible-playbook` prints `skipping: no hosts matched` and exits 0 on zero hosts (#1980), so this precondition runs on localhost first.
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The control plane must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_control
+        inventory_group_noun: control plane
+
+    - name: The control-plane key must be supplied
+      ansible.builtin.include_tasks: tasks/require-control-plane-key.yml
+
+- name: Lay and start the install server on the control plane (A11-827)
+  hosts: a11y_control
+  gather_facts: false
+  vars:
+    install_server_repo_url: https://github.com/a11ign/screenreader-fleet.git
+    install_server_checkout: /root/fleet-bootstrap
+    install_server_public_key: /root/.ssh/a11y-witness_ed25519.pub
+    install_server_pins: /root/control/deploy-pins.json
+    install_server_port: 8099
+    install_server_units:
+      - a11y-bootstrap.service
+
+  tasks:
+    - name: The server's own checkout is on the plane, at main
+      ansible.builtin.git:
+        repo: "{{ install_server_repo_url }}"
+        dest: "{{ install_server_checkout }}"
+        version: main
+        update: true
+
+    # BEFORE THE RUNNING UNIT IS TOUCHED: the server it replaces is better than one that refuses to start.
+    - name: Look for what the server serves from outside its checkout
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ install_server_public_key }}"
+        - "{{ install_server_pins }}"
+      register: install_server_inputs
+
+    - name: The public key and the pins manifest must be there
+      ansible.builtin.assert:
+        that: item.stat.exists
+        fail_msg: "{{ item.item }} is not on the control plane, so the server could not start. The running unit has not been touched."
+      loop: "{{ install_server_inputs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Install the unit file
+      ansible.builtin.copy:
+        src: "files/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ install_server_units }}"
+      register: install_server_unit_installed
+
+    - name: Pick up the unit if it changed
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: install_server_unit_installed is changed
+
+    # RESTARTED EVERY TIME: the process copied its files when it started, and a restart costs seconds against a media retry of five minutes.
+    - name: Enable the server and restart it
+      ansible.builtin.systemd:
+        name: a11y-bootstrap.service
+        enabled: true
+        state: restarted
+
+    - name: A directory for what is read back
+      ansible.builtin.tempfile:
+        state: directory
+      register: install_server_readback
+
+    - name: Read back every file the media fetches, over the port
+      ansible.builtin.get_url:
+        url: "http://127.0.0.1:{{ install_server_port }}/{{ item }}"
+        dest: "{{ install_server_readback.path }}/{{ item }}"
+        mode: "0600"
+        use_proxy: false
+      loop:
+        - first-boot.cmd
+        - bootstrap-windows-worker.ps1
+        - deploy-pins.json
+        - operator-key.pub
+      register: install_server_fetch
+      until: install_server_fetch is succeeded
+      retries: 20
+      delay: 3
+
+    - name: Hash what was served and what it must equal
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ install_server_readback.path }}/deploy-pins.json"
+        - "{{ install_server_pins }}"
+        - "{{ install_server_readback.path }}/bootstrap-windows-worker.ps1"
+        - "{{ install_server_checkout }}/src/provisioning/bootstrap-windows-worker.ps1"
+      register: install_server_hashes
+
+    - name: The served pins and bootstrap must be the current ones
+      ansible.builtin.assert:
+        that:
+          - install_server_hashes.results[0].stat.checksum == install_server_hashes.results[1].stat.checksum
+          - install_server_hashes.results[2].stat.checksum == install_server_hashes.results[3].stat.checksum
+        fail_msg: "port {{ install_server_port }} does not serve {{ install_server_pins }} and the checkout's bootstrap. `journalctl -u a11y-bootstrap.service` on the plane says why."
+        success_msg: "port {{ install_server_port }} serves the current pins and bootstrap"
+
+    - name: Remove the read-back directory
+      ansible.builtin.file:
+        path: "{{ install_server_readback.path }}"
+        state: absent
