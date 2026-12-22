@@ -29,7 +29,7 @@ import { validRef, guestCommitVars, startPlaybookUnit, moveControlPlane, install
   fleetHoldUntil, fleetHoldWorkers, fleetHoldReachesTarget, activeFleetHolds, allowHoldNumbers, sequenceHoldGate,
   fleetHoldReadRefusal, readFleetGatedIssues, readGateSnapshot,
   writeIdentityFor, overrideUnitParts, limitTouches, identityStepFailure, readLocalProtocol, guardProtocolChange,
-  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart, trialFlagsRefusal, trialAsked, trialExtraVars, trialRecordsOf }
+  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart, trialFlagsRefusal, trialAsked, trialExtraVars, trialRecordsOf, notReadBackMessage }
   from "./fleet-playbook.ts";
 import { FLEET_LOCK_PLAYBOOKS, FLEET_LOCK_PATH, LOCK_GRACE_MINUTES, LOCK_GRACE_MS, takeFleetLock, expireFleetLock } from "./fleet-lock.ts";
 import { installedLayersRead, layersFrom, manifestOf } from "./layer-checkouts.ts";
@@ -2473,4 +2473,17 @@ test("A11-835: a trial's records carry the NVDA it named, and null when it named
   const on = { boxes: ["a11y-worker-6"], owner: "A11-813", startedAt: "2026-12-22T10:44:52.714Z" };
   assert.deepEqual(trialRecordsOf({ ...trial, nvda: "2026.3.2" }, on), [{ box: "a11y-worker-6", owner: "A11-813", release: "@a11ign/screenreader-worker@0.26.0", code: trial.code, core: TRIAL_CORE, nvda: "2026.3.2", startedAt: on.startedAt }]);
   assert.equal(trialRecordsOf(trial, on)[0]?.nvda, null);
+});
+
+test("A11-846: a deploy names the boxes it reached and did not read back, and says when their trial records are kept", () => {
+  const line = (box: string, failed = 0) => `${box} : ok=16 changed=2 unreachable=0 failed=${failed}`;
+  const report = "ok: [a11y-worker-3] => \n    msg: a11y-worker-3 at abc serving d27e9c0806f878a2 (expected d27e9c0806f878a2)";
+  const log = ["PLAY RECAP *****", line("a11y-worker-1"), line("a11y-worker-2"), line("a11y-worker-9", 1)].join("\n");
+  const stopped = "NOT read back: a11y-worker-1, a11y-worker-2: the play ended before it reported what they serve, so they may still run the code they had.";
+  assert.equal(notReadBackMessage({ log, records: [{ box: "a11y-worker-2" }, { box: "a11y-worker-9" }] }),
+    `${stopped} Trial records kept: a11y-worker-2, a11y-worker-9. Fix a11y-worker-9, then deploy again.`);
+  assert.equal(notReadBackMessage({ log, records: [{ box: "a11y-worker-12" }] }), `${stopped} Fix a11y-worker-9, then deploy again.`);
+  assert.equal(notReadBackMessage({ log: ["PLAY RECAP *****", line("a11y-worker-9", 1)].join("\n"), records: [] }),
+    "NOT read back: a11y-worker-9: the deploy failed there, so it may still run the code it had. Fix a11y-worker-9, then deploy again.");
+  assert.equal(notReadBackMessage({ log: [report, "PLAY RECAP *****", line("a11y-worker-3")].join("\n"), records: [] }), null);
 });

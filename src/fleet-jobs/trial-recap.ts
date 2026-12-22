@@ -42,18 +42,29 @@ function firstFatalByBox(log: string): Map<string, string> {
   return first;
 }
 
+/** Each box's PLAY RECAP line, the last one winning. */
+function recapsByBox(log: string): Map<string, NonNullable<ReturnType<typeof recapLine>>> {
+  const recap = log.split(/^PLAY RECAP\b.*$/m).slice(1).join("\n");
+  const recaps = new Map<string, NonNullable<ReturnType<typeof recapLine>>>();
+  for (const line of recap.split("\n")) {
+    const parsed = recapLine(line);
+    if (parsed) recaps.set(parsed.box, parsed);
+  }
+  return recaps;
+}
+
+/** The boxes the PLAY RECAP lists. */
+export function recapBoxes(log: string): string[] {
+  return [...recapsByBox(String(log ?? "")).keys()];
+}
+
 /**
  * Judge each named box from the followed unit's log: deployed when the PLAY RECAP lists it with no failure and no unreachable and at least one task
  * that ran, dropped otherwise, with the first fatal line the log holds for it, or the missing recap line.
  */
 export function trialOutcome({ boxes, log }: { boxes: string[]; log: string }): TrialOutcome {
   const text = String(log ?? "");
-  const recap = text.split(/^PLAY RECAP\b.*$/m).slice(1).join("\n");
-  const recaps = new Map<string, NonNullable<ReturnType<typeof recapLine>>>();
-  for (const line of recap.split("\n")) {
-    const parsed = recapLine(line);
-    if (parsed) recaps.set(parsed.box, parsed);
-  }
+  const recaps = recapsByBox(text);
   const fatal = firstFatalByBox(text);
   const outcome: TrialOutcome = { deployed: [], dropped: [] };
   for (const box of boxes) {

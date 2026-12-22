@@ -95,9 +95,28 @@ test("an unowned trial is ORPHANED, and unowned means no fleet job for more than
   assert.equal(lines[2], "TRIAL ORPHANED w4: A11-731 has had no fleet job for 3 h 0 min; put it back with pnpm run fleet:deploy");
 });
 
-test("a put-back clears the records of the boxes its recap shows deployed, and keeps a failed box and a box outside --limit (A11-732)", () => {
+/** What `deploy.yml`'s Report task prints for a box that got there, in ansible.cfg's YAML result format. */
+const reportLine = (box: string) => [`ok: [${box}] => `, `    msg: ${box} at ${"d".repeat(40)} serving`, "        d27e9c0806f878a2 (expected d27e9c0806f878a2)"].join("\n");
+
+test("A11-846: a box stopped by another box's failure is not put back, so its trial record stays", () => {
+  const boxes = Array.from({ length: 11 }, (_, i) => `a11y-worker-${i + 2}`);
+  const records = boxes.map((box) => record(box, ago(HOUR)));
+  const log = ['fatal: [a11y-worker-9]: FAILED! => {"msg": "non-zero return code"}', "PLAY RECAP *********",
+    ...boxes.map((box) => `${box} : ok=16 changed=2 unreachable=0 failed=${box === "a11y-worker-9" ? 1 : 0}`)].join("\n");
+  const after = afterPutBack(records, log);
+  assert.deepEqual(after.cleared, []);
+  assert.deepEqual(after.records, records);
+});
+
+test("A11-846: a run that died before its recap does not borrow the run before it", () => {
+  const earlier = [reportLine("w2"), "PLAY RECAP *********", "w2 : ok=20 changed=3 unreachable=0 failed=0"];
+  assert.deepEqual(afterPutBack([record("w2", ago(HOUR))], earlier.join("\n")).cleared, ["w2"]);
+  assert.deepEqual(afterPutBack([record("w2", ago(HOUR))], [...earlier, "PLAY [Deploy the worker code to the fleet] ****", "changed: [w2]"].join("\n")).cleared, []);
+});
+
+test("a put-back clears the records of the boxes it read back, and keeps a failed box and a box outside --limit (A11-732)", () => {
   const record = (box: string): TrialRecord => ({ box, owner: "A11-732", release: "nvda-worker@0.19.0", code: "c", core: "d".repeat(40), startedAt: "2026-12-19T08:00:00.000Z" });
-  const log = ["PLAY RECAP *********", "w2 : ok=20 changed=3 unreachable=0 failed=0", "w3 : ok=5 changed=0 unreachable=0 failed=1"].join("\n");
+  const log = [reportLine("w2"), "PLAY RECAP *********", "w2 : ok=20 changed=3 unreachable=0 failed=0", "w3 : ok=5 changed=0 unreachable=0 failed=1"].join("\n");
   const after = afterPutBack([record("w2"), record("w3"), record("w4")], log);
   assert.deepEqual(after.cleared, ["w2"]);
   assert.deepEqual(after.records.map((r) => r.box), ["w3", "w4"]);
@@ -120,7 +139,7 @@ test("a trials file that exists and cannot be read fails the read, and is not re
 });
 
 test("a put-back reads the trials file whole or fails: unreadable text is not no records (review of #183)", () => {
-  const log = ["PLAY RECAP *********", "w2 : ok=20 changed=3 unreachable=0 failed=0"].join("\n");
+  const log = [reportLine("w2"), "PLAY RECAP *********", "w2 : ok=20 changed=3 unreachable=0 failed=0"].join("\n");
   assert.ok("unreadable" in putBackFromText("{not json", log));
   assert.deepEqual(putBackFromText("", log), { records: [], cleared: [] });
   const text = JSON.stringify([record("w2", ago(HOUR)), record("w3", ago(HOUR))]);
