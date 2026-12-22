@@ -326,7 +326,8 @@ function descend(stack: Frame[], line: string) {
   if (NOTHING_AFTER_THE_KEY.test(line.slice(match[0].length))) stack.push({ indent, key: match[2] });
 }
 
-const NOTHING_AFTER_THE_KEY = /^\s*(?:#.*)?$/;
+// An anchor or a tag (`hosts: &boxes`) still opens the block below it.
+const NOTHING_AFTER_THE_KEY = /^\s*(?:[&!]\S+\s*)*(?:#.*)?$/;
 
 /**
  * Which group each line of the inventory sits in, index-aligned with `text.split(/\r?\n/)`.

@@ -237,3 +237,10 @@ test("a parked box keeps its own name: a key with a value on its line opens no b
   ].join("\n");
   assert.deepEqual(Object.values(carried.workerNamesFromInventory(inventory)), ["a11y-worker-2", "a11y-worker-3"]);
 });
+
+test("a key that carries only an anchor still opens its block (A11-813)", () => {
+  const inventory = [
+    "all:", "  children:", "    a11y_workers: &boxes", "      hosts:", "        a11y-worker-2: &second  # anchored", "          ansible_host: 10.0.0.2",
+  ].join("\n");
+  assert.deepEqual(Object.values(carried.workerNamesFromInventory(inventory)), ["a11y-worker-2"]);
+});
