@@ -9,7 +9,7 @@ import { statusCommand, tableOf } from "./command.ts";
 import type { StatusReply } from "./command.ts";
 
 const ANSWER = { readAt: "2026-12-21T02:00:00.000Z", sweptAt: "2026-12-21T01:50:00.000Z",
-  boxAlerts: [{ box: "a11y-worker-2", condition: "unreachable", since: "2026-12-20T00:00:00.000Z" }, { box: "a11y-worker-9", condition: "off-build", since: "2026-12-21T00:00:00.000Z" }] };
+  boxAlerts: [{ box: "a11y-worker-2", condition: "unreachable", since: "2026-12-20T00:00:00.000Z" }, { box: "a11y-worker-9", condition: "off-build", since: "2026-12-21T00:00:00.000Z" }], parked: [] };
 const ok = (answer: unknown): StatusReply => ({ reached: true, code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" });
 
 function run(args: string[], reply: StatusReply) {

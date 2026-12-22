@@ -142,3 +142,13 @@ test("no more than the limit of plays run at once: the other boxes wait their tu
   assert.equal(peak, 2);
   assert.deepEqual(started, names);
 });
+
+test("A11-825: a parked box is refused with its reason, and is neither woken nor read", async () => {
+  let touched = 0;
+  const read = factsReader({
+    inventory: () => [{ ...inventory()[0]!, parked: { since: "2026-12-22", reason: "no answer" } }],
+    wake: async (targets) => { touched += 1; return woken("already-up")(targets); }, run: async () => { touched += 1; return { stdout: "" }; },
+  });
+  await assert.rejects(read({ name: BOX, url: "http://10.0.0.2:8765" }), new RegExp(`^Error: ${BOX} is parked since 2026-12-22: no answer$`));
+  assert.equal(touched, 0);
+});

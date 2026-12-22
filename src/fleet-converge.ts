@@ -38,6 +38,7 @@ import { sandboxGitEnv } from "./git-safe-env.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "./control-plane-checkout.ts";
 import { inventoryPathFor, sshToControlPlane } from "./control-plane-fleet.ts";
 import { inventoryHosts } from "./fleet-discover.ts";
+import { leaveOutParked } from "./fleet-parked.ts";
 import { EXIT as FLEET_STATUS_EXIT } from "./fleet-status.ts";
 import { expireFleetLock, LOCK_GRACE_MS, takeFleetLock } from "./fleet-lock.ts";
 import {
@@ -501,6 +502,12 @@ function planOf({ workers, refs }: { workers: WakeTarget[]; refs: Record<string,
     `  known causes, ${ATTEMPTS_PER_BOX} attempts per box: ${KNOWN_CAUSES.join(", ")}; anything else is unknown and wakes the orchestrator once`].join("\n");
 }
 
+/** The boxes a converge run wakes and waits for. A parked one is left asleep; the deploy and provision plays it then runs are unchanged. */
+export function convergeFleet(inventoryText: string): { workers: WakeTarget[]; skipped: string[] } {
+  const { usable, skipped } = leaveOutParked(inventoryHosts(inventoryText));
+  return { workers: usable.map(({ name, host, mac }) => ({ name, host, mac })), skipped };
+}
+
 function parseCommandLine(argv: string[]): { apply: boolean; row?: number; refusal?: string } {
   const rowFlag = argv.find((a) => a.startsWith("--row="));
   const row = rowFlag === undefined ? undefined : Number(rowFlag.slice("--row=".length));
@@ -512,8 +519,9 @@ async function main() {
   const out = (line: string) => process.stdout.write(`${line}\n`);
   const command = parseCommandLine(process.argv.slice(2));
   if (command.refusal) { process.stderr.write(`REFUSING: ${command.refusal}\n`); process.exit(2); }
-  const workers = inventoryHosts(readFileSync(inventoryPathFor(), "utf8")).map(({ name, host, mac }) => ({ name, host, mac }));
-  if (workers.length === 0) { process.stderr.write("REFUSING: no workers in inventory.yml\n"); process.exit(2); }
+  const { workers, skipped } = convergeFleet(readFileSync(inventoryPathFor(), "utf8"));
+  for (const line of skipped) out(`not woken: ${line}`);
+  if (workers.length === 0) { process.stderr.write("REFUSING: no workers in inventory.yml that are not parked\n"); process.exit(2); }
   const pinned = resolveLayerRefs({ layers: layersToPin(), readLaidTag: readLaidTagOnControlPlane, commitOfTag: gitCommitOfTag });
   if ("refusal" in pinned) { process.stderr.write(`REFUSING: ${pinned.refusal}\n`); process.exit(2); }
   if (!command.apply) { out(planOf({ workers, refs: pinned.refs })); return; }

@@ -2,6 +2,7 @@
 // APART. A status table that shows a dying worker as healthy, or a missing one as idle, is worse than no
 // table at all — it is the "two states reported as one" shape this project keeps paying for.
 import { readSinceLive, SINCE_ABSENT } from "./fleet-since.ts";
+import { parkedLines } from "./fleet-parked.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -1858,4 +1859,30 @@ test("A11-735: the exit code ignores the record: an overdue box does not change 
   const silent = await fleetStatus(sinceDeps(() => ({ record })));
   assert.equal(silent.since.overdue.length, 1);
   assert.equal(exitCodeOf(silent), EXIT.NOTHING_ANSWERED, "an overdue unreachable box leaves the code at what nothing answering already was");
+});
+
+// ---- A11-825: a parked box ------------------------------------------------------------------------------
+
+test("A11-825: a parked, overdue box leaves `overdue` for `parked`, the one beside it still alerts, and a parked box that answers says so", async () => {
+  const mark = { since: "2026-12-22", reason: "no answer to Wake on LAN" };
+  const at = Date.UTC(2026, 11, 22);
+  const since = new Date(at - 48 * 3_600_000).toISOString();
+  const silent = { unreachableSince: since, offBuildSince: null, offBuildFields: [] };
+  const workers = [
+    { name: "a11y-worker-2  192.0.2.2", url: "http://192.0.2.2:8765", parked: mark },
+    { name: "a11y-worker-3  192.0.2.3", url: "http://192.0.2.3:8765" },
+    { name: "a11y-worker-4  192.0.2.4", url: "http://192.0.2.4:8765", parked: mark },
+  ];
+  const status = await fleetStatus({
+    workers: () => workers,
+    probe: async (w) => (w.name.startsWith("a11y-worker-4") ? { ...fakeProbe(w.name, "ready"), url: w.url } : { name: w.name, url: w.url, reachable: false, error: "EHOSTDOWN" }),
+    linkRead: () => new Map(), macRead: () => new Map(), trialsRead: () => ({ records: [] }), now: () => at,
+    sinceRead: () => ({ record: { version: 1, sweptAt: new Date(at).toISOString(), boxes: { "a11y-worker-2": silent, "a11y-worker-3": silent } } }),
+  });
+  assert.deepEqual(status.since.overdue.map((o) => o.box), ["a11y-worker-3"]);
+  assert.deepEqual(status.parked, [{ box: "a11y-worker-2", ...mark, answering: false }, { box: "a11y-worker-4", ...mark, answering: true }]);
+  assert.deepEqual(parkedLines(status.parked), [
+    "a11y-worker-2  parked since 2026-12-22: no answer to Wake on LAN",
+    "a11y-worker-4  parked since 2026-12-22: no answer to Wake on LAN. It answers /health: run `npm run fleet:patch -- --apply --limit=a11y-worker-4`, then unpark it (ansible/park.yml -e state=ready)",
+  ]);
 });

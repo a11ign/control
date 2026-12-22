@@ -100,6 +100,9 @@ all:
           # stderr. Only the literals `true` and `false` are read. Commented here, not set, so this
           # file's key SET stays equal to the real one's (`inventory-example-parity.test.ts`).
           # a11y_capture: false
+          # OPTIONAL, and written only by `park.yml` (A11-825): a parked box stays in the inventory but is out of the fleet until a person
+          # checks its power and cable. It is not woken unless named, not chosen for work, and not an alert. Commented for the same reason.
+          # a11y_parked: "2026-12-22: no answer to Wake on LAN, needs a physical check"
 
     a11y_control:
       hosts:

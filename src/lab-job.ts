@@ -62,6 +62,8 @@ import { LABEL_WORDS, validLabel } from "./fleet-jobs/label.ts";
 // job is dispatched FROM the control plane (it needs `A11Y_PVE_KEY` to reach the lab at all, the same
 // credential this read needs), so asking it directly costs nothing this job was not already paying.
 import { readControlPlaneFleet } from "./control-plane-fleet.ts";
+import { leaveOutParked } from "./fleet-parked.ts";
+import type { Parked } from "./fleet-parked.ts";
 import { wakeFailed, wakeFleet, wakeReportLine } from "./fleet-wake.ts";
 // #3289: `--qualify-sha` says the fleet part's verdict on a sha. The sequence lives beside the poster it calls.
 import { announcingDispatch, layerRefsFromLockfile, qualificationRequest, readRecordFrom, defaultRecordDir, runQualified, withLayerRefs } from "./qualification-run.ts";
@@ -203,7 +205,7 @@ function dispatchToAnsible(forwarded: string[]): number {
   return result.status ?? 1;
 }
 
-export type Worker = { name: string, url: string, mac?: string };
+export type Worker = { name: string, url: string, mac?: string, parked?: Parked };
 
 /**
  * The fleet a job may draw on, as `{ name, url }` -- the control plane's own resolved inventory, or an
@@ -294,19 +296,26 @@ export function neededWorkers(demand: { fleet: boolean; selectable: boolean; nam
     if (missing.length || !wanted.length) {
       return { refusal: `REFUSING: ${wanted.length ? `${missing.join(", ")} not in the inventory (${names.join(", ")})` : "that names no worker"}` };
     }
-    return { needed: fleet.filter((w) => wanted.includes(w.name)), selected: true, refusal: null };
+    const needed = fleet.filter((w) => wanted.includes(w.name));
+    // A parked box is out of the fleet by name too: `wake.yml -l` and `fleet:wake -- <box>` are how it is tested after the physical check.
+    const { skipped } = leaveOutParked(needed);
+    if (skipped.length) return { refusal: `REFUSING: ${skipped.join("; ")}` };
+    return { needed, selected: true, refusal: null };
   };
+  // A parked box (A11-825) is out of the whole fleet and out of a count, as `lab-job.yml`'s `lab_capture_hosts` leaves it out, and refused when named.
+  const { usable } = leaveOutParked(fleet);
   if (demand.named && vars.worker !== undefined) return pick([vars.worker]);
   if (demand.selectable && vars.workers !== undefined) {
     if (/^[0-9]+$/.test(vars.workers)) {
       const count = Number(vars.workers);
-      return count >= 1 && count <= fleet.length
-        ? { needed: fleet.slice(0, count), selected: true, refusal: null }
-        : { refusal: `REFUSING: -e workers=${vars.workers} against a fleet of ${fleet.length}` };
+      return count >= 1 && count <= usable.length
+        ? { needed: usable.slice(0, count), selected: true, refusal: null }
+        : { refusal: `REFUSING: -e workers=${vars.workers} against a fleet of ${usable.length}` };
     }
     return pick(vars.workers.split(",").map((name) => name.trim()).filter(Boolean));
   }
-  if (demand.fleet || demand.selectable) return { needed: fleet, selected: false, refusal: null };
+  if ((demand.fleet || demand.selectable) && fleet.length && !usable.length) return { refusal: `REFUSING: every box in the fleet is parked: ${leaveOutParked(fleet).skipped.join("; ")}` };
+  if (demand.fleet || demand.selectable) return { needed: usable, selected: false, refusal: null };
   // Named-only and `worker=` not given: the playbook refuses the missing required var itself.
   return { needed: [], selected: false, refusal: null };
 }

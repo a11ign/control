@@ -17,7 +17,7 @@ const never = { offBuildSince: null, offBuildFields: [] as never[] };
 /** A reading as `fleetStatus` builds it: the record's `since` report over the live rows and drift. */
 function reading(read: SinceRead, states: Record<string, string>, { differences = [], unreadable = null, now = after(0) }: { differences?: { box: string; field: "Edge" }[]; unreadable?: string | null; now?: Date } = {}): Reading {
   const live = { rows: Object.entries(states).map(([name, state]) => ({ name, state })), drift: { unreadable, differences } };
-  return { since: sinceReport(read, live, now), drift: { unreadable } };
+  return { since: sinceReport(read, live, now), drift: { unreadable }, parked: [] };
 }
 const recordOf = (boxes: SinceRecord["boxes"], sweptAt = T0): SinceRead => ({ record: { version: 1, sweptAt: sweptAt.toISOString(), boxes } });
 const alertsAt = (r: Reading, now: Date) => JSON.parse(boxStatusOf(r, now).stdout).boxAlerts as { box: string; condition: string; since: string }[];

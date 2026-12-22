@@ -222,6 +222,9 @@ export class Runner {
    * cannot be had yet), or `fail` with the reason (nothing holds a box that would free one, so waiting would be for ever).
    */
   private async boxesFor(request: JobRequest, standing: Availability): Promise<{ boxes: Box[]; notes: string[] } | { wait: true } | { fail: string }> {
+    // Before the drift read: a parked box may also carry an old difference, and "parked" is why it is refused (A11-825).
+    const refused = await this.refusedAsParked(request);
+    if (refused) return refused;
     const drifting = this.driftFor(request);
     if (drifting === null) return this.whenNoBoxChosen(request, true, "");
     const held = Object.keys(standing.excluded);
@@ -337,6 +340,18 @@ export class Runner {
     } catch (error) {
       this.d.log(`${request.id}: the fleet could not be read, so the job stays queued: ${(error as Error).message}`);
       return null;
+    }
+  }
+
+  /** What a capture job naming a parked box does: fail with why, or wait when the fleet cannot be read; null when it goes on. A facts job says it per box, as it reads each. */
+  private async refusedAsParked(request: JobRequest): Promise<{ wait: true } | { fail: string } | null> {
+    if (isFactsJob(request) || request.boxes.kind !== "named") return null;
+    try {
+      const parked = await this.d.boxes.parked(request.boxes.names);
+      return parked.length ? { fail: parked.join("; ") } : null;
+    } catch (error) {
+      this.d.log(`${request.id}: the fleet could not be read, so the job stays queued: ${(error as Error).message}`);
+      return this.whenNoBoxChosen(request, true, "");
     }
   }
 

@@ -22,6 +22,7 @@
  * back on it, so its last differences are CARRIED into the new record (`carried: true`) until it answers and agrees, or the manifest moves. Without this the
  * incident would resolve itself the first night the box slept.
  */
+import type { Parked } from "./fleet-parked.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -232,13 +233,13 @@ type ReadDeps = {
 };
 
 /** The fleet this host can ask: what a run named, else the inventory on this host (the control plane has one), else the control plane's own over ssh. */
-export function workersToRead(): Worker[] {
+export function workersToRead(): (Worker & { parked?: Parked })[] {
   const named = configuredWorkers();
   if (named.length > 0) return named;
   const inventory = inventoryPathFor();
   if (existsSync(inventory)) {
     const declared = inventoryHosts(readFileSync(inventory, "utf8"));
-    if (declared.length > 0) return declared.map(({ name, host }) => ({ name, url: `http://${host}:${WORKER_PORT}` }));
+    if (declared.length > 0) return declared.map(({ name, host, parked }) => ({ name, url: `http://${host}:${WORKER_PORT}`, ...(parked ? { parked } : {}) }));
   }
   return fleetToProbe();
 }

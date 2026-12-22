@@ -14,6 +14,8 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { refuseUnknownFlags } from "./worker-fleet-carried.ts";
 import { inventoryHosts } from "./fleet-discover.ts";
+import { leaveOutParked } from "./fleet-parked.ts";
+import type { Parked } from "./fleet-parked.ts";
 import { inventoryPathFor } from "./control-plane-fleet.ts";
 import { fleetStatus } from "./fleet-status.ts";
 import { workersToRead } from "./fleet-drift.ts";
@@ -58,7 +60,7 @@ export function sweepDue({ record, jobs, now }: { record: SinceRecord | null; jo
 export type SweepDeps = {
   status: () => Promise<SinceReading>;
   /** The inventory's boxes with their addresses and MACs, for the wake. */
-  targets: () => WakeTarget[];
+  targets: () => (WakeTarget & { parked?: Parked })[];
   wake: (targets: WakeTarget[], options: { log: (line: string) => void; }) => Promise<WakeResult[]>;
   readPrevious: () => SinceRead;
   jobs: () => JobEnds;
@@ -66,6 +68,20 @@ export type SweepDeps = {
   now: () => Date;
   log: (line: string) => void;
 };
+
+/** The boxes that did not answer and are to be woken. A parked one is named and left as it is: it waits for a person (A11-825). */
+function silentToWake(deps: SweepDeps, reading: SinceReading): WakeTarget[] {
+  const silent = new Set(reading.rows.filter((row) => row.state === "unreachable").map((row) => nameOf(row.name)));
+  const { usable, skipped } = leaveOutParked(deps.targets().filter((target) => silent.has(target.name)));
+  for (const line of skipped) deps.log(`not woken: ${line}`);
+  return usable;
+}
+
+/** The overdue boxes that still need saying: a parked one has been said. */
+function unparked<T extends { box: string }>(deps: SweepDeps, overdue: T[]): T[] {
+  const parked = new Set(deps.targets().filter((target) => target.parked).map((target) => target.name));
+  return overdue.filter(({ box }) => !parked.has(box));
+}
 
 /** The sweep as a function of its dependencies. Returns the exit code. */
 export async function sweep(deps: SweepDeps, flags: { now?: boolean; dryRun?: boolean; } = {}): Promise<number> {
@@ -88,15 +104,14 @@ export async function sweep(deps: SweepDeps, flags: { now?: boolean; dryRun?: bo
     deps.log(JSON.stringify(record, null, 2));
     return 0;
   }
-  const silent = new Set(first.rows.filter((row) => row.state === "unreachable").map((row) => nameOf(row.name)));
-  const targets = deps.targets().filter((target) => silent.has(target.name));
+  const targets = silentToWake(deps, first);
   const woken = targets.length > 0 ? await deps.wake(targets, { log: deps.log }) : [];
   for (const result of woken) deps.log(wakeReportLine(result));
   const second = targets.length > 0 ? await deps.status() : first;
   const now = deps.now();
   const record = advanceSince(before, second, now);
   deps.write(record);
-  for (const line of sinceLines(overdueOf(record, second, now), record, now)) deps.log(line);
+  for (const line of sinceLines(unparked(deps, overdueOf(record, second, now)), record, now)) deps.log(line);
   return 0;
 }
 
@@ -107,7 +122,7 @@ function liveDeps(): SweepDeps {
       const { rows, drift } = await fleetStatus({ workers: workersToRead, sinceRead: () => ({ missing: true }), trialsRead: () => ({ records: [] }) });
       return { rows, drift };
     },
-    targets: () => inventoryHosts(readFileSync(inventory, "utf8")).map(({ name, host, mac }) => ({ name, host, mac })),
+    targets: () => inventoryHosts(readFileSync(inventory, "utf8")).map(({ name, host, mac, parked }) => ({ name, host, mac, parked })),
     wake: (targets, options) => wakeFleet(targets, options),
     readPrevious: () => readSinceFile(SINCE_RECORD_PATH),
     jobs: () => readJobEnds(),
