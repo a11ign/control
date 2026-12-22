@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { resolveDispatch } from "../fleet-dispatch.ts";
 import type { wakeFleet } from "../fleet-wake.ts";
 import { inventoryResolver } from "./boxes.ts";
+import type { BoxRequest } from "./types.ts";
 import { harness } from "./runner.fixture.ts";
 import { staticResolver } from "./fake-fleet.ts";
 
@@ -72,7 +73,8 @@ test("once `noBoxWaitMs` has passed, that job's reason names the boxes and holds
 });
 
 test("a moved box's second address is in neither a named refusal nor a count's", async () => {
-  for (const request of [{ kind: "named", names: ["w2", "w3"] }, { kind: "count", count: 2 }] as const) {
+  const requests: BoxRequest[] = [{ kind: "named", names: ["w2", "w3"] }, { kind: "count", count: 2 }];
+  for (const request of requests) {
     const choice = await deadFleet("moved", () => "10.0.0.99").choose(request, new Set());
     assert.ok("refusal" in choice);
     assert.match(choice.refusal, /answers at another address while inventory\.yml pins w2/);
