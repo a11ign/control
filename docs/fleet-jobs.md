@@ -171,10 +171,12 @@ pnpm run fleet -- job recapture fj-20261025T085815Z-315a1b --cases form-error-si
 
 ```bash
 fleet status --json     # { "readAt": "<ISO>", "sweptAt": "<ISO>", "boxAlerts": [ { "box": "a11y-worker-2", "condition": "unreachable", "since": "<ISO>" } ] }
-fleet status            # one line per listed box (name, condition, hours, since), or `no box is over its threshold`, then each parked box, then `swept <ISO>`
+fleet status            # one line per listed box (name, condition, hours, since), or `no box is over its threshold`, then each parked box, each trial, each copy of control, then `swept <ISO>`
 ```
 
 The board runs `fleet status --json` every hour. `boxAlerts` holds one entry per box: `unreachable` for more than 24 h, or ready but off `deploy-pins.json` for more than 2 h, from the since-record the sweep timer (`a11y-fleet-sweep.timer`) keeps in `/var/lib/a11y-fleet-sweep/since.json`. The thresholds are applied once, in `src/fleet-since.ts`, so `fleet status` and `pnpm run fleet:status` cannot disagree about a box. The command only reads: it wakes no box and never writes the record. The compare runs on the control plane, in `/root/control`, the tree the sweep uses.
+
+**Control's own checkouts are listed too (A11-839),** as `off-build`, because the board knows no other word for it: `control-machine:/root/control`, `control-machine:/root/fleet-jobs` and `agents-host:~/.atomaut/fleet-cli`. Each is one entry (`check: "copy"`, and `reason` says why) when it is more than 24 h behind `main`, when its updater has been failing for 24 h, or when the updater's state file is missing or 24 h old. `/root/control` is listed as soon as its last follow failed or the manifest cannot be read from it. While the manifest cannot be read, the sweep and the drift check list no box as off the build, because that cannot be told. `copies` says how every copy stands: `[{ "copy", "commit", "behindSince", "failure" }]`. The agents host's copy is there only when the installed command is the one that runs.
 
 `parked` lists the boxes `ansible/park.yml` took out of the fleet until a person checks them: `[{ "box", "since", "reason", "answering" }]`. A parked box is never in `boxAlerts`. `answering: true` means it serves `/health` again and waits to be patched and unparked. A job that names a parked box fails with the reason, and `ready` or a count never takes one.
 

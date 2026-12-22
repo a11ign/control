@@ -7,14 +7,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statusCommand, tableOf } from "./command.ts";
 import type { StatusReply } from "./command.ts";
+import { copyAt } from "../checkout-follow/copies.fixture.ts";
+import type { CopyReading } from "../checkout-follow/alerts.ts";
 
 const ANSWER = { readAt: "2026-12-21T02:00:00.000Z", sweptAt: "2026-12-21T01:50:00.000Z",
-  boxAlerts: [{ box: "a11y-worker-2", condition: "unreachable", since: "2026-12-20T00:00:00.000Z" }, { box: "a11y-worker-9", condition: "off-build", since: "2026-12-21T00:00:00.000Z" }], parked: [], trials: [], trialsUnread: null };
+  boxAlerts: [{ box: "a11y-worker-2", condition: "unreachable", since: "2026-12-20T00:00:00.000Z" }, { box: "a11y-worker-9", condition: "off-build", since: "2026-12-21T00:00:00.000Z" }], parked: [], trials: [], trialsUnread: null, copies: [] };
+const NOW = new Date(ANSWER.readAt);
 const ok = (answer: unknown): StatusReply => ({ reached: true, code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" });
 
-function run(args: string[], reply: StatusReply) {
+function run(args: string[], reply: StatusReply, installedCli: CopyReading | null = null) {
   let out = "", err = "";
-  const code = statusCommand(args, { call: () => reply, out: (t) => { out += t; }, err: (t) => { err += t; } });
+  const code = statusCommand(args, { call: () => reply, out: (t) => { out += t; }, err: (t) => { err += t; }, installedCli: () => installedCli, now: () => NOW });
   return { code, out, err };
 }
 
@@ -87,4 +90,30 @@ test("a client that cannot even start the call (no control-plane address) exits 
   const code = statusCommand(["--json"], { call: () => { throw new Error("A11Y_CONTROL_HOST is required and has no default"); }, out: () => {}, err: (t) => { err += t; } });
   assert.equal(code, 1);
   assert.match(err.split("\n")[0]!, /A11Y_CONTROL_HOST is required/);
+});
+
+const CLI = "agents-host:~/.atomaut/fleet-cli";
+const DAY_BEFORE = "2026-12-19T02:00:00.000Z";
+
+test("A11-839: this host's own checkout is added to the control plane's answer: listed when it is over a day behind, and not when it is on main", () => {
+  const behind = JSON.parse(run(["--json"], ok(ANSWER), copyAt(NOW, { behindSince: DAY_BEFORE }, CLI)).out);
+  assert.deepEqual(behind.boxAlerts.slice(0, 2), ANSWER.boxAlerts);
+  assert.deepEqual(behind.boxAlerts.slice(2), [{ box: CLI, condition: "off-build", since: DAY_BEFORE, check: "copy", reason: `behind main since ${DAY_BEFORE}` }]);
+  const current = JSON.parse(run(["--json"], ok(ANSWER), copyAt(NOW, {}, CLI)).out);
+  assert.deepEqual(current.boxAlerts, ANSWER.boxAlerts);
+  assert.deepEqual(current.copies.map(({ copy, failure }: Record<string, unknown>) => [copy, failure]), [[CLI, null]]);
+});
+
+test("A11-839: an answer from a control plane that lists no copies yet still gets this host's", () => {
+  const older: Partial<typeof ANSWER> = { ...ANSWER };
+  delete older.copies;
+  assert.equal(JSON.parse(run(["--json"], ok(older), copyAt(NOW, {}, CLI)).out).copies.length, 1);
+});
+
+test("A11-839: the table prints one line per copy, with its commit and what is wrong with it", () => {
+  const failure = { since: DAY_BEFORE, at: DAY_BEFORE, step: "play" as const, reason: "the heartbeat is old", commit: null };
+  const lines = (over: Parameters<typeof copyAt>[1]) => run([], ok({ ...ANSWER, boxAlerts: [] }), copyAt(NOW, over, CLI)).out.trimEnd().split("\n");
+  assert.deepEqual(lines({}), ["no box is over its threshold", `copy ${CLI} at b88c94937: on main`, `swept ${ANSWER.sweptAt}`]);
+  assert.deepEqual(lines({ failure, behindSince: DAY_BEFORE }).slice(0, 2),
+    [`${CLI}  off-build  48 h  since ${DAY_BEFORE}`, `copy ${CLI} at b88c94937: play failed: the heartbeat is old; behind main since ${DAY_BEFORE}`]);
 });
