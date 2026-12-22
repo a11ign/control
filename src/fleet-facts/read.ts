@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { readControlPlaneFleet } from "../control-plane-fleet.ts";
 import type { FleetWorker } from "../control-plane-fleet.ts";
 import { parkedWords } from "../fleet-parked.ts";
-import { wakeFailed, wakeFleet, wakeReportLine } from "../fleet-wake.ts";
+import { wakeFailed, wakeFleet, wakeOutcomeWords } from "../fleet-wake.ts";
 import type { WakeResult, WakeTarget } from "../fleet-wake.ts";
 import { SERVICE_CHECKOUT } from "../fleet-jobs/paths.ts";
 import type { Box } from "../fleet-jobs/types.ts";
+import { withoutAddresses } from "../fleet-jobs/without-addresses.ts";
 import { playOutcome } from "./play-result.ts";
 import type { PlayRead } from "./play-result.ts";
 
@@ -68,8 +69,8 @@ function gate(limit: number): <T>(work: () => Promise<T>) => Promise<T> {
 
 /**
  * THE REAL `readFacts` (A11-283): wake the one box, run `ansible/facts.yml --limit <box>` from the service's own checkout, and return what the play said about
- * it. It rejects, naming the box, when the box does not come up, is unreachable or fails the play; it does not decide whether the play changed anything or
- * whether its output is whole, which are the runner's.
+ * it. It rejects, naming the box and never its address, when the box does not come up, is unreachable or fails the play; it does not decide whether the play
+ * changed anything or whether its output is whole, which are the runner's.
  */
 export function factsReader({ checkout = SERVICE_CHECKOUT, inventory = readInventory, wake = wakeFleet, run = runPlay, log = () => {}, timeoutMs = PLAY_TIMEOUT_MS, maxPlays = MAX_PLAYS }: {
   checkout?: string; inventory?: Inventory; wake?: (targets: WakeTarget[], options: { log: (line: string) => void }) => Promise<WakeResult[]>;
@@ -80,10 +81,12 @@ export function factsReader({ checkout = SERVICE_CHECKOUT, inventory = readInven
     const known = inventory().find((candidate) => candidate.name === box.name);
     if (!known) throw new Error(`${box.name} is not in the inventory`);
     if (known.parked) throw new Error(`${box.name} is ${parkedWords(known.parked)}`);
-    const [woken] = await wake([targetOf(known)], { log });
-    if (woken && wakeFailed(woken)) throw new Error(`${box.name} did not come up when woken: ${wakeReportLine(woken)}`);
+    const target = targetOf(known);
+    const scrub = (text: string) => withoutAddresses(text, [target]);
+    const [woken] = await wake([target], { log }).catch((error: Error) => { throw new Error(scrub(error.message)); });
+    if (woken && wakeFailed(woken)) throw new Error(scrub(`${box.name} did not come up when woken: ${wakeOutcomeWords(woken)}`));
     const { stdout, stderr } = await run({ file: "ansible-playbook", args: [FACTS_PLAYBOOK, "--limit", box.name], cwd: checkout, env: playEnv(checkout), timeoutMs });
-    const outcome = playOutcome(stdout, box.name, stderr);
+    const outcome = playOutcome(stdout, box.name, { stderr, scrub });
     if (!outcome.ok) throw new Error(outcome.error);
     return outcome.read;
   });

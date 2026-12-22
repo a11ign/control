@@ -24,6 +24,16 @@ const inventory = () => NAMES.map((name, i) => ({ name, url: `http://10.0.0.${i 
 const ADDRESS = /10\.0\.0\.\d/;
 const NAMED = { kind: "named", names: NAMES } as const;
 
+/** A failed job's `state.reason`, rendered status, `--json` and manifest, none of which may hold a box's address. */
+function failureShown(t: ReturnType<typeof harness>, id: string): string[] {
+  const view = JSON.parse(remote(["status", id], { store: t.store }).stdout) as JobView;
+  const manifest = t.store.readManifest(id)!;
+  const reason = t.state(id).reason!;
+  assert.equal(view.reason, reason);
+  assert.equal(manifest.reason, reason);
+  return [reason, renderView(view).join("\n"), JSON.stringify(view), JSON.stringify(manifest)];
+}
+
 /** The CLI over a control plane that is a `node -e`: it prints `answer`, and says on stderr what it was sent. */
 function cliDeps(answer: string, out: string[], err: string[] = []): Deps {
   const script = `process.stderr.write(require("fs").readFileSync(0, "utf8")); process.stdout.write(${JSON.stringify(answer)})`;
@@ -76,7 +86,8 @@ test("one dead box of several, with every box asked for: the job fails with the 
   await t.drain();
   const state = t.state(id);
   assert.equal(state.state, "failed");
-  assert.match(state.reason!, /^did not come up when woken: {3}w3 .*NOTHING ANSWERED/);
+  assert.match(state.reason!, /^did not come up when woken: w3: 15 packets sent and NOTHING ANSWERED .*EHOSTUNREACH w3:8765/);
+  for (const shown of failureShown(t, id)) assert.doesNotMatch(shown, ADDRESS);
   assert.deepEqual(t.asked, []);
   t.done();
 });
@@ -87,7 +98,8 @@ test("every box dead fails the job", async () => {
   const id = t.submit(NAMED);
   await t.drain();
   assert.equal(t.state(id).state, "failed");
-  assert.match(t.state(id).reason!, /did not come up when woken/);
+  assert.match(t.state(id).reason!, /^did not come up when woken: w2: 15 packets .*; w3: 15 packets .*; w4: 15 packets /);
+  for (const shown of failureShown(t, id)) assert.doesNotMatch(shown, ADDRESS);
   t.done();
 });
 

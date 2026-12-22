@@ -3,9 +3,10 @@ import type { DispatchRequest } from "../fleet-dispatch.ts";
 import { readControlPlaneFleet } from "../control-plane-fleet.ts";
 import type { FleetWorker } from "../control-plane-fleet.ts";
 import { leaveOutParked } from "../fleet-parked.ts";
-import { wakeFailed, wakeFleet, wakeOutcomeWords, wakeReportLine } from "../fleet-wake.ts";
+import { wakeFailed, wakeFleet, wakeOutcomeWords } from "../fleet-wake.ts";
 import type { WakeResult, WakeTarget } from "../fleet-wake.ts";
 import type { Box, BoxRequest } from "./types.ts";
+import { withoutAddresses } from "./without-addresses.ts";
 
 /** A box that was chosen and did not come up when woken. `reason` names it and holds no address. */
 export type DroppedBox = Box & { reason: string };
@@ -35,7 +36,8 @@ const targetOf = (box: { name: string; url: string; mac?: string }): WakeTarget 
   ({ name: box.name, host: new URL(box.url).hostname, mac: box.mac ?? null });
 
 /** The real resolver: the inventory is read over the control plane's route, boxes are chosen least-loaded by `resolveDispatch` and woken. */
-export function inventoryResolver({ inventory = readInventory, log = () => {}, wake = wakeFleet }: { inventory?: Inventory; log?: (line: string) => void; wake?: typeof wakeFleet } = {}): BoxResolver {
+export function inventoryResolver({ inventory = readInventory, log = () => {}, wake = wakeFleet, dispatch = resolveDispatch }:
+  { inventory?: Inventory; log?: (line: string) => void; wake?: typeof wakeFleet; dispatch?: typeof resolveDispatch } = {}): BoxResolver {
   return {
     async known() { return inventory().map((box) => box.name); },
 
@@ -53,24 +55,17 @@ export function inventoryResolver({ inventory = readInventory, log = () => {}, w
       if (request.kind === "named") return chooseNamed(request.names, all, { everyBox, log, wake });
       const asked: DispatchRequest = request.kind === "ready" ? "ready" : request.count;
       if (!all.length) return { refusal: "every box in the inventory is held by another job, or parked" };
-      const choice = await resolveDispatch({ request: asked, pool: all.map(targetOf) }, { log, wake });
+      const choice = await dispatch({ request: asked, pool: all.map(targetOf) }, { log, wake });
       if (choice.refusal !== null) return { refusal: choice.refusal };
-      if (!choice.chosen.length) return { refusal: choice.notes.join(" ") || "no box is ready" };
-      const boxNamed = (name: string): Box => ({ name, url: all.find((box) => box.name === name)!.url });
       const gone = choice.dropped ?? [];
+      const notes = choice.notes.map((note) => withoutAddresses(note, gone));
+      if (!choice.chosen.length) return { refusal: notes.join(" ") || "no box is ready" };
+      const boxNamed = (name: string): Box => ({ name, url: all.find((box) => box.name === name)!.url });
       return { chosen: {
         boxes: choice.chosen.map(boxNamed), dropped: gone.map((result) => droppedBox(result, boxNamed(result.name))),
-        short: choice.short, notes: choice.notes.map((note) => withoutAddresses(note, gone)) } };
+        short: choice.short, notes } };
     },
   };
-}
-
-const ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
-
-/** A job's records name a worker, never its address: each woken box's own becomes its name, and any other is not repeated. */
-function withoutAddresses(text: string, results: WakeResult[]): string {
-  const named = results.reduce((said, { host, name }) => said.replace(new RegExp(`(?<![\\w.-])${host.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`, "g"), name), text);
-  return named.replace(ADDRESS, "another address");
 }
 
 const droppedBox = (result: WakeResult, box: Box): DroppedBox =>
@@ -84,7 +79,10 @@ async function chooseNamed(names: string[], all: { name: string; url: string; ma
   if (missing.length) return { refusal: `not in the inventory, or held by another job: ${missing.join(", ")}` };
   const woken = await wake(boxes.map((box) => targetOf(box!)), { log });
   const down = woken.filter(wakeFailed);
-  if (down.length && (everyBox || down.length === names.length)) return { refusal: `did not come up when woken: ${down.map((r) => wakeReportLine(r)).join("; ")}` };
+  if (down.length && (everyBox || down.length === names.length)) {
+    const seen = down.map((r) => `${r.name}: ${wakeOutcomeWords(r)}`).join("; ");
+    return { refusal: withoutAddresses(`did not come up when woken: ${seen}`, down) };
+  }
   const chosen = boxes.map((box) => ({ name: box!.name, url: box!.url }));
   const resultOf = (name: string) => down.find((result) => result.name === name);
   return { chosen: {

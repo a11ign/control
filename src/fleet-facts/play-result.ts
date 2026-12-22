@@ -27,10 +27,13 @@ export function jsonOf(stdout: string): unknown {
   }
 }
 
-const messageOf = (result: Obj): string => {
+/** Rewrites what `ansible-playbook` said before any of it is cut to length, so no piece of what it takes out is left at the cut. */
+type Scrub = (text: string) => string;
+
+const messageOf = (result: Obj, scrub: Scrub): string => {
   const fields = [result.msg, result.error, result.host_err, result.stderr];
   const found = fields.find((field) => typeof field === "string" && field.trim());
-  return typeof found === "string" ? found.trim().slice(0, 300) : "no message was given";
+  return typeof found === "string" ? scrub(found.trim()).slice(0, 300) : "no message was given";
 };
 
 const hostResults = (document: Obj, box: string): { task: string; result: Obj }[] =>
@@ -53,11 +56,11 @@ function outputOf(result: Obj): unknown {
 /** The end of what `ansible-playbook` wrote to stderr, where it reports a playbook, a config or an inventory it could not open. */
 const STDERR_TAIL = 400;
 
-export function playOutcome(stdout: string, box: string, stderr = ""): PlayOutcome {
+export function playOutcome(stdout: string, box: string, { stderr = "", scrub = (text) => text }: { stderr?: string; scrub?: Scrub } = {}): PlayOutcome {
   const document = jsonOf(stdout);
   if (!isObject(document) || !isObject(document.stats)) {
-    const said = stdout.trim().slice(0, 200) || "nothing on stdout";
-    const complaint = stderr.trim();
+    const said = scrub(stdout.trim()).slice(0, 200) || "nothing on stdout";
+    const complaint = scrub(stderr.trim());
     return { ok: false, error: `the play printed no result for ${box}: ${said}${complaint ? `; stderr: ${complaint.slice(-STDERR_TAIL)}` : ""}` };
   }
   const stats = document.stats[box];
@@ -65,11 +68,11 @@ export function playOutcome(stdout: string, box: string, stderr = ""): PlayOutco
   const results = hostResults(document, box);
   if (Number(stats.unreachable) > 0) {
     const why = results.find(({ result }) => result.unreachable === true);
-    return { ok: false, error: `${box} was unreachable over ssh: ${why ? messageOf(why.result) : "no message was given"}` };
+    return { ok: false, error: `${box} was unreachable over ssh: ${why ? messageOf(why.result, scrub) : "no message was given"}` };
   }
   if (Number(stats.failures) > 0) {
     const why = results.find(({ result }) => result.failed === true);
-    return { ok: false, error: `the play failed on ${box}${why ? ` at "${why.task}": ${messageOf(why.result)}` : ""}` };
+    return { ok: false, error: `the play failed on ${box}${why ? ` at "${why.task}": ${messageOf(why.result, scrub)}` : ""}` };
   }
   const read = results.find(({ task }) => task === FACTS_TASK);
   const changed = Number(stats.changed);
