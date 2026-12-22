@@ -1,34 +1,36 @@
 [Unit]
-# THE DAILY FREEZE -- A11-205, A11-604. Re-applies the freeze (`roles/worker/tasks/freeze.yml`), then the Copilot eviction (`roles/worker/tasks/copilot.yml`), to every reachable box and names the ones it could not reach.
+# THE DAILY FREEZE -- A11-205, A11-604. Re-applies the freeze (`roles/worker/tasks/freeze.yml`), then the Copilot eviction (`roles/worker/tasks/copilot.yml`), to every working box once a day, waking the ones that are off (A11-835).
 # Installed by `freeze-schedule.yml`. It installs nothing: `no-scheduled-install.test.ts` reads this file and refuses a command that is not on its allowlist.
 #
 # THE UNIT NAME IS NOT `a11y-fleet-freeze`: `fleet:freeze` dispatches `freeze.yml` as a transient unit of that name and stops and resets it before every run, so
 # a unit of the same name here would be stopped by the very command it fires (the patch window's unit had the same trap).
-Description=a11y: re-apply the freeze and the Copilot eviction to every reachable box, once its capture lease is free, and name the ones that were not reached
+Description=a11y: re-apply the freeze and the Copilot eviction to each working box not yet frozen today, once its capture lease is free
 
 [Service]
 Type=oneshot
 # `ansible-playbook` lives in /root/.local/bin on the control plane, which systemd's default PATH omits (#2725).
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin
 Environment=ANSIBLE_CONFIG=ansible.cfg
-# Control's own checkout, the one `a11y-fleet-auto-off.service` runs from. The playbook writes `runs/fleet-freeze-last-run.json` relative to itself.
+# Control's own checkout, the one `a11y-fleet-auto-off.service` runs from. The wrapper keeps the day in `runs/fleet-freeze-day.json` there.
 WorkingDirectory=/root/control/ansible
 # NOT WHILE A PLAY THAT MOVES A BOX IS RUNNING. The deliberate upgrade lifts a box's Windows levers and re-freezes in `always:`; a freeze that
-# landed in the middle would put the levers back under its feet. `ExecCondition` skips the day (exit 1 is "condition false", not a failure) and the next firing
-# is the retry. `--remain-after-exit` keeps a finished transient unit loaded, so it is `list-units --state=running,...` that is asked, as
+# landed in the middle would put the levers back under its feet. `ExecCondition` skips the firing (exit 1 is "condition false", not a failure) and the next one, an hour
+# later, is the retry. `--remain-after-exit` keeps a finished transient unit loaded, so it is `list-units --state=running,...` that is asked, as
 # `src/checkout-follow/plays.ts` asks it. An unreadable answer fails the condition (the play is assumed to be running).
 ExecCondition=/bin/sh -c 'playing=$$(systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
     a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
     a11y-fleet-recover.service a11y-fleet-os-rollback.service) || exit 1; \
-  test -z "$$playing" || { echo "freeze: a play is running ($$playing), not today"; exit 1; }'
+  test -z "$$playing" || { echo "freeze: a play is running ($$playing), not now"; exit 1; }'
 # Follow `main` first, with its packages (`follow.ts`, A11-839), or a stale checkout freezes with yesterday's levers. The `-` is the point: a failed step leaves the tree
 # and its packages as they were, and the freeze still runs the levers it has.
 # The follow program's state file, outside every checkout: which commit `/root/control` is on, since when it is behind, and what failed.
 StateDirectory=a11y-checkout-follow
 ExecStartPre=-/bin/sh -c 'exec /usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/checkout-follow/follow.ts'
 # BOOKED, NOT BLIND (A11-244). The wrapper takes an exclusive `maintain` lease on each box from the fleet lease ledger before it runs `ansible-playbook freeze.yml --limit <those boxes>`,
-# so the freeze never lands in the middle of a capture; a box a capture holds is frozen in a later batch, when its lease is let go. It stops waiting after 6 hours, names the boxes it
-# never got as `leased` in `runs/fleet-freeze-last-run.json`, and exits non-zero so `systemctl --failed` shows them. It starts nothing but that playbook (`no-scheduled-install.test.ts`).
-# The loader is a host fact, named by absolute path, as the other units do. `ansible-playbook` is found through the PATH above. The bound is a little over the wrapper's 6-hour wait.
-TimeoutStartSec=7h
+# so the freeze never lands in the middle of a capture; a box a capture holds is frozen in a later batch, when its lease is let go, or by a later firing. It wakes a box that
+# is off with the magic packet and leaves powering it off to auto-off. It starts nothing but that playbook (`no-scheduled-install.test.ts`).
+# WHAT FAILS THIS UNIT (`src/fleet-leases/freeze-day.ts`): a lever that did not hold, at once; from 20:00, a working box that has not been frozen today. Not a put-back that held.
+# The loader is a host fact, named by absolute path, as the other units do. `ansible-playbook` is found through the PATH above. The bound is over the wrapper's 45-minute wait
+# for leases, one wake of 5 minutes, and one play at its own 90-minute limit.
+TimeoutStartSec=3h
 ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-leases/freeze-daily.ts

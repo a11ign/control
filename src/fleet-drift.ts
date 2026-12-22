@@ -43,6 +43,8 @@ import { DRIFT_FIELDS, readExpectedFleet } from "./fleet-pins.ts";
 import type { ExpectedFleet } from "./fleet-pins.ts";
 import { bookReads, ledgerOnThisHost } from "./fleet-leases/booking.ts";
 import type { LeaseLedger } from "./fleet-leases/ledger.ts";
+import { FREEZE_DAY_PATH, isObject, parseFreezeDay, stringLists, strings } from "./fleet-leases/freeze-day.ts";
+import type { FreezeDay } from "./fleet-leases/freeze-day.ts";
 import { OFF_BUILD_OVERDUE_MS } from "./fleet-since.ts";
 import { NO_TRIALS, TRIAL_FIELDS, excuseTrials, notByTrial, workerCodeOf } from "./fleet-trials.ts";
 import type { TrialReading } from "./fleet-trials.ts";
@@ -53,9 +55,6 @@ refuseUnknownFlags(["--json", "--record"], { entry: import.meta.url, command: "n
 /** Relative to the working directory, as `fleet-watch`'s other records are: the unit's `WorkingDirectory` is control's checkout on the plane. */
 export const FLEET_DRIFT_PATH = "runs/fleet-drift.json";
 
-/** Where `ansible/freeze.yml` leaves the daily freeze's own record on the control plane. */
-export const FREEZE_RUN_PATH = "runs/fleet-freeze-last-run.json";
-
 /** The port every worker serves `/health` on (`a11y_port`; `lab-job.yml` asserts the same). */
 const WORKER_PORT = 8765;
 
@@ -65,11 +64,15 @@ const WORKER_PORT = 8765;
  */
 export type RecordedDifference = Difference & { carried: boolean; since: string; };
 
-/** The daily freeze's last run, as `ansible/freeze.yml` wrote it, cut to what an announcement needs. */
+/** The freeze's day (`freeze-day.ts`), cut to what an announcement needs. A box in one of the lists is not frozen yet; one in `missed` is a failure. */
 export type FreezeRun = {
-  checkedAt: string; scope: string; putBack: Record<string, string[]>; unreachable: string[]; failed: string[];
-  /** Box -> who still held it when the freeze stopped waiting (A11-244): the box was NOT frozen that day. Empty on a record from before booking. */
+  checkedAt: string; putBack: Record<string, string[]>; unreachable: string[]; failed: string[];
+  /** Box -> who still held it when the last firing stopped waiting. */
   leased: Record<string, string>;
+  /** Box -> how the play ended that gave no verdict on it. */
+  unfinished: Record<string, string>;
+  /** Box -> since when the freeze has owed it, and why. */
+  missed: Record<string, string>;
 };
 
 export type DriftRecord = {
@@ -85,7 +88,7 @@ export type DriftRecord = {
   /** The boxes that did not answer: unread, not a difference. */
   unreachable: string[];
   differences: RecordedDifference[];
-  /** The daily freeze's last record, so one record says everything about the freeze. `null` when it has not run on this host. */
+  /** The freeze's day, so one record says everything about the freeze. `null` when it has not run on this host. */
   freeze: FreezeRun | null;
   /**
    * The unreachable boxes whose last known state was lost because the previous record EXISTED and could not be read (a missing one is a first run, not a loss).
@@ -106,19 +109,17 @@ export type DriftRecord = {
   trialRefusals: string[];
 };
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 const stringMap = (value: unknown): Record<string, string> =>
   (isObject(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {});
 
-/** The freeze run as `ansible/freeze.yml` writes it, out of an already-parsed value; `null` when it is not that shape. */
+const freezeRunOf = ({ checkedAt, putBack, unreachable, failed, leased, unfinished, missed }: FreezeDay): FreezeRun => ({ checkedAt, putBack, unreachable, failed, leased, unfinished,
+  missed: Object.fromEntries(Object.entries(missed).map(([box, { since, reason }]) => [box, `since ${since}: ${reason}`])) });
+
+/** The freeze as an earlier drift record carried it; `null` when it is not that shape. */
 function freezeRunFrom(parsed: unknown): FreezeRun | null {
   if (!isObject(parsed) || typeof parsed.checkedAt !== "string") return null;
-  const putBack = isObject(parsed.putBack)
-    ? Object.fromEntries(Object.entries(parsed.putBack).map(([box, levers]) => [box, stringList(levers)]))
-    : {};
-  return { checkedAt: parsed.checkedAt, scope: typeof parsed.scope === "string" ? parsed.scope : "the fleet",
-    putBack, unreachable: stringList(parsed.unreachable), failed: stringList(parsed.failed), leased: stringMap(parsed.leased) };
+  return { checkedAt: parsed.checkedAt, putBack: stringLists(parsed.putBack), unreachable: strings(parsed.unreachable), failed: strings(parsed.failed),
+    leased: stringMap(parsed.leased), unfinished: stringMap(parsed.unfinished), missed: stringMap(parsed.missed) };
 }
 
 /** JSON text that may be missing or not JSON, as a value: `undefined` is "no record", never a crash. */
@@ -131,9 +132,10 @@ function parsedOrUndefined(text: string | null): unknown {
   }
 }
 
-/** The freeze run's record out of its file's text, or `null` when it is missing or not the shape `freeze.yml` writes. */
+/** The freeze out of its day's text, or `null` when that is missing or not a day. */
 export function parseFreezeRun(text: string | null): FreezeRun | null {
-  return freezeRunFrom(parsedOrUndefined(text));
+  const day = text === null ? null : parseFreezeDay(text);
+  return day === null ? null : freezeRunOf(day);
 }
 
 /** One recorded difference, or none when it is not one. An entry from before `since` was kept is as old as its record's run of differences (`seenAt`). */
@@ -155,9 +157,9 @@ export function parseDriftRecord(text: string | null): DriftRecord | null {
     ? parsed.expected as ExpectedFleet : null;
   return { checkedAt, firstSeenAt, expected,
     unreadable: typeof parsed.unreadable === "string" ? parsed.unreadable : null,
-    reachable: Number(parsed.reachable) || 0, total: Number(parsed.total) || 0, unreachable: stringList(parsed.unreachable), differences,
-    freeze: freezeRunFrom(parsed.freeze), carryLost: stringList(parsed.carryLost), skipped: stringMap(parsed.skipped),
-    parked: stringList(parsed.parked), trialBoxes: stringList(parsed.trialBoxes), trialRefusals: stringList(parsed.trialRefusals) };
+    reachable: Number(parsed.reachable) || 0, total: Number(parsed.total) || 0, unreachable: strings(parsed.unreachable), differences,
+    freeze: freezeRunFrom(parsed.freeze), carryLost: strings(parsed.carryLost), skipped: stringMap(parsed.skipped),
+    parked: strings(parsed.parked), trialBoxes: strings(parsed.trialBoxes), trialRefusals: strings(parsed.trialRefusals) };
 }
 
 const sameExpectation = (a: ExpectedFleet | null, b: ExpectedFleet | null): boolean =>
@@ -239,7 +241,7 @@ export function driftRecordOf({ drift, probes, previous, previousUnreadable = fa
 export const DRIFT_EXIT = Object.freeze({ ON_MANIFEST: 0, DIFFERS: 3, NOTHING_ANSWERED: 4 });
 
 /** The drift that has lasted `minAgeMs` at the reading's own time; 0 is all of it. */
-const driftAged = (record: DriftRecord, minAgeMs: number): RecordedDifference[] =>
+export const driftAged = (record: DriftRecord, minAgeMs: number): RecordedDifference[] =>
   notByTrial(record.differences).filter(({ since }) => Date.parse(record.checkedAt) - Date.parse(since) >= minAgeMs);
 
 /** `minAgeMs` is how long a difference must have lasted to fail the check: `OFF_BUILD_OVERDUE_MS` for the hourly unit, and nothing for a person or `fleet:patch`. */
@@ -255,17 +257,20 @@ export function youngDriftLines(record: DriftRecord, minAgeMs: number): string[]
   return young === 0 ? [] : [`${young} difference(s) above began less than ${minAgeMs / 3_600_000} h ago and do not fail this check yet`];
 }
 
-/** What the daily freeze's last run put back and could not reach or hold, one line each; none when it has not run on this host. */
+/** What the freeze put back today, which boxes it still has to freeze and which it missed, one line each; none when it has not run on this host. */
 function freezeLines(freeze: FreezeRun | null): string[] {
   if (freeze === null) return [];
-  const lines: string[] = [];
-  const putBack = Object.entries(freeze.putBack).map(([box, levers]) => `${box} (${levers.join(", ")})`);
-  if (putBack.length > 0) lines.push(`the freeze put back, at ${freeze.checkedAt}: ${putBack.join("; ")}`);
-  if (freeze.unreachable.length > 0) lines.push(`the freeze did not reach, at ${freeze.checkedAt}: ${freeze.unreachable.join(", ")}`);
-  if (freeze.failed.length > 0) lines.push(`the freeze did not hold on, at ${freeze.checkedAt}: ${freeze.failed.join(", ")}`);
-  const leased = Object.entries(freeze.leased).map(([box, holder]) => `${box} (${holder})`);
-  if (leased.length > 0) lines.push(`the freeze never got a lease on, so did not freeze today, at ${freeze.checkedAt}: ${leased.join(", ")}`);
-  return lines;
+  const at = `at ${freeze.checkedAt}`;
+  const each = (byBox: Record<string, string>): string => Object.entries(byBox).map(([box, why]) => `${box} (${why})`).join("; ");
+  const line = (what: string, boxes: string): string[] => (boxes === "" ? [] : [`${what}, ${at}: ${boxes}`]);
+  return [
+    ...line("the freeze put back", Object.entries(freeze.putBack).map(([box, levers]) => `${box} (${levers.join(", ")})`).join("; ")),
+    ...line("the freeze did not reach", freeze.unreachable.join(", ")),
+    ...line("the freeze did not hold on", freeze.failed.join(", ")),
+    ...line("the freeze has not got a lease yet on", each(freeze.leased)),
+    ...line("the freeze has no verdict yet on", each(freeze.unfinished)),
+    ...line("the freeze MISSED", each(freeze.missed)),
+  ];
 }
 
 /** The boxes this reading did not get an answer from, and why: held by a lease, silent, or all of them. */
@@ -282,10 +287,12 @@ function unreadLines(record: DriftRecord): string[] {
   return lines;
 }
 
+export const differenceWords = ({ box, field, has, wants }: Difference): string => `${box} ${field} ${has === null ? "unreported" : `has ${has}`}, the manifest wants ${wants}`;
+
 /** One difference: the drift line, or the trial's own words for one a trial made. A carried one says that it was not read again. */
-function differenceLine({ box, field, has, wants, carried, trial }: RecordedDifference): string {
-  const reads = `${box} ${field} ${has === null ? "unreported" : `has ${has}`}, the manifest wants ${wants}`;
-  return `${trial === undefined ? "fleet OFF THE MANIFEST" : `on trial for ${trial}, not drift`} — ${reads}${carried ? " (last read; it could not be compared again this time)" : ""}`;
+function differenceLine(difference: RecordedDifference): string {
+  const { carried, trial } = difference;
+  return `${trial === undefined ? "fleet OFF THE MANIFEST" : `on trial for ${trial}, not drift`} — ${differenceWords(difference)}${carried ? " (last read; it could not be compared again this time)" : ""}`;
 }
 
 /** The lines a person reads, one per fact. */
@@ -416,7 +423,7 @@ async function main() {
   const recording = process.argv.includes("--record");
   const minAgeMs = recording ? OFF_BUILD_OVERDUE_MS : 0;
   const { record, unbooked } = await bookedReading({ workers: workersToRead(), previous: readPreviousRecord(FLEET_DRIFT_PATH), now: new Date(),
-    ledger: recording ? ledgerOnThisHost((line) => process.stderr.write(`fleet-drift: ${line}\n`)) : null, freeze: parseFreezeRun(readOrNull(FREEZE_RUN_PATH)),
+    ledger: recording ? ledgerOnThisHost((line) => process.stderr.write(`fleet-drift: ${line}\n`)) : null, freeze: parseFreezeRun(readOrNull(FREEZE_DAY_PATH)),
     trials: trialReadingHere() });
   if (unbooked !== null) process.stderr.write(`fleet-drift: no read lease was taken (${unbooked}); the boxes were read without one\n`);
   if (recording) writeDriftRecord(FLEET_DRIFT_PATH, record);

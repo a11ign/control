@@ -6,7 +6,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { statusCommand } from "./command.ts";
 import { boxStatusOf } from "./remote.ts";
-import type { Reading } from "./remote.ts";
+import type { Checks, Reading } from "./remote.ts";
+import type { DriftRecord } from "../fleet-drift.ts";
+import { OFF_BUILD_OVERDUE_MS } from "../fleet-since.ts";
+import type { FreezeDay, MissWhy } from "../fleet-leases/freeze-day.ts";
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const boxOf = (value: unknown): string | null => {
@@ -44,7 +47,7 @@ const overdue = [
   { box: "a11y-worker-2", kind: "unreachable" as const, since: new Date(T0).toISOString(), hours: 30, action: "x" },
   { box: "a11y-worker-9", kind: "off-build" as const, since: new Date(T0 + 3_600_000).toISOString(), hours: 29, action: "y" },
 ];
-const reading = (list: typeof overdue): Reading => ({ since: { sweptAt: NOW.toISOString(), unread: null, overdue: list }, drift: { unreadable: null }, parked: [], trials: [], trialsUnread: null });
+const reading = (list: typeof overdue): Reading => ({ since: { sweptAt: NOW.toISOString(), unread: null, overdue: list }, drift: { unreadable: null, differences: [] }, parked: [], trials: [], trialsUnread: null });
 
 /** What `fleet status --json` prints: the remote half's answer through the client. */
 function printed(list: typeof overdue): string {
@@ -97,4 +100,49 @@ test("A11-835: the board ignores the trials, and the client prints one TRIAL lin
   };
   assert.match(table({ trials: [trial] }), /^TRIAL a11y-worker-16: r@0\.26\.0 for A11-813 since /m);
   assert.match(table({ trialsUnread: "not JSON" }), /^TRIAL records unread: not JSON$/m);
+});
+
+// ---- A11-835: each failure of the freeze and of the drift check is one item ---------------------------------------------------------------------------
+
+const BOX = "a11y-worker-16";
+const SINCE = new Date(NOW.getTime() - OFF_BUILD_OVERDUE_MS).toISOString();
+const missedDay = (why: MissWhy, box = BOX): FreezeDay => ({ day: "2026-12-21", startedAt: SINCE, checkedAt: SINCE, frozen: [], putBack: {}, putBackTally: { since: "2026-12-21", levers: {} }, unreachable: [], failed: [],
+  leased: {}, unfinished: {}, parked: [], missed: { [box]: { why, reason: "said why", since: SINCE } } });
+const driftOf = (over: { since?: string; trial?: string } = {}): DriftRecord => ({ checkedAt: NOW.toISOString(), firstSeenAt: SINCE, expected: null, unreadable: null, reachable: 1, total: 1, unreachable: [],
+  differences: [{ box: BOX, field: "Edge", has: "157", wants: "156", carried: false, since: SINCE, ...over }], freeze: null, carryLost: [], skipped: {}, parked: [], trialBoxes: [], trialRefusals: [] });
+const live = (differences: Reading["drift"]["differences"], list: typeof overdue = []): Reading => ({ ...reading(list), drift: { unreadable: null, differences } });
+const EDGE = { box: `${BOX}  192.0.2.16`, field: "Edge" as const };
+/** What the board makes of a reading and the two checks' records. */
+const boardReads = (given: Reading, checks: Partial<Checks>) => boxRecordOf(boxStatusOf(given, NOW, { freeze: null, drift: null, ...checks }).stdout);
+const one = (condition: string, box = BOX) => ({ alerts: [{ box, condition, since: Date.parse(SINCE) }], skipped: [] });
+const NONE = { alerts: [], skipped: [] };
+
+for (const [why, condition] of [["not-reached", "unreachable"], ["not-held", "off-build"], ["never-free", "off-build"], ["no-verdict", "off-build"]] as const) {
+  test(`A11-835: a box the freeze missed as ${why} is one ${condition} item`, () => {
+    assert.deepEqual(boardReads(live([]), { freeze: missedDay(why) }), one(condition));
+  });
+}
+
+test("A11-835: a difference the drift check has seen for 2 h is one item, while the live reading still shows it and no trial excuses it", () => {
+  assert.deepEqual(boardReads(live([EDGE]), { drift: driftOf() }), one("off-build"));
+  assert.deepEqual(boardReads(live([]), { drift: driftOf() }), NONE, "it is gone");
+  assert.deepEqual(boardReads(live([{ ...EDGE, field: "NVDA" }]), { drift: driftOf() }), NONE, "another field differs now, and its own 2 h count");
+  assert.deepEqual(boardReads(live([EDGE]), { drift: driftOf({ since: new Date(Date.parse(SINCE) + 1).toISOString() }) }), NONE, "it is under 2 h old");
+  assert.deepEqual(boardReads(live([EDGE]), { drift: driftOf({ trial: "A11-813" }) }), NONE, "it was a trial's at the hourly reading");
+  assert.deepEqual(boardReads(live([{ ...EDGE, trial: "A11-813" }]), { drift: driftOf() }), NONE, "it is a trial's now");
+});
+
+test("A11-835: a box that fails every check is one item, and a parked box is none", () => {
+  const failing = { freeze: missedDay("not-held"), drift: driftOf() };
+  const swept = [{ box: BOX, kind: "off-build" as const, since: SINCE, hours: 2, action: "converge" }] as unknown as typeof overdue;
+  assert.deepEqual(boardReads(live([EDGE], swept), failing), one("off-build"));
+  assert.deepEqual(boardReads(live([EDGE]), failing), one("off-build"));
+  const parked = [{ box: BOX, since: "2026-12-22", reason: "kept off", answering: false }];
+  assert.deepEqual(boardReads({ ...live([EDGE]), parked }, failing), NONE);
+});
+
+test("A11-835: each alert says which check failed and why, beside what the board reads", () => {
+  const alerts = (given: Reading, checks: Partial<Checks>) => JSON.parse(boxStatusOf(given, NOW, { freeze: null, drift: null, ...checks }).stdout).boxAlerts.map(({ check, reason }: { check: string; reason: string }) => [check, reason]);
+  assert.deepEqual(alerts(live([], overdue.slice(0, 1)), { freeze: missedDay("never-free") }), [["sweep", "x"], ["freeze", "not frozen: said why"]]);
+  assert.deepEqual(alerts(live([EDGE]), { drift: driftOf() }), [["drift", "a11y-worker-16 Edge has 157, the manifest wants 156"]]);
 });

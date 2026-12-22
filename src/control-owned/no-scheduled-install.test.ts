@@ -21,6 +21,9 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { deriveShippedUnits } from "../control-unit-drift.ts";
+import { BATCH_TIMEOUT_MS, DEADLINE_MS } from "../fleet-leases/freeze-daily.ts";
+import { END_OF_DAY_HOUR_UTC } from "../fleet-leases/freeze-day.ts";
+import { WAKE_DEADLINE_MS } from "../fleet-wake.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const ANSIBLE = `${ROOT}ansible/`;
@@ -31,7 +34,7 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
   { command: /^\/usr\/bin\/env ansible-playbook freeze\.yml$/,
     why: "The daily freeze: the role's freeze.yml, which sets policy values, disables services and tasks, and renames and firewalls the Edge updater, then its copilot.yml, which removes the Copilot apps and installs nothing. No install module is reachable from either (reading 2)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-leases\/freeze-daily\.ts$/,
-    why: "The daily freeze, booked (A11-244): it takes a lease on each box, then runs `ansible-playbook freeze.yml --limit <boxes>` (the freeze, then the Copilot eviction, which installs nothing) and nothing else. The test below reads its source and refuses any other program or playbook (reading 2 covers freeze.yml itself)." },
+    why: "The daily freeze, booked (A11-244): it takes a lease on each box, wakes one that is off with the magic packet (A11-835), then runs `ansible-playbook freeze.yml --limit <boxes>` (the freeze, then the Copilot eviction, which installs nothing) and nothing else. The test below reads its source and refuses any other program or playbook (reading 2 covers freeze.yml itself)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-drift\.ts --record$/,
     why: "The hourly drift check: it asks each box's /health what it runs, compares that with deploy-pins.json and writes runs/fleet-drift.json. It reads; `fleet-drift.ts` starts no process and runs no play (the test below reads it)." },
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/fleet-sweep\.ts$/,
@@ -180,7 +183,16 @@ test("the freeze unit runs the wrapper, from the same working directory and unde
     ["/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-leases/freeze-daily.ts"]);
   assert.match(unit, /^WorkingDirectory=\/root\/control\/ansible$/m);
   assert.match(unit.replace(/\s*\\\n\s*/g, " "), /^ExecCondition=.*a11y-fleet-patch\.service/m);
-  assert.match(unit, /^TimeoutStartSec=7h$/m, "the unit is bounded a little over the wrapper's 6-hour wait");
+  assert.match(unit, /^TimeoutStartSec=3h$/m);
+  assert.ok(3 * 3_600_000 > DEADLINE_MS + WAKE_DEADLINE_MS + BATCH_TIMEOUT_MS, "and that is over the longest a firing can take");
+});
+
+test("A11-835: the freeze fires hourly from 04:11, so a play that runs at 04:11 costs an hour and not the day, and some firings are left after the end of the day", () => {
+  const [, first, last] = /^OnCalendar=\*-\*-\* (\d\d)\.\.(\d\d):11:00$/m.exec(read("ansible/files/a11y-fleet-freeze-daily.timer")) ?? [];
+  assert.deepEqual([first, last], ["04", "23"]);
+  assert.ok(Number(last) > END_OF_DAY_HOUR_UTC, "a box missed at the end of the day can still be frozen that day");
+  const condition = read("ansible/files/a11y-fleet-freeze-daily.service").replace(/\s*\\\n\s*/g, " ").match(/^ExecCondition=.*$/m)?.[0] ?? "";
+  for (const play of ["deploy", "provision-role", "patch", "freeze", "freeze-proof", "recover", "os-rollback"]) assert.ok(condition.includes(`a11y-fleet-${play}.service`), play);
 });
 
 test("the fleet sweep wakes and READS: its program starts no process and runs no play, and its unit and timer are the ones the plan names", () => {
