@@ -123,12 +123,23 @@ test("park.yml writes a mark the reader reads under that box alone, keeps a back
     }
   }));
 
+test("park.yml takes a reason that ends in any permitted mark, and the reader reads it back", { skip: HAS_ANSIBLE ? undefined : NO_ANSIBLE }, async () => {
+  await withInventory(async (path) => {
+    for (const reason of ["cable/", "switch-", "power,", "port (", "no link)", "gone."]) {
+      const run = await park(path, { box: "a11y-worker-2", state: "parked", reason });
+      assert.equal(run.status, 0, `${reason}: ${run.output}`);
+      assert.equal(parkedByName(readFileSync(path, "utf8")).get("a11y-worker-2")?.reason, reason);
+    }
+  });
+});
+
 test("park.yml refuses a box that is not one inventory worker, and a reason it could not write safely", { skip: HAS_ANSIBLE ? undefined : NO_ANSIBLE },
   () => withInventory(async (path) => {
     for (const extra of [
       { box: "a11y-worker-9", state: "parked", reason: "gone" },
       { box: "a11y-control", state: "parked", reason: "gone" },
       { box: "a11y-worker-2", state: "parked", reason: 'quote " and: colon' },
+      { box: "a11y-worker-2", state: "parked", reason: "trailing space " },
       { box: "a11y-worker-2", state: "parked" },
     ] as Record<string, string>[]) {
       const run = await park(path, extra);

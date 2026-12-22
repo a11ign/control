@@ -32,7 +32,7 @@
         that:
           - box is defined
           - state is defined and state in ['parked', 'ready']
-          - state == 'ready' or (reason is defined and reason is match('^[A-Za-z0-9 ,.()/-]*[A-Za-z0-9.)]$'))
+          - state == 'ready' or (reason is defined and reason is match('^[A-Za-z0-9 ,.()/-]*[A-Za-z0-9,.()/-]$'))
         fail_msg: >-
           Refusing: give -e box=<worker>, -e state=parked|ready, and for `parked` a -e reason= of letters, digits, spaces and ,.()/- only.
 
