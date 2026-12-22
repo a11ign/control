@@ -39,7 +39,7 @@ import { ownerJobsHere, readTrialsHere } from "../fleet-trials-here.ts";
 import type { TrialStatus } from "../fleet-trials.ts";
 import type { JobStore } from "../fleet-jobs/store.ts";
 import { alertsIn, judgeControlMachine, readControlMachineCopies } from "../checkout-follow/alerts.ts";
-import type { ControlMachineCopies, CopyStatus } from "../checkout-follow/alerts.ts";
+import type { ControlMachineCopies, CopyJudgement, CopyStatus } from "../checkout-follow/alerts.ts";
 import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
 
 /** The board reads the first three. `check` is what failed and `reason` is its own words, for a person. */
@@ -100,15 +100,19 @@ function checksRefusal({ freeze, drift }: Checks, now: Date): string | null {
   return age > FREEZE_DAY_STALE_MS ? `the freeze last ran ${Math.floor(age / 3_600_000)} h ago (${freeze.checkedAt}): a11y-fleet-freeze-daily.timer is not running` : null;
 }
 
+/** The sweep's unit stops when `/root/control` cannot follow `main`, so a fault of that copy is named and the timer is not blamed. */
+const whyNoSweep = ([control]: CopyJudgement[]): string =>
+  control?.alert ? `the sweep needs ${control.alert.box}, and ${control.alert.reason}` : "a11y-fleet-sweep.timer is not running";
+
 /** The answer for a reading taken at `now`, or the refusal naming why it cannot be trusted. PURE. */
 export function boxStatusOf(reading: Reading, now: Date, checks: Checks, copies: ControlMachineCopies): RemoteResult {
   const { since, drift, parked, trials, trialsUnread } = reading;
   if (since.unread !== null || since.sweptAt === null) return refuse(`the box record could not be read: ${since.unread ?? "no sweep record"}`);
   const age = now.getTime() - Date.parse(since.sweptAt);
-  if (age > SWEEP_STALE_MS) return refuse(`the box record is ${Math.floor(age / 3_600_000)} h old (swept ${since.sweptAt}): a11y-fleet-sweep.timer is not running`);
+  const judged = judgeControlMachine(copies, { now, manifestUnread: drift.unreadable });
+  if (age > SWEEP_STALE_MS) return refuse(`the box record is ${Math.floor(age / 3_600_000)} h old (swept ${since.sweptAt}): ${whyNoSweep(judged)}`);
   const stale = checksRefusal(checks, now);
   if (stale !== null) return refuse(stale);
-  const judged = judgeControlMachine(copies, { now, manifestUnread: drift.unreadable });
   const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: [...alertsOf(reading, checks), ...alertsIn(judged)], parked, trials, trialsUnread,
     copies: judged.map(({ status }) => status) };
   return { code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" };

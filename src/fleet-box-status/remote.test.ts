@@ -209,3 +209,12 @@ test("A11-839: a sweep record that is too old still refuses, whatever is wrong w
   const old = reading(recordOf({}, new Date(T0.getTime() - SWEEP_STALE_MS - 1)), {}, { unreadable: "deploy-pins.json is missing" });
   assert.deepEqual([statusOf(old, T0).code, statusOf(old, T0).stdout], [1, ""]);
 });
+
+test("A11-839: a sweep that stopped because /root/control cannot follow main is refused with that cause, not with a dead timer", () => {
+  const since = after(-27 * HOUR).toISOString();
+  const control = copyAt(T0, { failure: { since, at: since, step: "install", reason: "ERR_PNPM_NO_MATCH", commit: null } });
+  const result = boxStatusOf(reading(recordOf({}, after(-SWEEP_STALE_MS - 1)), {}), T0, NO_CHECKS, { ...copiesOnMain(T0), control });
+  assert.deepEqual([result.code, result.stdout], [1, ""]);
+  assert.match(result.stderr, /the sweep needs control-machine:\/root\/control, and install failed: ERR_PNPM_NO_MATCH/);
+  assert.doesNotMatch(result.stderr, /timer is not running/);
+});

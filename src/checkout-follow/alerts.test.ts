@@ -35,8 +35,18 @@ test("a missing state file is listed since the pins last changed, or now when no
 });
 
 test("a state file that is JSON and not a state is as good as missing", () => {
-  for (const damaged of [{}, { checkedAt: "yesterday" }]) {
-    assert.match(alertFor({ ...copyAt(NOW), state: damaged as FollowState })!.reason, /left no record/);
+  const whole = copyAt(NOW).state!;
+  for (const damaged of [{}, "text", { ...whole, checkedAt: "yesterday" }, { ...whole, behindSince: "long ago" }, { ...whole, head: 5 },
+    { ...whole, failure: {} }, { ...whole, failure: "boom" }, { ...whole, failure: failing(hoursAgo(1), null as unknown as string) }]) {
+    assert.match(alertFor({ ...copyAt(NOW), state: damaged as FollowState })!.reason, /^its updater has left no record/, JSON.stringify(damaged));
+  }
+});
+
+test("a copy whose position is unknown, or whose play was cut short, does not read as on main, and is not listed", () => {
+  for (const [over, words] of [[{ head: null }, /git could not say where it is/], [{ unfinishedPlayFrom: "18b0ccc5d" }, /from 18b0ccc5d has not finished/]] as const) {
+    const { alert, status } = judgeCopy(withState(over), { now: NOW });
+    assert.equal(alert, null);
+    assert.match(status.failure ?? "", words);
   }
 });
 

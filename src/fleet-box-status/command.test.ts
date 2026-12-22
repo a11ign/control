@@ -105,7 +105,8 @@ test("A11-839: this host's own checkout is added to the control plane's answer: 
 });
 
 test("A11-839: an answer from a control plane that lists no copies yet still gets this host's", () => {
-  const { copies: _copies, ...older } = ANSWER;
+  const older: Partial<typeof ANSWER> = { ...ANSWER };
+  delete older.copies;
   assert.equal(JSON.parse(run(["--json"], ok(older), copyAt(NOW, {}, CLI)).out).copies.length, 1);
 });
 
