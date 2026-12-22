@@ -82,6 +82,12 @@ export function outcomeOf(status: number, error?: { code?: unknown; message?: un
   return status === 0 || (status >= 500 && !causedByPage(body)) ? "box-failed" : "page-failed";
 }
 
+/** A box's count of consecutive faults after one capture. A page's failure neither adds to it nor resets it: it says nothing about the box. */
+function streakAfter(outcome: Outcome, before: number): number {
+  if (outcome === "page-failed") return before;
+  return outcome === "box-failed" ? before + 1 : 0;
+}
+
 /** Consecutive refusals or timeouts after which a box leaves its job. */
 const REFUSED_LIMIT = 2;
 
@@ -758,11 +764,10 @@ export class Runner {
     this.d.store.writeRecord(id, entry.file, { readAt: entry.finishedAt, worker: entry.box, status: "failed", changed: null, error } satisfies FactsRecord);
   }
 
-  /** Three box faults in a row take the box out of its job. A page's failure neither adds to the count nor resets it: it says nothing about the box. */
+  /** Three box faults in a row take the box out of its job. */
   private settleBox(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
     run.refusals.set(name, 0);
-    const before = run.streak.get(name) ?? 0;
-    const streak = outcome === "box-failed" ? before + 1 : outcome === "page-failed" ? before : 0;
+    const streak = streakAfter(outcome, run.streak.get(name) ?? 0);
     run.streak.set(name, streak);
     if (streak < this.d.evictAfter || run.state.dropped.some((d) => d.box === name)) return;
     this.leave(run, name, `${streak} captures in a row failed on it; the last: ${entry.error ?? `HTTP ${entry.httpStatus}`}`);
