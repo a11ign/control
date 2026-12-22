@@ -15,7 +15,7 @@ export const PAGE_FAULT = {
 } as const;
 
 /** The page's whatever else the answer says: the same page does it again on a fresh browser. */
-const ALWAYS_THE_PAGES: readonly unknown[] = [PAGE_FAULT.PAGE_JS_DIALOG, PAGE_FAULT.RENDERER_OVER_LIMIT, PAGE_FAULT.ENDED_ON_ERROR_PAGE];
+const ALWAYS_THE_PAGES: readonly unknown[] = [PAGE_FAULT.PAGE_JS_DIALOG, PAGE_FAULT.ENDED_ON_ERROR_PAGE];
 
 type Fields = Record<string, unknown>;
 const fieldsOf = (value: unknown): Fields => (typeof value === "object" && value !== null ? (value as Fields) : {});
@@ -25,14 +25,22 @@ const fieldsOf = (value: unknown): Fields => (typeof value === "object" && value
  * The last `structureSelfCheck` mark decides: it is the answered attempt's.
  */
 function heldByModal(diagnostics: unknown): boolean {
-  const marks = Array.isArray(diagnostics) ? diagnostics.map(fieldsOf) : [];
-  const { heading, link } = fieldsOf(marks.filter((mark) => mark.event === "structureSelfCheck").at(-1)?.behindModal);
+  const { heading, link } = fieldsOf(marksOf(diagnostics).filter((mark) => mark.event === "structureSelfCheck").at(-1)?.behindModal);
   return Number(heading) > 0 || Number(link) > 0;
 }
+
+const marksOf = (diagnostics: unknown): Fields[] => (Array.isArray(diagnostics) ? diagnostics.map(fieldsOf) : []);
+
+/**
+ * Whether the browser was ended for a process measured over the limit. The worker answers the same code when it cannot read the browser's memory at all,
+ * which is the box's fault, and that `browserEnded` mark measures no `mb`.
+ */
+const measuredOverLimit = (diagnostics: unknown): boolean => marksOf(diagnostics).some((mark) => mark.event === "browserEnded" && typeof mark.mb === "number");
 
 /** Whether the page caused the failure this answer body reports. A body that does not say so is the box's fault. PURE. */
 export function causedByPage(body: unknown): boolean {
   const { fault, diagnostics } = fieldsOf(body);
   if (fault === PAGE_FAULT.STRUCTURE_SWEEPS_SKIPPED) return heldByModal(diagnostics);
+  if (fault === PAGE_FAULT.RENDERER_OVER_LIMIT) return measuredOverLimit(diagnostics);
   return ALWAYS_THE_PAGES.includes(fault);
 }

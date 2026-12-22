@@ -7,8 +7,15 @@ import { PAGE_FAULT, causedByPage } from "./page-faults.ts";
 const selfCheck = (behindModal: unknown) => ({ event: "structureSelfCheck", checked: true, hasStructure: true, structureFound: 0, behindModal });
 const skipped = (...diagnostics: unknown[]) => ({ error: "the structure is empty", fault: "structure-sweeps-skipped", diagnostics });
 
-test("a JavaScript dialog, a renderer over its limit and an ending on the error page are the page's", () => {
-  for (const fault of ["page-js-dialog", "renderer-over-limit", "ended-on-error-page"]) assert.equal(causedByPage({ fault }), true, fault);
+test("a JavaScript dialog and an ending on the error page are the page's", () => {
+  for (const fault of ["page-js-dialog", "ended-on-error-page"]) assert.equal(causedByPage({ fault }), true, fault);
+});
+
+test("a renderer over its limit is the page's when a process was measured over it, and the box's when its memory could not be read", () => {
+  const ended = (mark: Record<string, unknown>) => ({ fault: "renderer-over-limit", diagnostics: [{ event: "browserEnded", ...mark }] });
+  assert.equal(causedByPage(ended({ why: "a browser process is over the memory limit", mb: 5300, limitMb: 2048 })), true);
+  assert.equal(causedByPage(ended({ why: "the browser's memory could not be read", error: "timeout", ticks: 3 })), false);
+  assert.equal(causedByPage({ fault: "renderer-over-limit" }), false);
 });
 
 test("skipped structure sweeps are the page's when a modal dialog held a heading or a link of it", () => {
