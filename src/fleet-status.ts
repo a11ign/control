@@ -69,6 +69,7 @@ import { normaliseMac } from "./fleet-discover.ts";
 // #3242: where each worker is and whether it is on, from the switch's read-only SNMP. Never throws.
 import { readSwitchLive } from "./fleet-switch.ts";
 import { main as fleetCli, realDeps as fleetCliDeps } from "./fleet-jobs/cli.ts";
+import { exitWhenFlushed } from "./fleet-jobs/exit.ts";
 import { readSinceLive, sinceReport, sinceReportLines } from "./fleet-since.ts";
 import type { SinceRead } from "./fleet-since.ts";
 import { parseTrials, readTrialsCommand, trialLines, trialStatuses } from "./fleet-trials.ts";
@@ -1540,7 +1541,7 @@ async function main() {
     const warming = warmingAdvice(status.rows);
     if (warming) process.stdout.write(warming);
   }
-  process.exit(exitCodeOf(status));
+  await exitWhenFlushed(exitCodeOf(status));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();
