@@ -1561,6 +1561,20 @@
           Refusing to run: drift_excluded must list inventory worker names ({{ groups['a11y_workers'] | join(', ') }}).
           It is set by lab:job from what it read of the fleet against deploy-pins.json, never by hand.
 
+    # A PARKED BOX (A11-825) IS OUT OF THE FLEET BY NAME TOO, unlike an `a11y_capture: false` one: it has no power or cable, or is behind the manifest.
+    # `lab-job.ts` refuses it before any wake; this is the same refusal for a run of the playbook itself.
+    - name: No named worker is parked
+      vars:
+        lab_named_parked: >-
+          {{ (([worker] if worker is defined else []) + (workers | default('') | string | split(',') | map('trim') | list))
+             | intersect(groups['a11y_workers'] | map('extract', hostvars) | selectattr('a11y_parked', 'defined')
+                         | map(attribute='inventory_hostname') | list) }}
+      ansible.builtin.assert:
+        that:
+          - lab_named_parked | length == 0
+        fail_msg: >-
+          Refusing to run: {% for name in lab_named_parked %}{{ name }} is parked, {{ hostvars[name].a11y_parked }}. {% endfor %}
+
     - name: Which enrolled workers take captured cases
       ansible.builtin.set_fact:
         lab_capture_hosts: >-

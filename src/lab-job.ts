@@ -296,9 +296,13 @@ export function neededWorkers(demand: { fleet: boolean; selectable: boolean; nam
     if (missing.length || !wanted.length) {
       return { refusal: `REFUSING: ${wanted.length ? `${missing.join(", ")} not in the inventory (${names.join(", ")})` : "that names no worker"}` };
     }
-    return { needed: fleet.filter((w) => wanted.includes(w.name)), selected: true, refusal: null };
+    const needed = fleet.filter((w) => wanted.includes(w.name));
+    // A parked box is out of the fleet by name too: `wake.yml -l` and `fleet:wake -- <box>` are how it is tested after the physical check.
+    const { skipped } = leaveOutParked(needed);
+    if (skipped.length) return { refusal: `REFUSING: ${skipped.join("; ")}` };
+    return { needed, selected: true, refusal: null };
   };
-  // A parked box (A11-825) is out of the whole fleet and out of a count, as `lab-job.yml`'s `lab_capture_hosts` leaves it out; a NAME is still the operator's say.
+  // A parked box (A11-825) is out of the whole fleet and out of a count, as `lab-job.yml`'s `lab_capture_hosts` leaves it out, and refused when named.
   const { usable } = leaveOutParked(fleet);
   if (demand.named && vars.worker !== undefined) return pick([vars.worker]);
   if (demand.selectable && vars.workers !== undefined) {

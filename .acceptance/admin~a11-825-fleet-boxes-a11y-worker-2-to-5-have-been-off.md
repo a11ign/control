@@ -1,4 +1,4 @@
-A11-825 (https://linear.app/a11ign/issue/A11-825/fleet-boxes-a11y-worker-2-to-5-have-been-off-the-network-for-days-wake): a box that does not wake can be parked. `ansible/park.yml` writes `a11y_parked: "<date>: <reason>"` on the worker; a parked box leaves `boxAlerts` for a new `parked` list, is not woken unless named, and is never taken by `ready` or a count.
+A11-825 (https://linear.app/a11ign/issue/A11-825/fleet-boxes-a11y-worker-2-to-5-have-been-off-the-network-for-days-wake): a box that does not wake can be parked. `ansible/park.yml` writes `a11y_parked: "<date>: <reason>"` on the worker; a parked box leaves `boxAlerts` for a new `parked` list, is not woken unless named, is never taken by `ready` or a count, and a fleet, facts or lab job naming it is refused.
 
 Acceptance:
 

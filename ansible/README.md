@@ -220,7 +220,7 @@ ansible-playbook park.yml -e box=a11y-worker-2 -e state=ready
 
 A parked box stays in the inventory (`a11y_parked: "<date>: <reason>"`, written only by `park.yml`). `fleet:status` says it once,
 `fleet status --json` lists it under `parked` and not `boxAlerts`, the sweep, `fleet:wake` with no names and `fleet:converge` do not wake it,
-and no fleet or lab job takes it by `ready` or a count. A fleet or facts job that names it is refused with the reason. `wake.yml -l` and
+and no fleet or lab job takes it by `ready` or a count. A fleet, facts or lab job that names it is refused with the reason. `wake.yml -l` and
 `fleet:wake -- <box>` still work. The deploy, provision and patch gates are unchanged: `--allow-offline=<box>` stays a deliberate act.
 
 Four prerequisites, **all enforced and read back** (#3230), and each fails the play for the worker, by name:

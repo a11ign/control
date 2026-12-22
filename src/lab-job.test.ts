@@ -1522,17 +1522,23 @@ test("#3919: only ONE leading `--` is the package manager's", () => {
   assert.deepEqual(withoutLeadingSeparator([]), []);
 });
 
-test("A11-825 (rendered): a parked host is absent from the fleet list and from a count, and can still be named",
+test("A11-825 (rendered): a parked host is absent from the fleet list and from a count, and is refused when named",
   { skip: HAS_ANSIBLE ? undefined : NO_ANSIBLE }, () => {
     const hosts = { "a11y-worker-a": ['a11y_parked: "2026-12-22: no answer"'], "a11y-worker-b": [], "a11y-worker-c": [] };
     const whole = runPool(hosts);
     assert.equal(whole.status, 0, whole.output);
     assert.equal(whole.fleet, "http://192.0.2.11:8765,http://192.0.2.12:8765");
     assert.deepEqual(runPool(hosts, ["-e", "workers=1"]).selected, ["a11y-worker-b"]);
-    assert.deepEqual(runPool(hosts, ["-e", "workers=a11y-worker-a"]).selected, ["a11y-worker-a"]);
+    for (const named of ["workers=a11y-worker-b,a11y-worker-a", "worker=a11y-worker-a"]) {
+      const run = runPool(hosts, ["-e", named]);
+      assert.notEqual(run.status, 0, `${named} was accepted`);
+      assert.match(run.output, /a11y-worker-a is parked, 2026-12-22: no answer/);
+      assert.equal(run.fleet, null);
+    }
+    assert.deepEqual(runPool(hosts, ["-e", "worker=a11y-worker-b"]).selected, ["a11y-worker-b", "a11y-worker-c"]);
   });
 
-test("A11-825: lab:job wakes no parked box for the whole fleet or a count, and does for a box named", () => {
+test("A11-825: lab:job wakes no parked box for the whole fleet or a count, and refuses one that is named", () => {
   const parked = { since: "2026-12-22", reason: "no answer" };
   const fleet = [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765", parked }, { name: "a11y-worker-3", url: "http://192.0.2.3:8765" }];
   const demand = { fleet: true, selectable: true, named: true };
@@ -1543,6 +1549,9 @@ test("A11-825: lab:job wakes no parked box for the whole fleet or a count, and d
   assert.deepEqual(names({}), ["a11y-worker-3"]);
   assert.deepEqual(names({ workers: "1" }), ["a11y-worker-3"]);
   assert.equal(names({ workers: "2" }), "REFUSING: -e workers=2 against a fleet of 1");
-  assert.deepEqual(names({ worker: "a11y-worker-2" }), ["a11y-worker-2"]);
+  const refused = "REFUSING: a11y-worker-2  parked since 2026-12-22: no answer";
+  assert.equal(names({ worker: "a11y-worker-2" }), refused);
+  assert.equal(names({ workers: "a11y-worker-3,a11y-worker-2" }), refused);
+  assert.deepEqual(names({ worker: "a11y-worker-3" }), ["a11y-worker-3"]);
   assert.deepEqual(neededWorkers(demand, {}, fleet.slice(0, 1)), { refusal: "REFUSING: every box in the fleet is parked: a11y-worker-2  parked since 2026-12-22: no answer" });
 });
