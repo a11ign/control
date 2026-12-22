@@ -138,7 +138,10 @@ test("a play is running: the tree is left alone and that is not a failure; syste
   assert.equal(box.follow().status, 1);
   assert.equal(box.head(), old);
   assert.equal(box.state().failure?.step, "plays");
-  assert.match(box.calls("systemctl")[0]!, /--state=running,activating,deactivating,reloading /, "a finished play is `active (exited)`, which is not in flight");
+  const asked = box.calls("systemctl")[0]!;
+  assert.match(asked, /--state=running,activating,deactivating,reloading /, "a finished play is `active (exited)`, which is not in flight");
+  assert.deepEqual(asked.split(" ").filter((word) => word.endsWith(".service")), LAUNCHABLE_PLAYBOOK_NAMES.map((name) => `a11y-fleet-${name}.service`),
+    "by the unit names the launcher gives them: systemd says nothing about a name it does not know");
 }));
 
 test("a play that starts while the packages install stops the move", () => inSandbox((box) => {

@@ -22,6 +22,12 @@ const linesOf = (unit: string): string[] =>
   readFileSync(new URL(unit, UNIT_FILES), "utf8").split("\n").filter((line) => !line.startsWith("#")).join("\n").replace(/\s*\\\n\s*/g, " ").split("\n");
 const valuesOf = (unit: string, key: string): string[] => linesOf(unit).filter((line) => line.startsWith(`${key}=`)).map((line) => line.slice(key.length + 1));
 
+function onlyStepOf(unit: string): string {
+  const steps = valuesOf(unit, "ExecStartPre");
+  assert.equal(steps.length, 1, `${unit} has one step before its program`);
+  return steps[0]!;
+}
+
 /** Run a unit's step in the sandbox: its shell and its words, with this machine's node (which needs no loader) and the sandbox's checkout for the control machine's. */
 function runStep(box: Sandbox, step: string) {
   const script = /^-?\/bin\/sh -c '([^']*)'$/.exec(step)?.[1];
@@ -31,21 +37,20 @@ function runStep(box: Sandbox, step: string) {
 }
 
 for (const { unit, stops } of FOLLOWERS) {
-  test(`${unit}: its one ExecStartPre brings the tree to main with its packages, and a failed install ${stops ? "stops the unit" : "does not stop it"}`, () => inSandbox((box) => {
-    const steps = valuesOf(unit, "ExecStartPre");
-    assert.equal(steps.length, 1);
-    assert.equal(steps[0]!.startsWith("-"), !stops);
-
+  test(`${unit}: its one ExecStartPre brings the tree to main with its packages`, () => inSandbox((box) => {
     const next = box.commit(box.origin, { "pnpm-lock.yaml": lockfile(2) });
-    const moved = runStep(box, steps[0]!);
-    assert.equal(moved.status, 0, moved.stderr);
+    const step = runStep(box, onlyStepOf(unit));
+    assert.equal(step.status, 0, step.stderr);
     assert.deepEqual([box.head(), box.packages()], [next, lockfile(2)]);
+  }));
 
-    box.commit(box.origin, { "pnpm-lock.yaml": lockfile(3) });
+  test(`${unit}: a failed install keeps the old tree and packages, and ${stops ? "stops the unit" : "does not stop it"}`, () => inSandbox((box) => {
+    const old = box.head();
+    box.commit(box.origin, { "pnpm-lock.yaml": lockfile(2) });
     box.installs({ fails: true });
-    box.forgetFetch();
-    assert.equal(runStep(box, steps[0]!).status, 1, "the step says that it failed, and the `-` decides what that means");
-    assert.deepEqual([box.head(), box.packages()], [next, lockfile(2)]);
+    assert.equal(runStep(box, onlyStepOf(unit)).status, 1, "the step says that it failed, and the `-` decides what that means");
+    assert.equal(onlyStepOf(unit).startsWith("-"), !stops);
+    assert.deepEqual([box.head(), box.packages()], [old, lockfile(1)]);
   }));
 
   test(`${unit}: systemd makes the state folder the program writes to`, () => {

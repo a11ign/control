@@ -21,7 +21,8 @@ ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.m
 # `a11y-fleet-auto-off.service`'s: a refresh that failed (GitHub unreachable, packages that do not install, a checkout that cannot fast-forward) must not let the check
 # run against the manifest the fleet may have just left, because a record made from the wrong contract is worse than no record. The unit FAILS instead (`systemctl
 # --failed` shows it), writes nothing, and the mirror ages: two hours later `incident:fleet-drift` reads `cannot-ask`. While a play runs the step exits 0 and leaves the
-# checkout alone (Ansible loads task files lazily). The tree is then as old as the play at most, because auto-off's tick follows `main` every ten seconds until it starts.
+# checkout alone (Ansible loads task files lazily). That run compares with
+# the manifest the tree holds: auto-off's tick follows `main` every ten seconds, so it is normally as old as the play, and older only when a follow had failed before it.
 # The follow program's state file, outside every checkout: which commit `/root/control` is on, since when it is behind, and what failed.
 StateDirectory=a11y-checkout-follow
 ExecStartPre=/bin/sh -c 'exec /usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/checkout-follow/follow.ts'
