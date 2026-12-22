@@ -2,16 +2,17 @@
  * THE CONTROL PLANE'S UPLOAD DOORS ARE CLOSED WITHOUT DELETING ANYTHING OR KILLING AN UNKNOWN PROGRAM (A11-826).
  *
  * The scripts are taken out of `ansible/close-upload-services.yml` with `python3 -I`, as `nvda-relay-listener.test.ts` does, and RUN: the one that names what holds
- * 8100 against a fake `ss` and process table, and the outside probe against real loopback ports.
+ * 8100 against a fake `ss` and process table, and the outside probe against real loopback ports. The whole play also runs, against a fake control plane, to show
+ * that nothing on it is deleted.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -102,12 +103,6 @@ test("the only remote group is the control plane, and nothing is delegated anywh
   assert.deepEqual([...new Set(TASKS.map((task) => task.delegate_to).filter(Boolean))], ["localhost"]);
 });
 
-test("the play deletes nothing: no task is `state: absent` or runs a removing command", () => {
-  const text = JSON.stringify(TASKS);
-  assert.doesNotMatch(text, /"state":"absent"/);
-  assert.doesNotMatch(text, /\b(rm|unlink|shred|apt|apt-get|dpkg --(remove|purge))\b|ansible\.builtin\.(apt|package|file)"/);
-});
-
 test("8099's service is only ever read: `systemctl show`, never stopped, started or restarted", () => {
   const naming = TASKS.filter((task) => !task.block && JSON.stringify(task).includes("a11y-bootstrap") && !task["ansible.builtin.assert"]);
   assert.equal(naming.length, 2, "positive control: the two reads of its MainPID are found");
@@ -181,4 +176,109 @@ test("the verdict fails on any one difference", { skip: NO_ANSIBLE }, () => {
     assert.equal(verdict.passed, false, name);
     assert.match(verdict.said, /not in the state this play promises/, `${name}: ${verdict.said}`);
   }
+});
+
+/** Every file under `root`, by its path there, with its content: a deletion, a move or a rewrite changes it. */
+function filesUnder(root: string): Record<string, string> {
+  const entries = readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory());
+  return Object.fromEntries(entries.map((entry) => join(entry.parentPath, entry.name)).sort()
+    .map((path) => [relative(root, path), readFileSync(path, "utf8")]));
+}
+
+const script = (path: string, body: string) => {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+};
+
+/** `systemctl`, `ss`, `kill` and the package tools of a control plane that serves everything, each call written to `$FAKE/calls`. */
+function writeFakeCommands(bin: string, uploadPort: number) {
+  const record = 'echo "${0##*/} $*" >>"$FAKE/calls"';
+  script(join(bin, "systemctl"), `${record}
+verb=""; units=""
+for argument in "$@"; do
+  case "$argument" in -*) ;; *) if [ -z "$verb" ]; then verb=$argument; else units="$units $argument"; fi ;; esac
+done
+case "$*" in *MainPID*) echo 24051; exit 0 ;; esac
+for unit in $units; do
+  unit=\${unit%.service}
+  case "$verb" in
+    show) printf 'Id=%s.service\\nLoadState=loaded\\nUnitFileState=enabled\\n' "$unit"
+      if [ -e "$FAKE/stopped-$unit" ]; then echo ActiveState=inactive; else echo ActiveState=active; fi ;;
+    is-enabled) if [ -e "$FAKE/disabled-$unit" ]; then echo disabled; else echo enabled; fi ;;
+    is-active) if [ -e "$FAKE/stopped-$unit" ]; then echo inactive; else echo active; fi ;;
+    stop) : >"$FAKE/stopped-$unit" ;;
+    disable) : >"$FAKE/disabled-$unit" ;;
+  esac
+done`);
+  script(join(bin, "ss"), `${record}
+case "$1 $2" in "-Hltnp sport = :${uploadPort}") echo '${listener(13361).trim()}' ;; esac`);
+  script(join(bin, "dpkg-query"), `${record}\nprintf installed`);
+  for (const name of ["kill", "apt", "apt-get", "dpkg"]) script(join(bin, name), record);
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  const port = await listen(server);
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/**
+ * A copy of the play under `root`, beside a fake plane that serves everything. The only edits are where the play looks: each kept file's directory is moved under
+ * `root`, and each port is one this test owns or knows to be closed, so a task that deleted a kept file would delete the copy.
+ */
+async function buildFakePlane(root: string, webPort: number) {
+  const [plane, bin, fake, ansible] = ["plane", "bin", "fake", "ansible"].map((name) => join(root, name)) as [string, string, string, string];
+  for (const directory of [bin, join(fake, "13361"), join(ansible, "tasks")]) mkdirSync(directory, { recursive: true });
+  for (const file of KEPT) {
+    mkdirSync(dirname(join(plane, file)), { recursive: true });
+    writeFileSync(join(plane, file), `the control plane's ${file}\n`);
+  }
+  writeFileSync(join(fake, "13361", "cmdline"), ["python3", `${plane}/root/upload.py`].map((argument) => `${argument}\0`).join(""));
+  const ports: Record<string, number> = { 139: await freePort(), 445: await freePort(), 8100: await freePort(), 8099: webPort };
+  writeFakeCommands(bin, ports["8100"]!);
+  const moved = readFileSync(PLAY_PATH, "utf8")
+    .replace(/\/(etc\/samba|root|srv\/upload|tmp\/uploads)(?![\w-])/g, (directory) => `${plane}${directory}`)
+    .replace(/\b(139|445|8100|8099)\b/g, (port) => String(ports[port]));
+  writeFileSync(join(ansible, "play.yml"), moved);
+  cpSync(join(dirname(PLAY_PATH), "tasks"), join(ansible, "tasks"), { recursive: true });
+  writeFileSync(join(ansible, "inventory.yml"), JSON.stringify({ all: { children: { a11y_control: { hosts: {
+    "fake-plane": { ansible_host: "127.0.0.1", ansible_connection: "local", ansible_python_interpreter: "{{ ansible_playbook_python }}" },
+  } } } } }));
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE: fake, PROC_ROOT: fake, A11Y_PVE_KEY: "unused", ANSIBLE_HOME: join(root, "home") };
+  return { plane, ansible, env, callLog: join(fake, "calls") };
+}
+
+/** The whole play, run by ansible on this machine against that fake plane. */
+async function runPlayOnFakePlane() {
+  const root = mkdtempSync(join(tmpdir(), "close-upload-plane-"));
+  const web = createHttpServer((_request, response) => response.end("ok"));
+  try {
+    const { plane, ansible, env, callLog } = await buildFakePlane(root, await listen(web));
+    const before = filesUnder(plane);
+    const run = await promisify(execFile)("ansible-playbook", ["-i", "inventory.yml", "play.yml"], { cwd: ansible, env })
+      .then(({ stdout }) => ({ passed: true, said: stdout }), (error) => ({ passed: false, said: `${error.stdout}${error.stderr}` }));
+    const calls = existsSync(callLog) ? readFileSync(callLog, "utf8").trim().split("\n") : [];
+    return { ...run, before, after: filesUnder(plane), calls };
+  } finally {
+    web.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("run whole against a fake control plane, the play closes the services and deletes nothing", { skip: NO_ANSIBLE }, async () => {
+  const run = await runPlayOnFakePlane();
+  assert.deepEqual(run.after, run.before, run.said);
+  assert.equal(Object.keys(run.before).length, KEPT.length, "positive control: the fake plane holds the kept files");
+  assert.equal(run.passed, true, run.said);
+  assert.ok(run.calls.includes("kill -TERM 13361"), `positive control: the fakes were the commands run: ${run.calls.join("; ")}`);
+  assert.deepEqual(run.calls.filter((call) => /^(apt|apt-get|dpkg) |^systemctl (mask|revert|edit|link)\b/.test(call)), []);
+});
+
+// The run above cannot see a package removed through `apt` or `package`, which go to this machine's own package database and not to a command it can fake.
+test("the play uses no module that removes packages or files by itself", () => {
+  const modules = new Set(TASKS.flatMap((task) => Object.keys(task).filter((key) => key.startsWith("ansible."))));
+  const run = ["command", "shell", "systemd"];
+  const read = ["assert", "debug", "include_tasks", "set_fact", "stat", "uri", "wait_for"];
+  assert.deepEqual([...modules].sort(), [...run, ...read].map((name) => `ansible.builtin.${name}`).sort());
 });
