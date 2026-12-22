@@ -18,7 +18,7 @@
   },
   "core": {
     "remote": "https://github.com/a11ign/a11ign.git",
-    "commit": "2e6d58551b7df2a6a79cf5532c2c1a310448dbff"
+    "commit": "684de51056d35dc9f649be9519662440c9146206"
   },
   "lab": {
     "path": "packages/lab",
