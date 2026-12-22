@@ -190,6 +190,8 @@ test("A11-205: where a box stands against the manifest is judged on the CurrentB
 test("A11-205: the plan names the manifest's target and marks the boxes that need a feature update or are above it", () => {
   const plan = patchPlan({ boxes: MIXED, limitFlag: undefined, apply: false, target: TARGET }).join("\n");
   assert.ok(plan.includes(patchTargetLine(TARGET)));
+  // A11-830: the header states the play's batch rule; it cannot promise which batches will run.
+  assert.match(plan.split("\n")[0], /one box first, then the rest together if every box is on the manifest's Windows build, otherwise one at a time:$/);
   assert.match(plan, new RegExp(`target: Windows ${TARGET.release} ${TARGET.build.replace(/\./g, "\\.")} \\(${TARGET.kb}\\), from deploy-pins\\.json`));
   assert.match(plan, /a11y-worker-2\s+would upgrade\s+\[10\.0\.22631\] \(a feature update first\)/);
   assert.match(plan, /a11y-worker-10\s+would upgrade\s+\[10\.0\.\d+\] \(ABOVE the manifest: refused, never rolled back\)/);

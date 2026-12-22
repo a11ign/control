@@ -13,7 +13,7 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/r
 Environment=ANSIBLE_CONFIG=ansible.cfg
 # Control's own checkout, the one `a11y-fleet-auto-off.service` runs from. The playbook writes `runs/fleet-freeze-last-run.json` relative to itself.
 WorkingDirectory=/root/control/ansible
-# NOT WHILE A PLAY THAT MOVES A BOX IS RUNNING. The deliberate upgrade lifts the Windows levers on one box at a time and re-freezes in `always:`; a freeze that
+# NOT WHILE A PLAY THAT MOVES A BOX IS RUNNING. The deliberate upgrade lifts a box's Windows levers and re-freezes in `always:`; a freeze that
 # landed in the middle would put the levers back under its feet. `ExecCondition` skips the day (exit 1 is "condition false", not a failure) and the next firing
 # is the retry. `--remain-after-exit` keeps a finished transient unit loaded, so it is `list-units --state=running,...` that is asked, as the follow-main step
 # of `a11y-fleet-auto-off.service` asks it. An unreadable answer fails the condition (the play is assumed to be running).

@@ -32,7 +32,7 @@ credential-free call `fleet-wake.mjs`'s own CLI makes), and `./layer-checkouts`.
 
 Nothing on a fleet box upgrades by itself (Windows Update, the Edge updater, NVDA's update checks and the Store are all held off), and every box stays on the versions in `deploy-pins.json` until a person
 upgrades the whole fleet at once (the chairman, or the owner for the worker-code pins only, under the gate in [ADR 0001's 2026-12-17 amendment](docs/adr/0001-the-fleet-is-frozen-between-deliberate-upgrades.md#amendment-2026-12-17-a11-670-the-owner-moves-the-worker-code-pins)). To do that: edit `deploy-pins.json` in a pull request and merge it; read the plan with `pnpm run fleet:patch`; run `pnpm run fleet:patch -- --apply`. The run is
-`deploy.yml`, then `patch.yml` one box at a time (lift the Windows freeze, upgrade, freeze again in an `always:`), then a read of **every** box against the manifest; it stops at the first box that cannot be
+`deploy.yml`, then `patch.yml`, one box first and then the rest together if every box is on the manifest's Windows build, otherwise one at a time (lift the Windows freeze, upgrade, freeze again in an `always:`), then a read of **every** box against the manifest; it stops at the first box that cannot be
 upgraded, and names it. `pnpm run fleet:drift` is that read on its own (exit 3 on any difference), and it runs hourly on the control plane. The decision is
 [ADR 0001](docs/adr/0001-the-fleet-is-frozen-between-deliberate-upgrades.md); the steps, what stops a run and the two timers are in [`ansible/README.md`](ansible/README.md#deliberate-fleet-upgrade).
 

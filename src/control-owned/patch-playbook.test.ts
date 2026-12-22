@@ -4,9 +4,9 @@
  * ever been shown to accept the real playbook has not been shown to reject anything.
  *
  * Two kinds of test, and the split is deliberate:
- *   - STRUCTURE, read off the parsed playbook: serial, the busy refusal, `reboot: false`, the lift that opens the block
+ *   - STRUCTURE, read off the parsed playbook: the batches, the busy refusal, `reboot: false`, the lift that opens the block
  *     and the re-freeze that closes it in `always:` (A11-205). These always run.
- *   - BEHAVIOUR of the final verdict, run through the real `ansible-playbook` over a SYNTHETIC inventory of
+ *   - BEHAVIOUR of the verdicts, the batches and a failure inside a batch (A11-830), run through the real `ansible-playbook` over a SYNTHETIC inventory of
  *     local connections carrying invented readings. It reaches no worker. It needs Ansible installed, which
  *     the control plane always has; where it is absent the tests say so by name rather than pass.
  *
@@ -42,8 +42,14 @@ function parseYamlFile(path: string): Yaml {
 const PLAYS: Play[] = parseYamlFile(PATCH);
 const GUARD_PLAY: Play = PLAYS[0];
 const DAILY_FREEZE_PLAY: Play = PLAYS[1];
-const PATCH_PLAY: Play = PLAYS[2];
-const VERDICT_PLAY: Play = PLAYS[3];
+const playWhere = (pick: (play: Play) => boolean): Play => {
+  const found = PLAYS.find(pick);
+  assert.ok(found, "patch.yml lost a play this file pins");
+  return found;
+};
+const BATCH_READ_PLAY: Play = playWhere((play) => JSON.stringify(play.tasks).includes("patch_batch_read"));
+const PATCH_PLAY: Play = playWhere((play) => "serial" in play);
+const VERDICT_PLAY: Play = playWhere((play) => (play.tags ?? []).includes("patch_verdict"));
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
 /** Every task in the play, flattened through block/rescue/always, in order. */
@@ -55,7 +61,14 @@ const tasksUsing = (play: Play, fqcn: string): Task[] => allTasks(play.tasks).fi
 
 // --- predicates, each exercised on the real playbook AND on a mutated copy ---------------------------------
 
-const targetsWorkersSerially = (play: Play): boolean => play.hosts === "a11y_workers" && play.serial === 1;
+const targetsWorkersInBatches = (play: Play): boolean =>
+  play.hosts === "a11y_workers" && /patch_batches/.test(String(play.serial)) && play.any_errors_fatal === true;
+
+/** A11-830: the re-freeze alone runs without `any_errors_fatal`, so one box's failed re-freeze cannot cut short another's. */
+const refreezeSurvivesOthers = (play: Play): boolean =>
+  play.tasks.find((task: Task) => Array.isArray(task.always))?.always.at(-1)?.["ansible.builtin.include_role"]?.apply?.any_errors_fatal === false;
+
+const forksOf = (config: string): number => Number(/^forks\s*=\s*(\d+)\s*$/m.exec(config)?.[1] ?? 5);
 
 /** A `uri` against the worker's /health, BEFORE the block that changes anything, that fails on busy. */
 function refusesOnBusyBeforeChanging(play: Play): boolean {
@@ -100,16 +113,26 @@ function liftsThenRefreezes(play: Play): boolean {
 /** The play moves no Windows Update value itself: the lift and the freeze are the role's one list, so the two cannot disagree about what "frozen" is. */
 const writesNoRegistryValue = (play: Play): boolean => tasksUsing(play, "ansible.windows.win_regedit").length === 0;
 
-test("parses as YAML, targets the workers group, and runs one box at a time", () => {
-  assert.ok(Array.isArray(PLAYS) && PLAYS.length === 4, "patch.yml is the zero-host guard, the daily-freeze guard, the patch play and the verdict play");
+test("parses as YAML, targets the workers group, and upgrades in the batches the pre-read chose", () => {
+  assert.deepEqual(PLAYS.slice(2), [BATCH_READ_PLAY, PATCH_PLAY, VERDICT_PLAY], "guards, then the batch read, the upgrade and the verdict");
+  assert.equal(PLAYS.length, 5);
   // A run matching no worker exits 0 having patched nothing; the guard play is what makes that a refusal.
   assert.equal(GUARD_PLAY.hosts, "localhost");
   assert.ok(allTasks(GUARD_PLAY.tasks).some((task) => task["ansible.builtin.include_tasks"] === "tasks/require-inventory-group.yml"));
-  assert.ok(targetsWorkersSerially(PATCH_PLAY));
+  assert.ok(targetsWorkersInBatches(PATCH_PLAY));
   // negative controls
-  assert.ok(!targetsWorkersSerially({ ...PATCH_PLAY, serial: 2 }), "serial 2 must not satisfy the predicate");
-  assert.ok(!targetsWorkersSerially({ ...PATCH_PLAY, serial: undefined }), "no serial must not satisfy it");
-  assert.ok(!targetsWorkersSerially({ ...PATCH_PLAY, hosts: "all" }), "another group must not satisfy it");
+  assert.ok(!targetsWorkersInBatches({ ...PATCH_PLAY, serial: 2 }), "a fixed batch size must not satisfy the predicate");
+  assert.ok(!targetsWorkersInBatches({ ...PATCH_PLAY, any_errors_fatal: false }), "a play that carries on past a refusal must not");
+  assert.ok(!targetsWorkersInBatches({ ...PATCH_PLAY, hosts: "all" }), "another group must not satisfy it");
+});
+
+test("A11-830: the re-freeze is exempt from any_errors_fatal, and forks lets a whole second batch run at once", () => {
+  assert.ok(refreezeSurvivesOthers(PATCH_PLAY));
+  const without = clone(PATCH_PLAY);
+  delete without.tasks.find((task: Task) => task.always).always.at(-1)["ansible.builtin.include_role"].apply;
+  assert.ok(!refreezeSurvivesOthers(without), "negative control");
+  assert.ok(forksOf(readFileSync(join(ANSIBLE, "ansible.cfg"), "utf8")) >= 15, "15 boxes is the largest fleet the budget test uses");
+  assert.ok(forksOf("[defaults]\n") < 15, "negative control: Ansible's own default of 5 would not do");
 });
 
 test("refuses a busy worker BEFORE anything changes, and an unanswered /health counts as busy", () => {
@@ -122,7 +145,7 @@ test("refuses a busy worker BEFORE anything changes, and an unanswered /health c
   checkAfter.tasks.push(busyCheck);
   assert.ok(!refusesOnBusyBeforeChanging(checkAfter), "a check AFTER the block is no refusal");
   const failsOpen = clone(PATCH_PLAY);
-  failsOpen.tasks[1].failed_when = "patch_worker_health.json.busy | default(false)";
+  failsOpen.tasks.find((task: Task) => moduleOf(task, "ansible.builtin.uri")).failed_when = "patch_worker_health.json.busy | default(false)";
   assert.ok(!refusesOnBusyBeforeChanging(failsOpen), "an unanswered /health must count as busy");
 });
 
@@ -199,15 +222,15 @@ const MANIFEST = JSON.parse(readFileSync(join(ANSIBLE, "../deploy-pins.json"), "
 const ON_MANIFEST = { Windows: MANIFEST.windows.build, Edge: MANIFEST.edge.version, NVDA: MANIFEST.nvda.version, Node: MANIFEST.node.version };
 
 /** Run `ansible-playbook` on `playbook` in a scratch directory over the given hosts' local connections. */
-function runLocal(opts: { playbook: string, hosts: Record<string, Record<string, unknown>>, extra?: Extra, tags?: string }):
+function runLocal(opts: { playbook: string, hosts: Record<string, Record<string, unknown>>, extra?: Extra, tags?: string, flags?: string[] }):
   { status: number | null, out: string, dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "patch-run-"));
   const inventory = join(dir, "inventory.json");
   const hosts = Object.fromEntries(Object.entries(opts.hosts).map(([name, vars]) => [name, { ansible_connection: "local", ...vars }]));
   writeFileSync(inventory, JSON.stringify({ a11y_workers: { hosts } }));
   const config = join(dir, "ansible.cfg");
-  writeFileSync(config, "[defaults]\nlocalhost_warning = False\n");
-  const argv = ["-i", inventory, opts.playbook, "-e", JSON.stringify(opts.extra ?? {}), ...(opts.tags ? ["--tags", opts.tags] : [])];
+  writeFileSync(config, "[defaults]\nlocalhost_warning = False\nforks = 20\n");
+  const argv = ["-i", inventory, opts.playbook, "-e", JSON.stringify(opts.extra ?? {}), ...(opts.tags ? ["--tags", opts.tags] : []), ...(opts.flags ?? [])];
   const run = spawnSync("ansible-playbook", argv, { cwd: dir, encoding: "utf8", env: { ...process.env, ANSIBLE_CONFIG: config, ANSIBLE_NOCOLOR: "1" } });
   return { status: run.status, out: `${run.stdout}\n${run.stderr}`, dir };
 }
@@ -519,7 +542,7 @@ test("A11-31: the steps that did not switch a box stay gone, read from the parse
 });
 
 test("A11-31: the removed-steps check sees each step when it is put back", () => {
-  const withTask = (task: Task): Play[] => { const plays = clone(PLAYS); plays[2].tasks.push(task); return plays; };
+  const withTask = (task: Task): Play[] => { const plays = clone(PLAYS); plays[PLAYS.indexOf(PATCH_PLAY)].tasks.push(task); return plays; };
   const usoClient = { name: "x", "ansible.windows.win_powershell": { script: "UsoClient.exe StartInstall" } };
   const bcd = { name: "x", "ansible.windows.win_powershell": { script: "bcdedit /enum all" } };
   const upgrades = { name: "x", "ansible.windows.win_updates": { category_names: ["Upgrades"], state: "installed" } };
@@ -530,10 +553,10 @@ test("A11-31: the removed-steps check sees each step when it is put back", () =>
     assert.equal(staleSteps(withTask(task)).length, 1, JSON.stringify(task));
   }
   const viaVar = clone(PLAYS);
-  viaVar[2].vars.patch_categories = [...viaVar[2].vars.patch_categories, "Upgrades"];
+  viaVar[PLAYS.indexOf(PATCH_PLAY)].vars.patch_categories = [...PATCH_PLAY.vars.patch_categories, "Upgrades"];
   assert.equal(staleSteps(viaVar).length, 1, "Upgrades back in patch_categories");
   const renamed = clone(PLAYS);
-  renamed[2].vars.patch_switch_pending = "{{ true }}";
+  renamed[PLAYS.indexOf(PATCH_PLAY)].vars.patch_switch_pending = "{{ true }}";
   assert.equal(staleSteps(renamed).length, 1, "the BCD wait's var");
   const named = { name: "UsoClient and bcdedit and Upgrades, mentioned only in the task name", "ansible.builtin.debug": { msg: "gone" } };
   assert.deepEqual(staleSteps(withTask(named)), [], "a name is not a step");
@@ -622,4 +645,179 @@ test("A11-205: the install files take their versions from the manifest: no Edge,
   const executable = readFileSync(PATCH, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
   assert.doesNotMatch(executable, new RegExp(`${MANIFEST.edge.version.replace(/\./g, "\\.")}|${MANIFEST.node.version.replace(/\./g, "\\.")}|${MANIFEST.nvda.version.replace(/\./g, "\\.")}`));
   assert.doesNotMatch(executable, /26300\.\d+|KB\d{6,8}/, "nor a Windows build or update");
+});
+
+// --- A11-830: one box first, then the rest together -------------------------------------------------------------------
+
+const SKIP_WITHOUT_ANSIBLE = { skip: HAVE_ANSIBLE ? false : NO_ANSIBLE };
+const FOUR_BOXES = ["a11y-worker-2", "a11y-worker-3", "a11y-worker-4", "a11y-worker-5"];
+/** A connection that is refused at once, which Ansible reports as UNREACHABLE: nothing listens on port 1. */
+const REFUSED = { ansible_host: "127.0.0.1", ansible_port: 1 };
+
+/** A module that answers as `win_powershell` does, with the given `output`, or fails when told to. */
+const FAKE_READ = `from ansible.module_utils.basic import AnsibleModule
+module = AnsibleModule(argument_spec={"build": {"type": "str"}}, supports_check_mode=True)
+if module.params["build"] == "fails":
+    module.fail_json(msg="no registry")
+module.exit_json(changed=False, output=[module.params["build"]])
+`;
+
+/** A play on the real `serial` that says who is in each batch. */
+const SAY_BATCHES: Play = { hosts: "a11y_workers", gather_facts: false, serial: PATCH_PLAY.serial,
+  tasks: [{ run_once: true, "ansible.builtin.debug": { msg: "BATCH={{ ansible_play_batch | join(',') }}" } }] };
+const batchesSaid = (out: string): string[] => [...out.matchAll(/BATCH=([a-z0-9,-]+)/g)].map((match) => match[1]);
+
+/** The real pre-read play, its registry read swapped for the stand-in, followed by the play that says the batches. */
+function batchesPlaybook(): string {
+  const read = clone(BATCH_READ_PLAY);
+  const task = read.tasks.find((candidate: Task) => candidate.register === "patch_batch_read");
+  delete task["ansible.windows.win_powershell"];
+  delete task.become;
+  task.fake_read = { build: "{{ fake_build }}" };
+  const playbook = scratchPlaybook([read, SAY_BATCHES]);
+  mkdirSync(join(playbook, "..", "library"));
+  writeFileSync(join(playbook, "..", "library", "fake_read.py"), FAKE_READ);
+  return playbook;
+}
+
+/** The batches the upgrade would take over four boxes reading the manifest's build, with `odd` changing one or more of them. */
+function batchesOf(odd: Record<string, Record<string, unknown>> = {}, flags: string[] = []): string[] {
+  const hosts = Object.fromEntries(FOUR_BOXES.map((name) => [name, { fake_build: MANIFEST.windows.build, ...odd[name] }]));
+  const run = runLocal({ playbook: batchesPlaybook(), hosts, flags });
+  assert.equal(run.status, 0, run.out);
+  return batchesSaid(run.out);
+}
+const ONE_THEN_THE_REST = ["a11y-worker-2", "a11y-worker-3,a11y-worker-4,a11y-worker-5"];
+const ONE_AT_A_TIME = FOUR_BOXES;
+
+test("A11-830: every box on the manifest's build: one box, then the rest together", SKIP_WITHOUT_ANSIBLE, () => {
+  assert.deepEqual(batchesOf(), ONE_THEN_THE_REST);
+});
+
+test("A11-830: a box on another build, unreadable or unreachable keeps the whole run at one at a time", SKIP_WITHOUT_ANSIBLE, () => {
+  const lastBox = (vars: Record<string, unknown>) => batchesOf({ "a11y-worker-5": vars });
+  assert.deepEqual(lastBox({ fake_build: `${BUILD_NUMBER}.${BUILD_UBR - 1}` }), ONE_AT_A_TIME, "a revision behind");
+  assert.deepEqual(lastBox({ fake_build: "fails" }), ONE_AT_A_TIME, "a read that failed");
+  assert.deepEqual(lastBox({ fake_build: "" }), ONE_AT_A_TIME, "a read that answered nothing");
+  assert.deepEqual(lastBox({ ansible_connection: "ssh", ...REFUSED }), ONE_AT_A_TIME, "unreachable, and still in the run for the busy check to refuse");
+});
+
+test("A11-830: --limit is judged on the boxes it names; with no pre-read the run is one at a time", SKIP_WITHOUT_ANSIBLE, () => {
+  const behind = { "a11y-worker-5": { fake_build: "22631.6199" } };
+  assert.deepEqual(batchesOf(behind, ["--limit", FOUR_BOXES.slice(0, 3).join(",")]), ["a11y-worker-2", "a11y-worker-3,a11y-worker-4"]);
+  const run = runLocal({ playbook: scratchPlaybook([SAY_BATCHES]), hosts: Object.fromEntries(FOUR_BOXES.map((name) => [name, {}])) });
+  assert.deepEqual(batchesSaid(run.out), ONE_AT_A_TIME, run.out);
+});
+
+// --- a failure inside a batch: every reachable box still reaches its re-freeze ----------------------------------------
+
+/** Unreachable for this one task when `condition` holds: the task's own vars outrank the inventory's `local`. */
+const unreachableWhen = (condition: string): Task => ({ "ansible.builtin.command": "true", changed_when: false,
+  vars: { ansible_connection: `{{ 'ssh' if (${condition}) else 'local' }}` } });
+const logLine = (word: string): Task => ({ "ansible.builtin.shell": `echo "{{ inventory_hostname }} ${word}" >> {{ log }}`, changed_when: false });
+const failWhen = (condition: string): Task => ({ "ansible.builtin.fail": { msg: "stand-in failure" }, when: condition });
+
+/** A stand-in role: `freeze.yml` logs the lift and the COMPLETED re-freeze, `work.yml` is the install with a nested `always:` as `edge-version.yml` has. */
+function standInRole(playbook: string): void {
+  const tasks = join(playbook, "..", "roles", "worker", "tasks");
+  mkdirSync(tasks, { recursive: true });
+  const refreezing = (at: string) => `not worker_freeze_lift_windows and fail_at | default('') == '${at}'`;
+  writeFileSync(join(tasks, "freeze.yml"), JSON.stringify([
+    failWhen(refreezing("refreeze")), unreachableWhen(refreezing("refreeze-unreachable")),
+    { "ansible.builtin.command": "sleep 1", changed_when: false },
+    logLine("{{ 'lifted' if worker_freeze_lift_windows else 'refrozen' }}")]));
+  writeFileSync(join(tasks, "work.yml"), JSON.stringify([
+    failWhen("fail_at | default('') == 'install'"), unreachableWhen("fail_at | default('') == 'install-unreachable'"),
+    { block: [failWhen("fail_at | default('') == 'nested'")], always: [logLine("nested-always")] }]));
+}
+
+/** The batches the pre-read chooses when every box is on the manifest, set as a FACT as it is there: `serial` does not see an inventory variable. */
+const ALL_ON_MANIFEST_BATCHES: Play = { hosts: "a11y_workers", gather_facts: false,
+  tasks: [{ "ansible.builtin.set_fact": { patch_batches: "{{ [1, '100%'] }}" } }] };
+
+/** The real play's `any_errors_fatal`, lift and re-freeze over the stand-in role, in batches of one then the rest, box 4 of 5 failing at `failAt`. */
+function failureInBatch(failAt: string, refreeze: Task): { status: number | null, out: string, refrozen: string[] } {
+  const block = PATCH_PLAY.tasks.find((task: Task) => Array.isArray(task.block));
+  const playbook = scratchPlaybook([ALL_ON_MANIFEST_BATCHES, { hosts: "a11y_workers", gather_facts: false, serial: PATCH_PLAY.serial, any_errors_fatal: PATCH_PLAY.any_errors_fatal,
+    tasks: [{ block: [block.block[0], { "ansible.builtin.include_role": { name: "worker", tasks_from: "work.yml" } }], always: [refreeze] }] }]);
+  standInRole(playbook);
+  const log = join(playbook, "..", "log");
+  writeFileSync(log, "");
+  const hosts = Object.fromEntries([...FOUR_BOXES, "a11y-worker-6"].map((name) =>
+    [name, { log, ...REFUSED, ...(name === "a11y-worker-5" ? { fail_at: failAt } : {}) }]));
+  const run = runLocal({ playbook, hosts });
+  const refrozen = readFileSync(log, "utf8").split("\n").filter((line) => line.endsWith(" refrozen")).map((line) => line.split(" ")[0]).sort();
+  return { status: run.status, out: run.out, refrozen };
+}
+const THE_REFREEZE: Task = PATCH_PLAY.tasks.find((task: Task) => Array.isArray(task.always))?.always.at(-1);
+const OTHERS_AND_FIRST = ["a11y-worker-2", "a11y-worker-3", "a11y-worker-4", "a11y-worker-6"];
+
+for (const [failAt, failedBoxRefreezes] of [["install", true], ["nested", true], ["install-unreachable", false], ["refreeze", false], ["refreeze-unreachable", false]] as const) {
+  test(`A11-830: a box failing at ${failAt} inside a batch leaves every other box re-frozen, and the run fails`, SKIP_WITHOUT_ANSIBLE, () => {
+    const run = failureInBatch(failAt, THE_REFREEZE);
+    assert.notEqual(run.status, 0, run.out);
+    const expected = failedBoxRefreezes ? [...OTHERS_AND_FIRST, "a11y-worker-5"].sort() : OTHERS_AND_FIRST;
+    assert.deepEqual(run.refrozen, expected, run.out);
+  });
+}
+
+test("A11-830: negative control: without the re-freeze's `apply`, one box's failed re-freeze costs the others theirs", SKIP_WITHOUT_ANSIBLE, () => {
+  const bare = clone(THE_REFREEZE);
+  delete bare["ansible.builtin.include_role"].apply;
+  assert.deepEqual(failureInBatch("refreeze", bare).refrozen, ["a11y-worker-2"]);
+});
+
+// --- the first box gates the rest on the whole manifest --------------------------------------------------------------
+
+const taggedTask = (tag: string): Task => PATCH_PLAY.tasks.find((task: Task) => (task.tags ?? []).includes(tag));
+const EARLIER_BOXES_GATE = taggedTask("patch_earlier_boxes");
+const BOX_GATE = taggedTask("patch_box_manifest");
+const BOX_DONE = taggedTask("patch_box_done");
+
+/**
+ * The real play's two gates and done mark around a task that says a box has started. `first` changes what the first box reads back; `unreachableFirst` drops its
+ * connection after it started. Returns the boxes that started.
+ */
+function startedAfterFirstBox({ first = {}, flags = [], unreachableFirst = false, gates = [EARLIER_BOXES_GATE] }:
+  { first?: Record<string, string>, flags?: string[], unreachableFirst?: boolean, gates?: Task[] }): string[] {
+  const playbook = scratchPlaybook([ALL_ON_MANIFEST_BATCHES, { hosts: "a11y_workers", gather_facts: false, serial: PATCH_PLAY.serial,
+    any_errors_fatal: PATCH_PLAY.any_errors_fatal, vars: PATCH_PLAY.vars,
+    tasks: [...gates, { "ansible.builtin.debug": { msg: "STARTED={{ inventory_hostname }}" } },
+      unreachableWhen(`${unreachableFirst} and inventory_hostname == '${FOUR_BOXES[0]}'`), BOX_GATE, BOX_DONE] }]);
+  const hosts = Object.fromEntries(FOUR_BOXES.map((name, i) =>
+    [name, { ...REFUSED, patch_readback: i === 0 ? { ...ON_MANIFEST, ...first } : ON_MANIFEST }]));
+  const run = runLocal({ playbook, hosts, flags });
+  assert.match(run.out, /STARTED=a11y-worker-2/, run.out);
+  return [...run.out.matchAll(/STARTED=(a11y-worker-\d+)/g)].map((match) => match[1]).sort();
+}
+
+for (const field of ["Windows", "Edge", "NVDA", "Node"] as const) {
+  test(`A11-830: a first box that reads back a wrong ${field} stops the run before the second batch`, SKIP_WITHOUT_ANSIBLE, () => {
+    assert.deepEqual(startedAfterFirstBox({ first: { [field]: "unreadable" } }), FOUR_BOXES.slice(0, 1));
+  });
+}
+
+test("A11-830: a first box that becomes unreachable stops the run before the second batch", SKIP_WITHOUT_ANSIBLE, () => {
+  assert.deepEqual(startedAfterFirstBox({ unreachableFirst: true }), FOUR_BOXES.slice(0, 1));
+  assert.deepEqual(startedAfterFirstBox({ unreachableFirst: true, gates: [] }), FOUR_BOXES,
+    "negative control: `any_errors_fatal` alone starts the rest, which is why the play has its own gate");
+});
+
+test("A11-830: a first box that reads back the manifest lets the rest start, and --check judges no box's readback", SKIP_WITHOUT_ANSIBLE, () => {
+  assert.deepEqual(startedAfterFirstBox({}), FOUR_BOXES);
+  assert.deepEqual(startedAfterFirstBox({ first: { Edge: "0.0.0" }, flags: ["--check"] }), FOUR_BOXES);
+});
+
+test("A11-830: the earlier-boxes gate opens the upgrade, and the box's manifest verdict and done mark close it", () => {
+  assert.equal(PATCH_PLAY.tasks[0], EARLIER_BOXES_GATE);
+  assert.deepEqual(PATCH_PLAY.tasks.slice(-2), [BOX_GATE, BOX_DONE]);
+});
+
+// --- A11-830: the role files the upgrade includes now run on several boxes at once ----------------------------------
+
+const runsOnce = (tasks: Task[]): string[] => allTasks(tasks).filter((task) => task.run_once !== undefined).map((task) => String(task.name));
+
+test("A11-830: no role file the upgrade includes has a `run_once` task, which in a batch runs for the first box only", () => {
+  for (const file of UPGRADE_FILES) assert.deepEqual(runsOnce(parseYamlFile(join(ANSIBLE, "roles/worker/tasks", file))), [], file);
+  assert.deepEqual(runsOnce([{ block: [{ name: "x", run_once: true }] }]), ["x"], "negative control: found inside a block");
 });
