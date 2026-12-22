@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { main, realDeps } from "../fleet-jobs/cli.ts";
 import type { Deps, Transport } from "../fleet-jobs/cli.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
+import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { FACTS_STORE_VERSION } from "../fleet-jobs/types.ts";
 import { m720qFacts } from "./facts.fixture.ts";
 import { factsBoxes, factsCommand } from "./commands.ts";
@@ -256,5 +257,17 @@ test("an unknown fleet facts command prints usage", async () => {
   const r = route(t);
   assert.equal(await main(["facts", "wipe"], r.deps), 2);
   assert.match(r.err.join(""), /usage: fleet facts submit/);
+  t.done();
+});
+
+test("A11-834 a submitted facts job is in the lease queue at once, naming its boxes, and `--every-box` is not for it", () => {
+  const t = scratch();
+  t.beat();
+  const ledger = new LeaseLedger(join(t.dir, "ledger.json"), { now: () => NOW });
+  const result = remote(["submit"], t.deps({ label: "A11-283", boxes: { kind: "named", names: ["a11y-worker-3"] } }, { ledger }));
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(ledger.queued().map((w) => w.want), [{ named: ["a11y-worker-3"] }]);
+  const refused = remote(["submit"], t.deps({ label: "A11-283", boxes: { kind: "all" }, everyBox: true }, { ledger }));
+  assert.match(refused.stderr, /takes no everyBox/);
   t.done();
 });

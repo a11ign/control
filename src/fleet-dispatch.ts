@@ -26,7 +26,7 @@ import { pathToFileURL } from "node:url";
 
 import { CONTROL_PLANE_CHECKOUT_PATH } from "./control-plane-checkout.ts";
 import { sshToControlPlane } from "./control-plane-fleet.ts";
-import { probeWorker, wakeFailed, wakeFleet, wakeReportLine, type Probe, type WakeTarget } from "./fleet-wake.ts";
+import { probeWorker, wakeFailed, wakeFleet, wakeReportLine, type Probe, type WakeResult, type WakeTarget } from "./fleet-wake.ts";
 import { captureTimes, DEFAULT_CAPTURES_STATE_PATH, readCapturesState, type CapturesState } from "./fleet-watch.ts";
 
 /** `ready` is every ready box; a number is that many, the least loaded. */
@@ -36,7 +36,7 @@ export type PoolBox = { name: string; state: string };
 /** Captures in the last 24 h, by worker name. A name that is absent has NO reading, which is not zero. */
 export type Load = Record<string, number>;
 export type Choice =
-  | { chosen: string[]; short: boolean; notes: string[]; refusal: null }
+  | { chosen: string[]; short: boolean; notes: string[]; refusal: null; dropped?: WakeResult[] }
   | { chosen: null; short: false; notes: string[]; refusal: string };
 
 const WORKER_PORT = 8765;
@@ -131,7 +131,7 @@ export async function resolveDispatch({ request, pool }: { request: DispatchRequ
   const gone = results.filter(wakeFailed);
   if (!gone.length) return choice;
   const chosen = choice.chosen.filter((name) => !gone.some((result) => result.name === name));
-  return { chosen, refusal: null,
+  return { chosen, refusal: null, dropped: gone,
     short: request !== "ready" && chosen.length < request,
     notes: [...choice.notes, `Chosen, then did not come up when woken, so left out: ${gone.map((r) => wakeReportLine(r)).join("; ")}`] };
 }

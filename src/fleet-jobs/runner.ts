@@ -3,7 +3,7 @@ import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
 import { passesRefusal, planCaptures, planCases, planFacts, reassign } from "./plan.ts";
 import type { Availability, BoxClaims } from "./claims.ts";
-import type { BoxResolver, Choose } from "./boxes.ts";
+import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
 import { trialBoxRefusal } from "./trial.ts";
 import type { Trial } from "./trial.ts";
@@ -96,6 +96,20 @@ const entryError = (box: string, outcome: { facts: BoxFacts } | { error: string 
   if ("facts" in outcome) return notFiled === null ? null : `${box} was read but ${notFiled}`;
   return notFiled === null ? outcome.error : `${outcome.error}; ${notFiled}`;
 };
+
+/** What a queued job starts on: the boxes that woke, the ones that did not, and what to say of them. */
+type Start = { boxes: Box[]; dropped: DroppedBox[]; notes: string[] };
+
+/**
+ * Whether what other jobs hold can be why this job got no box. A named job waits only for a box of its own: a held box it did not name frees nothing it
+ * asked for, so a named box that did not wake fails it now.
+ */
+const holdsItBack = ({ boxes }: JobRequest, { excluded }: Availability): boolean =>
+  boxes.kind === "named" ? boxes.names.some((name) => excluded[name]) : Object.keys(excluded).length > 0;
+
+/** Short of ready boxes, a job waits for the held ones. A count short only because a chosen box did not wake runs on the rest. */
+const shortOfReadyBoxes = ({ boxes: asked }: JobRequest, { boxes, dropped, short }: Chosen): boolean =>
+  short && !(asked.kind === "count" && boxes.length + dropped.length >= asked.count);
 
 /** `trialBoxRefusal` of one box from its drift fields and its own `/health` reading. */
 function trialRefusalOf(box: string, fields: Record<string, string[]>, reading: BoxReading | null | undefined, trial: Trial): string | null {
@@ -195,33 +209,56 @@ export class Runner {
     const outcome = await this.boxesFor(request, standing);
     if ("wait" in outcome) return this.later(id);
     if ("fail" in outcome) return this.endUnstarted(request, "failed", outcome.fail);
-    const { boxes, notes } = outcome;
+    const { boxes, dropped, notes } = outcome;
     const names = boxes.map((b) => b.name);
+    // A box that did not wake is planned with the others and then left, so its work moves as a box's does that goes mid-job. A facts read cannot move.
+    const planned = isFactsJob(request) ? names : [...names, ...dropped.map((b) => b.name)];
     // A facts job's boxes are asleep until each read wakes it, so there is no `/health` to read at the start.
     const readings: Record<string, BoxReading | null> = isFactsJob(request) ? {} : Object.fromEntries(await Promise.all(boxes.map(async (box) => [box.name, await this.read(box)] as const)));
     const state: JobStateFile = {
-      version: request.version, state: "running", boxes: names, readings, dropped: [], notes,
-      captures: planOf(request, names), startedAt: this.iso(),
+      version: request.version, state: "running", boxes: planned, readings: { ...readings, ...Object.fromEntries(dropped.map((b) => [b.name, null])) },
+      dropped: dropped.map((b) => ({ box: b.name, reason: b.reason })), notes, captures: planOf(request, planned), startedAt: this.iso(),
     };
+    if (!isFactsJob(request)) for (const box of dropped) this.moveOff(request, state, box.name, names);
+    for (const box of dropped) this.d.log(`${id}: ${box.name} dropped: ${box.reason}`);
     this.d.store.writeState(id, state);
     this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released: new Set() });
   }
 
   /** In the queue, and not out of it by a wipe or a lapse: a job with no place joins again, keeping its time. Every `renewEveryMs` the place is renewed. */
-  private keepQueued(request: JobRequest): void {
+  private keepQueued(request: JobRequest, renew: boolean = this.renewDue): void {
     const { claims } = this.d;
     if (claims.place(request.id) === null) {
       // A lease with no waiter and no state is a take the service died after: it is this job's own, so it is let go and the job queues again.
       if (claims.holds(request.id)) claims.release(request.id);
       claims.enqueue(request);
-    } else if (this.renewDue) claims.renew(request.id, null);
+    } else if (renew) claims.renew(request.id, null);
+  }
+
+  /**
+   * The tick waits while `choose` boots its boxes, past the ledger's grace for a box that never comes up. Meanwhile a timer renews what the tick would
+   * have: every running job's lease and every queued job's place, or this job could not take its boxes and auto-off would not see the others.
+   */
+  private async whileRenewing<T>(work: () => Promise<T>): Promise<T> {
+    const renewing = setInterval(() => { this.renewRunning(); this.renewQueued(); }, this.d.renewEveryMs);
+    try { return await work(); } finally { clearInterval(renewing); }
+  }
+
+  private renewQueued(): void {
+    for (const id of this.d.store.list()) {
+      try {
+        if (this.d.store.readState(id) || this.d.store.isCancelled(id)) continue;
+        const request = this.d.store.readRequest(id);
+        if (request?.ok) this.keepQueued(request.value, true);
+      } catch (error) { this.d.log(`${id}: its place was not renewed, and will be tried again: ${(error as Error).message}`); }
+    }
   }
 
   /**
    * The boxes a queued job that holds the turn may start on, now, and they are TAKEN in the ledger: or `wait` (a take lost to a race, or the boxes
    * cannot be had yet), or `fail` with the reason (nothing holds a box that would free one, so waiting would be for ever).
    */
-  private async boxesFor(request: JobRequest, standing: Availability): Promise<{ boxes: Box[]; notes: string[] } | { wait: true } | { fail: string }> {
+  private async boxesFor(request: JobRequest, standing: Availability): Promise<Start | { wait: true } | { fail: string }> {
     // Before the drift read: a parked box may also carry an old difference, and "parked" is why it is refused (A11-825).
     const refused = await this.refusedAsParked(request);
     if (refused) return refused;
@@ -233,21 +270,28 @@ export class Runner {
     if (notTrial === null) return this.whenNoBoxChosen(request, true, "");
     const named = request.boxes.kind === "named" ? request.boxes.names.filter((name) => drifting[name]) : [];
     if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
-    const waitOr = (reason: string) => this.whenNoBoxChosen(request, held.length > 0, reason);
+    const waitOr = (reason: string) => this.whenNoBoxChosen(request, holdsItBack(request, standing), reason);
 
-    const choice = await this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting), ...notTrial]));
+    const choice = await this.whileRenewing(() => this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting), ...notTrial])));
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
     if ("refusal" in choice) return waitOr(choice.refusal);
-    const { boxes, short, notes } = choice.chosen;
-    if (short && held.length) return this.whenNoBoxChosen(request, true, "");
+    if (held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
+    return this.takeChosen(request, choice.chosen);
+  }
+
+  /** The chosen boxes, judged and TAKEN in the ledger, the ones that did not wake included: a named waiter takes exactly what it named. */
+  private async takeChosen(request: JobRequest, { boxes, dropped, notes }: Chosen): Promise<Start | { wait: true } | { fail: string }> {
     this.noBoxSince.delete(request.id);
     // The boxes `choose` woke are read now: a box that was asleep has no `/health` before it, and one that does not answer yet is waited for, not failed.
     const trialJudged = await this.trialJudgement(request, boxes);
     if (trialJudged) return trialJudged;
-    const refusal = passesRefusal(boxes.length, request.passes);
+    // Counted before the drop: losing a box at the wake does not fail a job, as losing one mid-job does not.
+    const refusal = passesRefusal(boxes.length + dropped.length, request.passes);
     if (refusal) return { fail: refusal };
-    if (!this.d.claims.take(request.id, boxes.map((b) => b.name)).claimed) return { wait: true };
-    return { boxes, notes };
+    const taken = isFactsJob(request) ? boxes : [...boxes, ...dropped];
+    if (!this.d.claims.take(request.id, taken.map((b) => b.name)).claimed) return { wait: true };
+    if (boxes.length >= request.passes) return { boxes, dropped, notes };
+    return { boxes, dropped, notes: [...notes, `${boxes.length} ${boxes.length === 1 ? "box" : "boxes"} came up for ${request.passes} passes, so two passes of a page can share a box`] };
   }
 
   /**
@@ -331,12 +375,12 @@ export class Runner {
   }
 
   /**
-   * `choose` wakes the boxes it names and refuses the whole job when one does not come up; a facts job wakes each box as it reads it, so a box that does
+   * `choose` wakes the boxes it names and drops one that does not come up; a facts job wakes each box as it reads it, so a box that does
    * not answer is its own entry. Null when the fleet cannot be read: the job stays queued.
    */
   private async chooseBoxes(request: JobRequest, excluded: ReadonlySet<string>): Promise<Choose | null> {
     try {
-      return isFactsJob(request) && request.boxes.kind === "named" ? await this.locateNamed(request.boxes.names) : await this.d.boxes.choose(request.boxes, excluded);
+      return isFactsJob(request) && request.boxes.kind === "named" ? await this.locateNamed(request.boxes.names) : await this.d.boxes.choose(request.boxes, excluded, request.everyBox);
     } catch (error) {
       this.d.log(`${request.id}: the fleet could not be read, so the job stays queued: ${(error as Error).message}`);
       return null;
@@ -358,7 +402,7 @@ export class Runner {
   private async locateNamed(names: string[]): Promise<Choose> {
     const { found, missing } = await this.d.boxes.locate(names);
     if (missing.length) return { refusal: `not in the inventory: ${missing.join(", ")}` };
-    return { chosen: { boxes: names.map((name) => found.find((box) => box.name === name)!), short: false, notes: [] } };
+    return { chosen: { boxes: names.map((name) => found.find((box) => box.name === name)!), dropped: [], short: false, notes: [] } };
   }
 
   private async read(box: Box): Promise<BoxReading | null> {

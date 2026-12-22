@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  HEALTH_TIMEOUT_MS, WAKE_DEADLINE_MS, PROOF_WINDOW_MS, DEFAULT_PROOF_PATH, magicPacket, probeWorker, wakeFleet,
+  HEALTH_TIMEOUT_MS, WAKE_DEADLINE_MS, PROOF_WINDOW_MS, DEFAULT_PROOF_PATH, magicPacket, wakeProofDelta, probeWorker, wakeFleet,
   wakeReportLine, readWakeProof, advanceWakeProof, recordWakeProof, proofWriteCommand, wakeFailed,
   keepWokenBoxes, WAKE_LOCK_OPERATION,
 } from "./fleet-wake.ts";
@@ -115,13 +115,13 @@ test("#2655 5.1: T clears a LOADED box (about 10 s: two synchronous PowerShell c
   assert.ok(HEALTH_TIMEOUT_MS >= 12_000, `T is stated as 12 s (the loaded ceiling plus 2 s); it is ${HEALTH_TIMEOUT_MS}`);
 });
 
-test("#2655 5.5: a box that answers only on a LATER poll gets exactly ONE packet in total", async () => {
+test("#2655 5.5: a box that answers inside the repeat interval gets exactly ONE packet in total", async () => {
   const world = fakeWorld();
-  // silent, silent, silent, then up: the packet goes after the first silence and no poll sends another.
+  // silent, silent, silent, then up: the packet goes after the first silence, and 15 s of polling is not yet time for another.
   const health = fakeHealth({ "192.0.2.1": [{ delayMs: Infinity }, { delayMs: Infinity }, { delayMs: Infinity }, { json: READY }] });
   const [r] = await wakeFleet(workers("w1"), { ...world.options, request: health.request });
   assert.equal(r.state, "woken");
-  assert.equal(world.sent.length, 1, "at most one packet per box per wake, however many polls timed out");
+  assert.equal(world.sent.length, 1, "no repeat before the interval is up");
   assert.equal(r.packets, 1);
 });
 
@@ -130,9 +130,10 @@ test("#2655 5.5: a box that never answers ends in the UNKNOWN-outcome error -- p
   const health = fakeHealth({ "192.0.2.1": [{ delayMs: Infinity }] });
   const [r] = await wakeFleet(workers("w1"), { ...world.options, request: health.request, deadlineMs: 60_000 });
   assert.equal(r.state, "no-answer");
-  assert.equal(world.sent.length, 1, "silence for the whole deadline still sent one packet, not one per poll");
+  assert.equal(world.sent.length, 3, "silence for 60 s: the first packet and one each 20 s before the deadline, not one per poll");
+  assert.equal(r.packets, 3);
   const line = wakeReportLine(r);
-  assert.match(line, /one packet sent and NOTHING ANSWERED within the deadline/);
+  assert.match(line, /3 packets sent and NOTHING ANSWERED within the deadline/);
   assert.match(line, /ETIMEDOUT/, "the probe's own error text travels with the outcome");
   assert.doesNotMatch(line, /\bis down\b|\bwas down\b/i, "a silence is not a finding that the box is down");
   // the deadline, not a probe timeout, ends it: silent probes keep waiting until 60 s of polling have passed.
@@ -503,9 +504,9 @@ test("#3401 4: a silent worker the MAC does NOT find behaves as today -- ONE pac
   });
   assert.deepEqual(mac.asked, [["w1"]], "positive control: the reader WAS asked, and found nothing");
   assert.equal(r.state, "no-answer");
-  assert.equal(world.sent.length, 1);
+  assert.equal(world.sent.length, 3);
   assert.ok(world.sleepCalls() >= 60_000);
-  assert.match(wakeReportLine(r), /one packet sent and NOTHING ANSWERED within the deadline/);
+  assert.match(wakeReportLine(r), /3 packets sent and NOTHING ANSWERED within the deadline/);
 });
 
 test("#3401 4: a MAC that reads at an address once and NOT AGAIN is not trusted -- today's path, one packet, `no-answer`", async () => {
@@ -666,4 +667,52 @@ test("#5030 2: auto-off KEEPS a box under the wake lock, and powers it off once 
         { action: "off", reason: "idle-five-minutes" }, "and with no wake lock at all, that box is off: the keep is the lock's");
     } finally { other.dispose(); }
   } finally { plane.dispose(); }
+});
+
+// ---- A11-834: a packet that reaches a box still shutting down is lost, so a silent box is sent another ----
+
+/** The fake world, noting when each packet went out. `failing` names the sends (from 1) that throw. */
+function timedWorld(failing: number[] = []) {
+  const world = fakeWorld();
+  const sentAt: number[] = [];
+  const send = async (mac: string) => {
+    sentAt.push(world.sleepCalls());
+    if (failing.includes(sentAt.length)) throw new Error("ENETUNREACH");
+    world.sent.push(mac);
+    return 3;
+  };
+  return { sentAt, options: { ...world.options, send } };
+}
+const silences = (n: number): Step[] => Array.from({ length: n }, () => SILENT);
+
+test("A11-834 a box that ignores the first packet answers a later one: woken, more than one packet, sends 20 s apart, proof earned", async () => {
+  const world = timedWorld();
+  // Silent through nine polls (45 s), then up: the first packet was lost.
+  const health = fakeHealth({ "192.0.2.1": [...silences(10), { json: READY }] });
+  const [r] = await wakeFleet(workers("w1"), { ...world.options, request: health.request });
+  assert.equal(r.state, "woken");
+  assert.deepEqual(world.sentAt, [0, 20_000, 40_000]);
+  assert.equal(r.packets, 3);
+  assert.deepEqual(wakeProofDelta([r], 7), { set: { w1: 7 }, drop: [] });
+  assert.match(wakeReportLine(r), /3 packets sent, then ready/);
+});
+
+test("A11-834 no further packet once the box says anything: a refusal or a not-ready ends the repeats, silence after it does not restart them", async () => {
+  for (const said of [{ code: "ECONNREFUSED" }, { json: { ready: false, reason: "warming" } }]) {
+    const world = timedWorld();
+    const health = fakeHealth({ "192.0.2.1": [SILENT, said, SILENT] });
+    await wakeFleet(workers("w1"), { ...world.options, request: health.request, deadlineMs: 90_000 });
+    assert.deepEqual(world.sentAt, [0], JSON.stringify(said));
+  }
+});
+
+test("A11-834 a repeat that fails to send is said and not counted, and the wait goes on; a first send that fails still throws", async () => {
+  const world = timedWorld([2]);
+  const lines: string[] = [];
+  const [r] = await wakeFleet(workers("w1"), { ...world.options, request: fakeHealth({ "192.0.2.1": [SILENT] }).request, deadlineMs: 60_000, log: (l) => lines.push(l) });
+  assert.equal(r.state, "no-answer");
+  assert.equal(world.sentAt.length, 3, "the send after the failed one was tried");
+  assert.equal(r.packets, 2);
+  assert.match(lines.join("\n"), /repeat magic packet was not sent: ENETUNREACH/);
+  await assert.rejects(wakeFleet(workers("w1"), { ...timedWorld([1]).options, request: fakeHealth({ "192.0.2.1": [SILENT] }).request }), /ENETUNREACH/);
 });

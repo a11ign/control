@@ -86,11 +86,11 @@ export function staticResolver(fleet: Box[]): BoxResolver {
       const free = fleet.filter((box) => !claimed.has(box.name));
       if (request.kind === "named") {
         const boxes = request.names.map((name) => free.find((box) => box.name === name));
-        return boxes.every(Boolean) ? { chosen: { boxes: boxes as Box[], short: false, notes: [] } } : { refusal: "a named box is not free" };
+        return boxes.every(Boolean) ? { chosen: { boxes: boxes as Box[], dropped: [], short: false, notes: [] } } : { refusal: "a named box is not free" };
       }
       if (!free.length) return { refusal: "no box is free" };
       const boxes = request.kind === "ready" ? free : free.slice(0, request.count);
-      return { chosen: { boxes, short: request.kind === "count" && boxes.length < request.count, notes: [] } };
+      return { chosen: { boxes, dropped: [], short: request.kind === "count" && boxes.length < request.count, notes: [] } };
     },
   };
 }

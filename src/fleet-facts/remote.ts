@@ -11,13 +11,15 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { readControlPlaneFleet } from "../control-plane-fleet.ts";
-import { REMOTE_EXIT, serviceRefusal } from "../fleet-jobs/remote.ts";
+import { REMOTE_EXIT, queueAndWrite, serviceRefusal } from "../fleet-jobs/remote.ts";
 import type { RemoteResult } from "../fleet-jobs/remote.ts";
 import { storeDirFromEnv } from "../fleet-jobs/paths.ts";
 import { JobStore, newJobId } from "../fleet-jobs/store.ts";
 import { FACTS_STORE_VERSION } from "../fleet-jobs/types.ts";
 import type { BoxRequest, JobRequest } from "../fleet-jobs/types.ts";
 import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
+import { LeaseLedger } from "../fleet-leases/ledger.ts";
+import { ledgerDirFromEnv, ledgerPathIn } from "../fleet-leases/paths.ts";
 import { factsFilePath, readFactsFile } from "./facts-file.ts";
 
 /** What `submit` reads on stdin: a facts job names its boxes (`all` is every box in the inventory, named at submit) and has nothing else to say. */
@@ -30,12 +32,14 @@ export type FactsRemoteDeps = {
   known?: () => string[];
   stdin?: () => string;
   factsFile?: string;
+  /** The lease ledger a submitted job joins at once. */
+  ledger?: LeaseLedger;
 };
 
 const LABEL = /^[A-Za-z0-9._-]{1,64}$/;
 const BOX_NAME = /^[\w.-]+$/;
 /** Everything a capture job carries and a facts job does not: each is refused by name, so a capture's request is never half-read as a facts job. */
-const NOT_FACTS = ["pages", "cases", "groups", "passes", "body", "freeze"] as const;
+const NOT_FACTS = ["pages", "cases", "groups", "passes", "body", "freeze", "everyBox"] as const;
 
 const ok = (value: unknown): RemoteResult => ({ code: REMOTE_EXIT.OK, stdout: `${JSON.stringify(value)}\n`, stderr: "" });
 const refuse = (why: string, code: number = REMOTE_EXIT.REFUSED): RemoteResult => ({ code, stdout: "", stderr: `${why}\n` });
@@ -74,8 +78,8 @@ function submit(deps: FactsRemoteDeps, now: number): RemoteResult {
   if (typeof request === "string") return refuse(request);
   const down = serviceRefusal(deps.store, now);
   if (down) return refuse(down, REMOTE_EXIT.SERVICE_DOWN);
-  deps.store.writeRequest(request);
-  return ok({ id: request.id, boxes: request.boxes });
+  const warning = queueAndWrite(deps, request);
+  return { ...ok({ id: request.id, boxes: request.boxes }), stderr: warning };
 }
 
 /**
@@ -112,7 +116,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
     if (refusal !== null) throw new Error(refusal);
     return workers.map((w) => w.name);
   };
-  const result = remote(process.argv.slice(2), { store: new JobStore(storeDirFromEnv()), known, stdin: () => readFileSync(0, "utf8") });
+  const ledger = new LeaseLedger(ledgerPathIn(ledgerDirFromEnv()));
+  const result = remote(process.argv.slice(2), { store: new JobStore(storeDirFromEnv()), known, ledger, stdin: () => readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   await exitWhenFlushed(result.code);

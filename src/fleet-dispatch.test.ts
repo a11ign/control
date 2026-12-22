@@ -173,6 +173,7 @@ test("a chosen box that does not come up when woken is left out and named, not p
   const { deps } = fakes((name) => (name === "a11y-worker-7" ? "no-answer" : "already-up"));
   const choice = await resolveDispatch({ request: 2, pool: TARGETS }, deps);
   assert.deepEqual(choice.chosen, ["a11y-worker-10"]);
+  assert.deepEqual(choice.refusal === null && choice.dropped?.map((r) => [r.name, r.state]), [["a11y-worker-7", "no-answer"]], "A11-834: a job names what it was given less");
   assert.equal(choice.short, true);
   assert.match(choice.notes.join(" "), /did not come up when woken.*a11y-worker-7/);
 });

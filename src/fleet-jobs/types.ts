@@ -52,6 +52,8 @@ export type JobRequest = {
   groups?: Record<string, GroupSpec>;
   /** The job whose cases this one captures again. */
   recaptureOf?: string;
+  /** `fleet capture submit --every-box`: the job fails when a named box does not wake, where it would otherwise run on the others (A11-834). */
+  everyBox?: true;
   /** `"facts"`: the job reads each box's hardware instead of capturing pages. It has named boxes or a count, no pages, one pass and an empty body. */
   kind?: "facts";
   /** A candidate worker release the named boxes carry for this job (A11-673): the job may use boxes that differ from the manifest in that release's code, and no other job may. */

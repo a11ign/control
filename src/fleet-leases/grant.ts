@@ -109,7 +109,7 @@ export function mayTake(ledger: Ledger, waiterId: string, boxes: string[]): Taki
 }
 
 /** The holders of the waiters that may use `box`: those that named it, and every count or `ready` waiter. */
-const queuedFor = (ledger: Ledger, box: string, exceptId?: string): string[] =>
+export const queuedFor = (ledger: Ledger, box: string, exceptId?: string): string[] =>
   ledger.queue.filter((w) => w.id !== exceptId && (!isNamed(w) || w.want.named.includes(box))).map((w) => w.holder);
 
 /**

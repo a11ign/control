@@ -54,6 +54,40 @@
         - state.json.busy | default(false)
         - not (a11y_force_sleep | default(false) | bool)
 
+    - name: Does a queued job want this box
+      # A11-834: a job can be submitted after auto-off read the queue and took its lease. Only auto-off passes `a11y_awaited_command`, so a person's
+      # `fleet:sleep` asks nothing. It runs here on the control plane, where the lease ledger is, and clears the box only by exiting 0.
+      ansible.builtin.command:
+        argv: "{{ a11y_awaited_command + [inventory_hostname] }}"
+      delegate_to: localhost
+      register: awaited
+      failed_when: false
+      changed_when: false
+      when:
+        - a11y_awaited_command is defined
+        - state.status | default(0) == 200
+        - (not (state.json.busy | default(false))) or (a11y_force_sleep | default(false) | bool)
+
+    - name: Leave a box that a job wants
+      # `fleet-auto-off.ts` looks for this mark in the output. It takes the host out of the play, so nothing below runs on it. 3 is `AWAITED_EXIT`.
+      ansible.builtin.fail:
+        msg: "A11Y-BOX-AWAITED: {{ inventory_hostname }} is left up. {{ awaited.stdout | default('') }} {{ awaited.stderr | default(awaited.msg | default('')) }}"
+      when:
+        - a11y_awaited_command is defined
+        - state.status | default(0) == 200
+        - (not (state.json.busy | default(false))) or (a11y_force_sleep | default(false) | bool)
+        - awaited.rc | default(1) == 3
+
+    - name: Leave a box up when the question could not be asked
+      # No mark: a broken check must read as a failed dispatch in auto-off's journal, not as a job that wants the box.
+      ansible.builtin.fail:
+        msg: "{{ inventory_hostname }} is left up: the queue could not be asked. {{ awaited.stderr | default(awaited.msg | default('')) }}"
+      when:
+        - a11y_awaited_command is defined
+        - state.status | default(0) == 200
+        - (not (state.json.busy | default(false))) or (a11y_force_sleep | default(false) | bool)
+        - awaited.rc | default(1) != 0
+
     - name: Shut it down
       # `shutdown /s`, not `Stop-Computer`: the delay gives an operator a window to `shutdown /a` if they
       # realise mid-command, which has already saved a guest once in this project's history.
