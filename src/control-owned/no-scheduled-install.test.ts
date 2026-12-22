@@ -57,7 +57,7 @@ const ALLOWED_GUARDS: Array<{ command: RegExp; why: string }> = [
   { command: /^-?\/usr\/bin\/systemctl (reset-failed|stop) a11y-job-corpus-snapshot$/, why: "Clears the corpus snapshot's own lab job before it is dispatched again." },
   { command: /^\/bin\/sh -c 'playing=\$\$\(systemctl list-units [\w .,=-]*\) \|\| exit 1; test -z "\$\$playing" \|\| \{ echo "[^"]*"; exit 1; \}'$/,
     why: "The daily freeze's skip condition: it asks systemd whether a play is running, and moves nothing." },
-  { command: /^\/bin\/sh -c '\{ systemctl list-units [\w .,=-]*; echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [\w .\/-]*fleet-sweep\.ts --play-guard'$/,
+  { command: /^\/bin\/sh -c '\{ systemctl list-units [\w .,=-]*; echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [\w ./-]*fleet-sweep\.ts --play-guard'$/,
     why: "The sweep's skip condition: it hands systemd's list of running plays to the tested guard, and moves nothing." },
   { command: /^-?\/bin\/sh -c 'exec \/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/checkout-follow\/follow\.ts'$/,
     why: "Follows main (A11-839): it fast-forwards control's own checkout /root/control and installs control's own published layers there, from the lockfile, and reaches no fleet box. The test below reads its sources and names every program and playbook they can start." },

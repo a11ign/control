@@ -30,8 +30,8 @@ function onlyStepOf(unit: string): string {
 
 /** Run a unit's step in the sandbox: its shell and its words, with this machine's node (which needs no loader) and the sandbox's checkout for the control machine's. */
 function runStep(box: Sandbox, step: string) {
-  const script = /^-?\/bin\/sh -c '([^']*)'$/.exec(step)?.[1];
-  assert.ok(script?.includes(LOADER), `the step is one quoted shell script that names the loader: ${step}`);
+  const script = /^-?\/bin\/sh -c '([^']*)'$/.exec(step)?.[1] ?? "";
+  assert.ok(script.includes(LOADER), `the step is one quoted shell script that names the loader: ${step}`);
   const here = script.replace(LOADER, "").replace("/usr/bin/node", process.execPath).replaceAll("/root/control", box.checkout);
   return spawnSync("/bin/sh", ["-c", here], { cwd: box.root, encoding: "utf8", env: box.env });
 }
