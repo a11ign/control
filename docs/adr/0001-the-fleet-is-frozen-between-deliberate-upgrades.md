@@ -48,3 +48,5 @@ The chairman decided on 2026-12-17 that the owner (Claude, delegated by the chai
 **What does not change:** nothing on a box upgrades by itself, and there is one manifest. The upgrade is still one deliberate whole-fleet run that reads every box back.
 
 **Consequence:** until A11-668 produces the self-agreement report, gate 1 cannot be met, so the owner can make no move under this amendment until then.
+
+**2026-12-22 (A11-813).** The chairman approved, on 2026-12-21, moving `nvda.version` to 2026.3.2 with the worker that carries guidepup 0.41.1 (worker 0.26.0). Windows, Edge and Node do not move.
