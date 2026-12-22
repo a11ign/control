@@ -33,6 +33,8 @@ import { pathToFileURL } from "node:url";
 // header for why. `fleet-discover.ts` moved alongside it, so that import stays local; the HTTP read and
 // the flag refusal are this file's own (below), so nothing here reaches into worker-fleet.
 import { inventoryHosts } from "./fleet-discover.ts";
+import { leaveOutParked } from "./fleet-parked.ts";
+import type { Parked } from "./fleet-parked.ts";
 // #1683/#1684: SHARED, not restated -- both this file and fleet-discover.ts need "the durable copy
 // first, the in-tree checkout second", and defining it here would make fleet-discover.ts (which this
 // file already imports `inventoryHosts` from) import back FROM here, a cycle. `control-plane-fleet.ts`
@@ -579,6 +581,13 @@ export function keepWokenBoxes(results: { name: string; state: string; }[], { no
 export const wakeFailed = (r: { state: string; }) =>
   !["already-up", "busy", "woken", "came-up"].includes(r.state);
 
+/** The workers a command line wakes. A box named is woken even when parked (that is how it is tested after the physical check); the whole fleet skips parked ones. */
+export function wakeSelection<T extends { name: string; parked?: Parked }>(declared: T[], wanted: string[]): { workers: T[]; skipped: string[] } {
+  if (wanted.length) return { workers: declared.filter((w) => wanted.includes(w.name)), skipped: [] };
+  const { usable, skipped } = leaveOutParked(declared);
+  return { workers: usable, skipped };
+}
+
 async function main() {
   const wanted = process.argv.slice(2).filter((a) => !a.startsWith("--"));
   const inventory = inventoryPathFor();
@@ -593,8 +602,10 @@ async function main() {
       + `(${(error as Error).message}). Restore it from the secrets store, or add a host.\n`);
     process.exit(2);
   }
-  const workers = wanted.length ? declared.filter((w) => wanted.includes(w.name)) : declared;
+  const { workers, skipped } = wakeSelection(declared, wanted);
+  for (const line of skipped) process.stdout.write(`not woken: ${line}\n`);
 
+  if (!workers.length && skipped.length) process.exit(0);
   if (!workers.length) {
     process.stderr.write(wanted.length
       ? `No worker named ${wanted.join(", ")} in inventory.yml\n`

@@ -1,0 +1,100 @@
+---
+# Park a box, or return one to the fleet (A11-825). The ONLY writer of `a11y_parked`.
+#
+#     ansible-playbook park.yml -e box=a11y-worker-2 -e state=parked -e "reason='no answer to Wake on LAN, needs a physical check'"
+#     ansible-playbook park.yml -e box=a11y-worker-2 -e state=ready
+#
+# A parked box stays in the inventory. It is not woken by anything that did not name it, not chosen for work, and not an alert (`src/fleet-parked.ts`).
+# It writes the control plane's installed inventory, the one dispatch reads; `fleet:inventory-install` carries it to the other hosts.
+# Parking a box that answers /health is refused (nothing is wrong with its power or cable), and so is unparking one that does not.
+# `state=ready` says nothing about the manifest: a box that was away is patched (`fleet:patch --limit=<box>`) before it is unparked.
+- name: The control plane must be in the inventory before anything claims to have run
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The control plane must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_control
+        inventory_group_noun: control plane
+
+- name: Write a worker's parked state into the control plane's inventory (A11-825)
+  hosts: a11y_control
+  gather_facts: false
+  vars:
+    park_inventory: /etc/a11ign/inventory.yml
+    park_ansible_inventory: /root/.local/bin/ansible-inventory
+    park_port: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/group_vars/a11y_workers.yml') | from_yaml).a11y_port }}"
+
+  tasks:
+    - name: The request must be whole
+      ansible.builtin.assert:
+        that:
+          - box is defined
+          - state is defined and state in ['parked', 'ready']
+          - state == 'ready' or (reason is defined and reason is match('^[A-Za-z0-9 ,.()/-]*[A-Za-z0-9.)]$'))
+        fail_msg: >-
+          Refusing: give -e box=<worker>, -e state=parked|ready, and for `parked` a -e reason= of letters, digits, spaces and ,.()/- only.
+
+    - name: Read the inventory as Ansible reads it
+      ansible.builtin.command:
+        argv: ["{{ park_ansible_inventory }}", "-i", "{{ park_inventory }}", "--list"]
+      register: park_listed
+      changed_when: false
+
+    - name: Read the inventory as text
+      ansible.builtin.slurp:
+        src: "{{ park_inventory }}"
+      register: park_text
+
+    - name: The box must be exactly one inventory worker
+      # The header count matters as much as the membership: `blockinfile` appends at the END of the file when its anchor matches nothing.
+      vars:
+        park_headers: "{{ (park_text.content | b64decode).split('\n') | select('match', '^        ' ~ box ~ ':\\s*(#.*)?$') | list }}"
+      ansible.builtin.assert:
+        that:
+          - box is match('^[A-Za-z0-9][A-Za-z0-9_-]*$')
+          - box in (park_listed.stdout | from_json).a11y_workers.hosts
+          - park_headers | length == 1
+        fail_msg: "Refusing: {{ box }} is not exactly one worker in {{ park_inventory }}."
+
+    - name: Does the box answer
+      ansible.builtin.uri:
+        url: "http://{{ (park_listed.stdout | from_json)._meta.hostvars[box].ansible_host }}:{{ park_port }}/health"
+        timeout: 10
+      register: park_health
+      failed_when: false
+      changed_when: false
+
+    - name: A box that answers is not parked, and a silent one is not returned
+      ansible.builtin.assert:
+        that:
+          - (park_health.status | default(-1) | int == 200) == (state == 'ready')
+        fail_msg: >-
+          Refusing: {{ box }} {{ 'answers' if park_health.status | default(-1) | int == 200 else 'does not answer' }} /health, so it is not
+          {{ 'parked' if state == 'parked' else 'returned to the fleet' }}.
+
+    - name: Write or remove the box's mark
+      ansible.builtin.blockinfile:
+        path: "{{ park_inventory }}"
+        marker: "          # {mark} a11y_parked {{ box }}"
+        insertafter: '^        {{ box }}:\s*(#.*)?$'
+        block: "{{ '          a11y_parked: \"' ~ now(utc=true, fmt='%Y-%m-%d') ~ ': ' ~ reason ~ '\"' if state == 'parked' else '' }}"
+        state: "{{ 'present' if state == 'parked' else 'absent' }}"
+        backup: true
+        mode: "0640"
+
+    - name: Read the box back
+      ansible.builtin.command:
+        argv: ["{{ park_ansible_inventory }}", "-i", "{{ park_inventory }}", "--host", "{{ box }}"]
+      register: park_read
+      changed_when: false
+
+    - name: The inventory must say what was asked
+      vars:
+        park_mark: "{{ (park_read.stdout | from_json).a11y_parked | default('') }}"
+      ansible.builtin.assert:
+        that:
+          - "(park_mark | string).endswith(': ' ~ reason) if state == 'parked' else park_mark == ''"
+        fail_msg: "{{ box }} reads back as '{{ park_mark }}', which is not what was asked. The previous file is the backup beside it."
+        success_msg: "{{ box }}: {{ 'parked, ' ~ park_mark if state == 'parked' else 'not parked' }}"

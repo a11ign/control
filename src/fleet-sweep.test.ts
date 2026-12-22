@@ -171,3 +171,21 @@ test("the running-play guard: no play and a clean status lets the sweep run; a p
   assert.equal(playGuard("a11y-fleet-patch.service loaded active running x\n").code, 1, "a list with no status line is unreadable");
   assert.equal(playGuard("list-units-exit:0\nnoise\n").code, 1, "the status must be the last line");
 });
+
+test("A11-825: a silent parked box gets no wake and no overdue line; a silent unparked one beside it is woken", async () => {
+  const h = harness({
+    readings: [rows({ "a11y-worker-2": "unreachable", "a11y-worker-3": "unreachable" })],
+    previous: () => ({ record: { version: 1, sweptAt: ago(1), boxes: {
+      "a11y-worker-2": { unreachableSince: ago(48), offBuildSince: null, offBuildFields: [] },
+      "a11y-worker-3": { unreachableSince: ago(48), offBuildSince: null, offBuildFields: [] },
+    } } }),
+  });
+  const targets = h.deps.targets();
+  h.deps.targets = () => targets.map((t) => (t.name === "a11y-worker-2" ? { ...t, parked: { since: "2026-12-22", reason: "no answer" } } : t));
+  assert.equal(await sweep(h.deps, { now: true }), 0);
+  assert.deepEqual(h.woken, [["a11y-worker-3"]]);
+  assert.ok(h.lines.includes("not woken: a11y-worker-2  parked since 2026-12-22: no answer"), h.lines.join("\n"));
+  assert.equal(h.lines.filter((line) => line.includes("a11y-worker-2")).length, 1, "no overdue line for the parked box");
+  assert.ok(h.lines.some((line) => line.includes("a11y-worker-3") && !line.startsWith("not woken") && !line.includes("magic")));
+  assert.equal(h.written[0]?.boxes["a11y-worker-2"]?.unreachableSince, ago(48), "the record keeps the true start");
+});

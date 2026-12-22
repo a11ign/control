@@ -77,6 +77,7 @@ export async function fakeWorker(name: string, { durationMs = 0, statusOf, envir
 export function staticResolver(fleet: Box[]): BoxResolver {
   return {
     async known() { return fleet.map((box) => box.name); },
+    async parked() { return []; },
     async locate(names) {
       const found = fleet.filter((box) => names.includes(box.name));
       return { found, missing: names.filter((name) => !found.some((box) => box.name === name)) };

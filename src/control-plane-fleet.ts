@@ -17,6 +17,8 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
 import { requireControlPlaneHost, requireControlPlaneKey } from "./control-plane-host.ts";
+import { parkedByName } from "./fleet-parked.ts";
+import type { Parked } from "./fleet-parked.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "./control-plane-checkout.ts";
 import { WORKER_GROUP, groupPerLine, workersFromInventory, workerNamesFromInventory, portFromGroupVars }
   from "./worker-fleet-carried.ts";
@@ -139,9 +141,12 @@ export function macsByHost(text: string): Map<string, string> {
 }
 
 /** Sources are merged and the FIRST to declare a value wins: the durable copy is listed first. */
-function mergeFirstWins(into: Map<string, string>, from: Map<string, string>) {
+function mergeFirstWins<T>(into: Map<string, T>, from: Map<string, T>) {
   for (const [key, value] of from) if (!into.has(key)) into.set(key, value);
 }
+
+/** A worker as the inventory declares it. `mac` and `parked` are absent, not empty, when it declares none. */
+export type FleetWorker = { name: string; url: string; mac?: string; parked?: Parked; };
 
 /**
  * THE FLEET THE CONTROL PLANE'S OWN INVENTORY DECLARES, pure given the reads -- THREE CAUSES, THREE
@@ -152,18 +157,20 @@ function mergeFirstWins(into: Map<string, string>, from: Map<string, string>) {
  * `gateFleet` (`fleet-playbook.ts`) wraps this with the layer-2 gate's own wording; every other reader
  * on the operator host wraps it with its own, per #1356's done-when 2 ("each in its own words").
  */
-export function controlPlaneFleet({ reads, sources, groupVarsText }: { reads: { path: string; text: string; }[]; sources: string[]; groupVarsText: string; }): { workers: { name: string; url: string; mac?: string; }[]; refusal: string | null; } {
+export function controlPlaneFleet({ reads, sources, groupVarsText }: { reads: { path: string; text: string; }[]; sources: string[]; groupVarsText: string; }): { workers: FleetWorker[]; refusal: string | null; } {
   const refuse = (why: string) => ({ workers: [], refusal: why });
   if (!reads.length) return refuse(`no inventory exists at ${sources.join(" or ")} on the control plane`);
   const port = portFromGroupVars(groupVarsText);
   const byUrl: Map<string, string> = new Map();
   const macs: Map<string, string> = new Map();
+  const parked: Map<string, Parked> = new Map();
   for (const { path, text } of reads) {
     try {
       const urls = workersFromInventory(text, { port });
       const names = workerNamesFromInventory(text, { port });
       for (const url of urls) byUrl.set(url, names[url] ?? url.replace(/^https?:\/\//, ""));
       mergeFirstWins(macs, macsByHost(text));
+      mergeFirstWins(parked, parkedByName(text));
     } catch (error) {
       // THE PARSER'S OWN WORDS, never a label of mine: it throws for a malformed host line AND for an
       // empty worker group, and calling both "does not parse" was the wrong errand for the second.
@@ -175,7 +182,8 @@ export function controlPlaneFleet({ reads, sources, groupVarsText }: { reads: { 
   }
   return { workers: [...byUrl].map(([url, name]) => {
     const mac = macs.get(new URL(url).hostname);
-    return mac ? { name, url, mac } : { name, url };
+    const mark = parked.get(name);
+    return { name, url, ...(mac ? { mac } : {}), ...(mark ? { parked: mark } : {}) };
   }), refusal: null };
 }
 
@@ -195,7 +203,7 @@ export function readControlPlaneFleet({
 }: {
         ansibleCfgText?: string; groupVarsText?: string;
         readInventories?: (sources: string[]) => { path: string; text: string; }[];
-    } = {}): { workers: { name: string; url: string; mac?: string; }[]; refusal: string | null; } {
+    } = {}): { workers: FleetWorker[]; refusal: string | null; } {
   let sources;
   try {
     sources = inventorySources(ansibleCfgText);

@@ -60,6 +60,9 @@ import { requestJson, configuredWorkers, assessWorker, fleetConsistency, describ
   from "./worker-fleet-carried.ts";
 import { requireControlPlaneHost, requireControlPlaneKey } from "./control-plane-host.ts";
 import { readControlPlaneFleet } from "./control-plane-fleet.ts";
+import type { FleetWorker } from "./control-plane-fleet.ts";
+import { parkedLines } from "./fleet-parked.ts";
+import type { Parked, ParkedBox } from "./fleet-parked.ts";
 // A11-205: what the fleet RUNS is `deploy-pins.json`, read by `fleet-pins.ts` alone; this file compares every box with it and holds no version of its own.
 import { readExpectedFleet, DRIFT_FIELDS } from "./fleet-pins.ts";
 import type { ExpectedFleet, DriftField } from "./fleet-pins.ts";
@@ -99,7 +102,7 @@ const SECONDS_PER_MINUTE = 60;
  * actually drives the fleet. A READ-ONLY reporter, so a refusal here is a thrown error naming WHICH of
  * the three causes it was (no source, unparseable, or unreachable), never a silently empty table.
  */
-export function fleetToProbe({ readFleet = readControlPlaneFleet }: { readFleet?: () => { workers: { name: string; url: string; mac?: string; }[]; refusal: string | null; }; } = {}): { name: string; url: string; mac?: string; }[] {
+export function fleetToProbe({ readFleet = readControlPlaneFleet }: { readFleet?: () => { workers: FleetWorker[]; refusal: string | null; }; } = {}): FleetWorker[] {
   const named = configuredWorkers();
   if (named.length) return named;
   const fleet = readFleet();
@@ -113,7 +116,7 @@ export function fleetToProbe({ readFleet = readControlPlaneFleet }: { readFleet?
   // had drifted, and .224 is a11y-worker-FIVE — so `fleet:sleep --limit=a11y-worker-4` put a healthy
   // machine to sleep and left the drifted one serving. A report and a command that cannot be matched up
   // is a report you have to translate, and translation is where the mistake goes.
-  return fleet.workers.map(({ name, url, mac }) => {
+  return fleet.workers.map(({ name, url, mac, parked }) => {
     const address = url.replace(/^https?:\/\//, "");
     // `controlPlaneFleet` already falls back to the bare address AS the name when the inventory names
     // none -- do not then print it twice.
@@ -121,7 +124,7 @@ export function fleetToProbe({ readFleet = readControlPlaneFleet }: { readFleet?
     // #2752: carried through so `linkLayerFor` can fall back to a MAC-based re-resolution when this row
     // is unreachable at `url` -- omitted entirely rather than `mac: undefined` when the inventory declares
     // none, matching `controlPlaneFleet`'s own shape and keeping every caller's `deepEqual` honest.
-    return mac ? { ...row, mac } : row;
+    return { ...row, ...(mac ? { mac } : {}), ...(parked ? { parked } : {}) };
   });
 }
 
@@ -1353,7 +1356,7 @@ export async function readOwnerJobsLive(owner: string): Promise<OwnerJob[] | nul
  *   Production passes nothing and the defaults are the real probes.
  */
 export async function fleetStatus(deps?: {
-        workers?: () => { name: string; url: string; mac?: string; }[];
+        workers?: () => { name: string; url: string; mac?: string; parked?: Parked; }[];
         probe?: (worker: { name: string; url: string; }) => Promise<WorkerProbe>;
         linkRead?: (rows: { name: string; url: string; }[]) => LinkAnswers | Promise<LinkAnswers>;
         macRead?: (candidates: { name: string; host: string; mac: string; }[]) => Map<string, string> | Promise<Map<string, string>>;
@@ -1386,7 +1389,8 @@ export async function fleetStatus(deps?: {
   const expectation = await expectationOf(deps?.expected ?? readExpectedFleet);
   const trials = await trialsOf(deps);
   const drift = driftOf(probes, expectation);
-  const since = await sinceOf(deps, { rows, drift });
+  const parked = parkedBoxes(workers, rows);
+  const since = withoutParked(await sinceOf(deps, { rows, drift }), parked);
   const guests = probes
     .filter((p) => p.reachable)
     // `policy: undefined`, not null. `fleetConsistency` takes `policy?: Record<string, unknown>` -- an
@@ -1420,7 +1424,7 @@ export async function fleetStatus(deps?: {
   const verdict = consistencyVerdict({ consistent, compared, total: workers.length, mismatches, rows,
     fields, reportedOnly });
   return { rows, linkLayer, switch: switchReading, comparedAgree: consistent, verdict, mismatches, codes, compared, fields,
-    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift, since, trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, reachable: guests.length, total: workers.length,
+    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift, since, parked, trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, reachable: guests.length, total: workers.length,
     // DEPRECATED, kept one release for scripts reading `fleet:status --json` from outside this repo.
     //
     // Removing it outright fails SILENTLY: `undefined` is falsy, so `if (status.consistent)` would read
@@ -1429,6 +1433,22 @@ export async function fleetStatus(deps?: {
     // true only when every box in the inventory was compared and they agree. A legacy consumer gets the
     // fix without changing a line, which is the one thing a compatibility field should do.
     consistent: verdict.state === "CONSISTENT" };
+}
+
+/** `fleet:status --json`'s `parked`: every parked box asked, and whether it answered. */
+function parkedBoxes(workers: { name: string; parked?: Parked }[], rows: { name: string; state: string }[]): ParkedBox[] {
+  return workers.flatMap(({ name, parked }) => {
+    if (!parked) return [];
+    const box = inventoryName(name);
+    const answering = rows.some((row) => inventoryName(row.name) === box && row.state !== "unreachable");
+    return [{ box, ...parked, answering }];
+  });
+}
+
+/** A parked box is waiting for a person already, so it is not also overdue. The sweep's record is left as it is: unparked and still silent, it alerts with its true start. */
+function withoutParked(since: ReturnType<typeof sinceReport>, parked: ParkedBox[]): ReturnType<typeof sinceReport> {
+  const names = new Set(parked.map(({ box }) => box));
+  return { ...since, overdue: since.overdue.filter(({ box }) => !names.has(box)) };
 }
 
 /** The sweep's record crossed with this reading (A11-735): `fleet:status --json`'s `since`. */
@@ -1535,6 +1555,7 @@ async function main() {
     for (const line of status.drift.lines) process.stdout.write(`  ${line}\n`);
     process.stdout.write(driftAdvice(status.drift, status.buildSplit));
     for (const line of sinceReportLines(status.since, new Date())) process.stdout.write(`  ${line}\n`);
+    for (const line of parkedLines(status.parked)) process.stdout.write(`  ${line}\n`);
     for (const line of status.trialLines) process.stdout.write(`  ${line}\n`);
     const degraded = degradedAdvice(status.rows);
     if (degraded) process.stdout.write(degraded);

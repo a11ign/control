@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { readControlPlaneFleet } from "../control-plane-fleet.ts";
+import type { FleetWorker } from "../control-plane-fleet.ts";
+import { parkedWords } from "../fleet-parked.ts";
 import { wakeFailed, wakeFleet, wakeReportLine } from "../fleet-wake.ts";
 import type { WakeResult, WakeTarget } from "../fleet-wake.ts";
 import { SERVICE_CHECKOUT } from "../fleet-jobs/paths.ts";
@@ -14,7 +16,7 @@ export const MAX_PLAYS = 4;
 /** One box's play: a Windows box that has just woken answers ssh in a minute or two, and its CIM reads take seconds. */
 export const PLAY_TIMEOUT_MS = 600_000;
 
-type Inventory = () => { name: string; url: string; mac?: string }[];
+type Inventory = () => FleetWorker[];
 export type PlayRun = { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number };
 export type PlayRunner = (run: PlayRun) => Promise<{ stdout: string; stderr?: string }>;
 
@@ -77,6 +79,7 @@ export function factsReader({ checkout = SERVICE_CHECKOUT, inventory = readInven
   return (box) => oneAtATime(async () => {
     const known = inventory().find((candidate) => candidate.name === box.name);
     if (!known) throw new Error(`${box.name} is not in the inventory`);
+    if (known.parked) throw new Error(`${box.name} is ${parkedWords(known.parked)}`);
     const [woken] = await wake([targetOf(known)], { log });
     if (woken && wakeFailed(woken)) throw new Error(`${box.name} did not come up when woken: ${wakeReportLine(woken)}`);
     const { stdout, stderr } = await run({ file: "ansible-playbook", args: [FACTS_PLAYBOOK, "--limit", box.name], cwd: checkout, env: playEnv(checkout), timeoutMs });

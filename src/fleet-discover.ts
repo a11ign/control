@@ -49,6 +49,9 @@ import { networkInterfaces } from "node:os";
 // header for why. The worker-fleet helpers it uses are CARRIED in worker-fleet-carried.ts rather than reached by
 // relative path, so this module loads outside a core checkout (a11ign#5184, where the lab imports fleet-wake).
 import { requestJson, WORKER_GROUP, groupPerLine, refuseUnknownFlags, flagValue } from "./worker-fleet-carried.ts";
+import { parkedByName } from "./fleet-parked.ts";
+import type { Parked } from "./fleet-parked.ts";
+
 // #1684: shared with fleet-wake.ts (#1683) -- same "durable copy first" precedence ansible.cfg's own
 // `inventory =` line states, for the READ half only. See main()'s own comment for why the WRITE half
 // (`--enroll`) does not use this.
@@ -98,7 +101,7 @@ const LAST_HOST_IN_SUBNET = 254;
  * The final filter guarantees every returned entry has an address, which the type states so callers do
  * not have to re-check what this function already decided.
  */
-export function inventoryHosts(text: string): Array<{ name: string; host: string; mac: string | null; line: number; }> {
+export function inventoryHosts(text: string): Array<{ name: string; host: string; mac: string | null; line: number; parked?: Parked; }> {
   const hosts: { name: string; host: string | null; mac: string | null; line: number; }[] = [];
   let current = null;
   // Group per line from `fleet-env.mjs`, not a second group parser here. Without it this returned the lab
@@ -129,8 +132,11 @@ export function inventoryHosts(text: string): Array<{ name: string; host: string
   // The filter guarantees `host`, and a filter cannot narrow -- so the cast states what the line above
   // established rather than re-checking it. A host entry with no `ansible_host` is not a worker; that is
   // the whole point of the filter and it is why the declared return says `string`.
-  return (
-    hosts.filter((h) => h.host) as { name: string, host: string, mac: string|null, line: number }[]);
+  const parked = parkedByName(text);
+  return (hosts.filter((h) => h.host) as { name: string, host: string, mac: string|null, line: number }[]).map((h) => {
+    const mark = parked.get(h.name);
+    return mark ? { ...h, parked: mark } : h;
+  });
 }
 
 /**

@@ -1568,6 +1568,8 @@
              | reject('in', groups['a11y_workers'] | map('extract', hostvars)
                             | selectattr('a11y_capture', 'defined') | selectattr('a11y_capture', 'sameas', false)
                             | map(attribute='inventory_hostname') | list)
+             | reject('in', groups['a11y_workers'] | map('extract', hostvars)
+                            | selectattr('a11y_parked', 'defined') | map(attribute='inventory_hostname') | list)
              | reject('in', left_out_workers | default([]))
              | reject('in', drift_excluded | default([]))
              | list }}
@@ -1577,7 +1579,7 @@
         that:
           - lab_capture_hosts | length > 0
         fail_msg: >-
-          Refusing to run: every worker in a11y_workers declares a11y_capture: false, so there is no
+          Refusing to run: every worker in a11y_workers declares a11y_capture: false or a11y_parked, so there is no
           capture pool. An empty A11Y_WORKERS sends a run to discovery and a guessed localhost:8765.
 
     # BUILT HERE, from the inventory, and then asserted — not interpolated straight into the env.
