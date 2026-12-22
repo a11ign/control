@@ -19,6 +19,8 @@ import type { Parked } from "./fleet-parked.ts";
 import { inventoryPathFor } from "./control-plane-fleet.ts";
 import { fleetStatus } from "./fleet-status.ts";
 import { workersToRead } from "./fleet-drift.ts";
+import { withoutTrialDifferences } from "./fleet-trials.ts";
+import { ownerJobsHere, readTrialsHere } from "./fleet-trials-here.ts";
 import { wakeFleet, wakeReportLine } from "./fleet-wake.ts";
 import type { WakeResult, WakeTarget } from "./fleet-wake.ts";
 import { JobStore } from "./fleet-jobs/store.ts";
@@ -58,6 +60,7 @@ export function sweepDue({ record, jobs, now }: { record: SinceRecord | null; jo
 }
 
 export type SweepDeps = {
+  /** The fleet now. A difference that a trial made carries `trial`: the record keeps its time, and no line is said about it (A11-835). */
   status: () => Promise<SinceReading>;
   /** The inventory's boxes with their addresses and MACs, for the wake. */
   targets: () => (WakeTarget & { parked?: Parked })[];
@@ -111,7 +114,7 @@ export async function sweep(deps: SweepDeps, flags: { now?: boolean; dryRun?: bo
   const now = deps.now();
   const record = advanceSince(before, second, now);
   deps.write(record);
-  for (const line of sinceLines(unparked(deps, overdueOf(record, second, now)), record, now)) deps.log(line);
+  for (const line of sinceLines(unparked(deps, overdueOf(record, withoutTrialDifferences(second), now)), record, now)) deps.log(line);
   return 0;
 }
 
@@ -119,7 +122,7 @@ function liveDeps(): SweepDeps {
   const inventory = inventoryPathFor();
   return {
     status: async () => {
-      const { rows, drift } = await fleetStatus({ workers: workersToRead, sinceRead: () => ({ missing: true }), trialsRead: () => ({ records: [] }) });
+      const { rows, drift } = await fleetStatus({ workers: workersToRead, sinceRead: () => ({ missing: true }), trialsRead: () => readTrialsHere(), ownerJobs: (owner) => ownerJobsHere(owner) });
       return { rows, drift };
     },
     targets: () => inventoryHosts(readFileSync(inventory, "utf8")).map(({ name, host, mac, parked }) => ({ name, host, mac, parked })),

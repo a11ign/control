@@ -40,7 +40,7 @@ export type SinceRead = { record: SinceRecord; } | { missing: true; } | { unread
 /** What the record needs of a `fleetStatus()` reading: each box's state, and the differences from the manifest. */
 export type SinceReading = {
   rows: { name: string; state: string; }[];
-  drift: { unreadable: string | null; differences: { box: string; field: DriftField; }[]; };
+  drift: { unreadable: string | null; differences: { box: string; field: DriftField; trial?: string; }[]; };
 };
 
 export type Overdue = { box: string; kind: "unreachable" | "off-build"; since: string; hours: number; action: string; };

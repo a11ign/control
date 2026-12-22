@@ -44,7 +44,7 @@ const overdue = [
   { box: "a11y-worker-2", kind: "unreachable" as const, since: new Date(T0).toISOString(), hours: 30, action: "x" },
   { box: "a11y-worker-9", kind: "off-build" as const, since: new Date(T0 + 3_600_000).toISOString(), hours: 29, action: "y" },
 ];
-const reading = (list: typeof overdue): Reading => ({ since: { sweptAt: NOW.toISOString(), unread: null, overdue: list }, drift: { unreadable: null }, parked: [] });
+const reading = (list: typeof overdue): Reading => ({ since: { sweptAt: NOW.toISOString(), unread: null, overdue: list }, drift: { unreadable: null }, parked: [], trials: [], trialsUnread: null });
 
 /** What `fleet status --json` prints: the remote half's answer through the client. */
 function printed(list: typeof overdue): string {
@@ -83,4 +83,18 @@ test("A11-825: the board ignores the parked list, and the client prints one line
   let out = "";
   statusCommand([], { call: () => ({ reached: true, code: 0, stdout: remote.stdout, stderr: "" }), out: (t) => { out += t; }, err: () => {} });
   assert.match(out, /^a11y-worker-2 {2}parked since 2026-12-22: no answer to Wake on LAN$/m);
+});
+
+test("A11-835: the board ignores the trials, and the client prints one TRIAL line per box, or why they could not be read", () => {
+  const since = new Date(T0).toISOString();
+  const trial = { box: "a11y-worker-16", owner: "A11-813", release: "r@0.26.0", startedAt: since, owned: true, unownedSince: null, lastSeen: since, orphaned: false };
+  const table = (answer: Partial<Reading>) => {
+    const remote = boxStatusOf({ ...reading([]), ...answer }, NOW);
+    assert.deepEqual(boxRecordOf(remote.stdout), { alerts: [], skipped: [] });
+    let out = "";
+    statusCommand([], { call: () => ({ reached: true, code: 0, stdout: remote.stdout, stderr: "" }), out: (t) => { out += t; }, err: () => {} });
+    return out;
+  };
+  assert.match(table({ trials: [trial] }), /^TRIAL a11y-worker-16: r@0\.26\.0 for A11-813 since /m);
+  assert.match(table({ trialsUnread: "not JSON" }), /^TRIAL records unread: not JSON$/m);
 });

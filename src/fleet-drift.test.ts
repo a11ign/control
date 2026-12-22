@@ -10,12 +10,17 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { bookedReading, readFleetDrift, driftRecordOf, driftExitCode, DRIFT_EXIT, driftLines, driftingBoxes, parseDriftRecord, parseFreezeRun, previousRecordOf, readPreviousRecord, writeDriftRecord,
+import { bookedReading, readFleetDrift, driftRecordOf, driftExitCode, DRIFT_EXIT, driftLines, youngDriftLines, driftingBoxes, parseDriftRecord, parseFreezeRun, previousRecordOf, readPreviousRecord, writeDriftRecord,
   FLEET_DRIFT_PATH, FREEZE_RUN_PATH } from "./fleet-drift.ts";
 import type { DriftRecord, FreezeRun } from "./fleet-drift.ts";
 import type { WorkerProbe } from "./fleet-status.ts";
 import { LeaseLedger } from "./fleet-leases/ledger.ts";
 import { rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readExpectedFleet } from "./fleet-pins.ts";
+import { OFF_BUILD_OVERDUE_MS } from "./fleet-since.ts";
+import { driftFrom } from "./fleet-jobs/drift.ts";
+import type { TrialReading, TrialRecord } from "./fleet-trials.ts";
 
 const EXPECTED = { Windows: "26300.9711", Edge: "156.0.4314.42", NVDA: "2026.1.1", "Worker code": "47dcd71db00697b3", Display: "1920x1080" };
 const ON_MANIFEST = { windows: "26300.9711", edge: "156.0.4314.42", nvda: "2026.1.1", code: "47dcd71db00697b3", display: "1920x1080" };
@@ -68,7 +73,7 @@ const KINDS: { kind: string; field: string; box: Reading; has: string; wants: st
 for (const { kind, field, box, has, wants } of KINDS) {
   test(`one box off the manifest on ${kind} fails with exit 3, naming the box, the field, what it has and what the manifest wants`, async () => {
     const record = await recordOf([answering(2), answering(3), answering(5, box)]);
-    assert.deepEqual(record.differences, [{ box: boxName(5), field, has, wants, carried: false }]);
+    assert.deepEqual(record.differences, [{ box: boxName(5), field, has, wants, carried: false, since: NOW.toISOString() }]);
     assert.deepEqual(driftLines(record), [`fleet OFF THE MANIFEST — a11y-worker-5 ${field} has ${has}, the manifest wants ${wants}`]);
     assert.equal(record.firstSeenAt, NOW.toISOString());
     assert.equal(driftExitCode(record), 3);
@@ -130,10 +135,10 @@ test("a manifest that cannot be read FAILS the reading with its reason, because 
 
 test("the record's shape: names and versions only, the fields the announcement reads, and no address", async () => {
   const record = await recordOf([answering(2), answering(5, { edge: "157.0.1.1" }), silent(9)]);
-  assert.deepEqual(Object.keys(record).sort(), ["carryLost", "checkedAt", "differences", "expected", "firstSeenAt", "freeze", "reachable", "skipped", "total", "unreachable", "unreadable"]);
+  assert.deepEqual(Object.keys(record).sort(), ["carryLost", "checkedAt", "differences", "expected", "firstSeenAt", "freeze", "parked", "reachable", "skipped", "total", "trialBoxes", "trialRefusals", "unreachable", "unreadable"]);
   assert.deepEqual(record.expected, EXPECTED);
   assert.equal(record.checkedAt, NOW.toISOString());
-  assert.deepEqual(Object.keys(record.differences[0]).sort(), ["box", "carried", "field", "has", "wants"]);
+  assert.deepEqual(Object.keys(record.differences[0]).sort(), ["box", "carried", "field", "has", "since", "wants"]);
   assert.doesNotMatch(JSON.stringify(record), /192\.0\.2|http:/, "an inventory name, never an address");
 });
 
@@ -151,10 +156,10 @@ test("firstSeenAt is when the run of differences BEGAN: the next hour keeps it, 
 test("a box that differed and now does not answer keeps its last difference, marked carried: asleep is not back on the manifest", async () => {
   const first = await recordOf([answering(2), answering(5, { edge: "157.0.1.1" })]);
   const asleep = await recordOf([answering(2), silent(5)], { previous: first, now: LATER });
-  assert.deepEqual(asleep.differences, [{ box: boxName(5), field: "Edge", has: "157.0.1.1", wants: "156.0.4314.42", carried: true }]);
+  assert.deepEqual(asleep.differences, [{ box: boxName(5), field: "Edge", has: "157.0.1.1", wants: "156.0.4314.42", carried: true, since: NOW.toISOString() }]);
   assert.equal(asleep.firstSeenAt, NOW.toISOString());
   assert.equal(driftExitCode(asleep), 3);
-  assert.match(driftLines(asleep)[0], /\(last read; the box did not answer this time\)$/);
+  assert.match(driftLines(asleep)[0], /\(last read; it could not be compared again this time\)$/);
   // and the box, answering again on the manifest, clears it
   const back = await recordOf([answering(2), answering(5)], { previous: asleep, now: new Date("2026-10-25T12:00:00.000Z") });
   assert.deepEqual(back.differences, []);
@@ -364,7 +369,7 @@ test("the freeze run carries `leased` into the record, a record from before it r
 });
 
 function recordWith(freeze: FreezeRun | null): DriftRecord {
-  return { checkedAt: NOW.toISOString(), firstSeenAt: null, expected: EXPECTED, unreadable: null, reachable: 1, total: 1, unreachable: [], differences: [], freeze, carryLost: [], skipped: {} };
+  return { checkedAt: NOW.toISOString(), firstSeenAt: null, expected: EXPECTED, unreadable: null, reachable: 1, total: 1, unreachable: [], differences: [], freeze, carryLost: [], skipped: {}, parked: [], trialBoxes: [], trialRefusals: [] };
 }
 
 test("when every box is under a lease the line says so, not that no box answered", async () => {
@@ -375,4 +380,148 @@ test("when every box is under a lease the line says so, not that no box answered
   assert.doesNotMatch(driftLines(record).join("\n"), /no box answered/);
   assert.equal(driftExitCode(record), 4, "still excused by the unit: nothing was wrong, nothing could be read");
   t.done();
+});
+
+// --- A11-835: parked boxes, trials, and how old a difference must be ---------------------------------------------------------------------------
+
+const HOUR = 3_600_000;
+const at = (ms: number) => new Date(NOW.getTime() + ms);
+const TRIAL_CODE = "5936b67530156a24";
+const TRIAL_NVDA = "2026.3.2";
+const ON_TRIAL = { code: TRIAL_CODE, nvda: TRIAL_NVDA };
+const trialOn = (n: number, over: Partial<TrialRecord> = {}): TrialRecord =>
+  ({ box: boxName(n), owner: "A11-813", release: "r@0.26.0", code: TRIAL_CODE, core: "c".repeat(40), startedAt: at(-HOUR).toISOString(), nvda: TRIAL_NVDA, ...over });
+const reading = (...records: TrialRecord[]): TrialReading => ({ trials: { records }, jobsOf: () => [] });
+async function trialRecord(probes: WorkerProbe[], trials: TrialReading, { previous = null, now = NOW }: { previous?: DriftRecord | null; now?: Date } = {}) {
+  return driftRecordOf({ ...await read(probes), previous, freeze: null, trials, now });
+}
+
+test("A11-835: a parked box is not asked, is named, and is in no count, even with an old difference and a lost record behind it", async () => {
+  const t = booked();
+  const mark = { since: "2026-12-22", reason: "kept off on purpose" };
+  const before = { ...await recordOf([answering(2), answering(3, { edge: "157.0.1.1" })]), carryLost: [boxName(3)] };
+  const asked: string[] = [];
+  const run = (parked: boolean) => bookedReading({ ledger: t.ledger, freeze: null, now: LATER, previous: { previous: before, previousUnreadable: false },
+    workers: [workerOf(2), { ...workerOf(3), ...(parked ? { parked: mark } : {}) }],
+    deps: { expected: () => EXPECTED, probe: async (worker) => { asked.push(worker.name); return worker.name === boxName(2) ? answering(2) : silent(3); } } });
+  const { record } = await run(true);
+  assert.deepEqual(asked, [boxName(2)]);
+  assert.deepEqual(record.parked, [boxName(3)]);
+  assert.deepEqual([record.total, record.reachable, record.unreachable, record.carryLost, record.differences], [1, 1, [], [], []]);
+  assert.equal(driftExitCode(record), 0);
+  assert.ok(driftLines(record).includes("parked, so not read: a11y-worker-3"));
+  assert.deepEqual(parseDriftRecord(JSON.stringify(record))?.parked, [boxName(3)]);
+  assert.equal(driftExitCode((await run(false)).record), 3, "negative control: the same silent box, not parked, still fails");
+  t.done();
+});
+
+test("A11-835: a trial's worker code and NVDA are marked with its owner, and neither fail the check nor begin a run of drift", async () => {
+  const record = await trialRecord([answering(2), answering(6, ON_TRIAL)], reading(trialOn(6)));
+  assert.deepEqual(record.differences.map(({ box, field, trial }) => [box, field, trial]), [[boxName(6), "NVDA", "A11-813"], [boxName(6), "Worker code", "A11-813"]]);
+  assert.equal(record.firstSeenAt, null);
+  assert.equal(driftExitCode(record), 0);
+  assert.match(driftLines(record)[0], /^on trial for A11-813, not drift — a11y-worker-6 NVDA has 2026\.3\.2/);
+  assert.doesNotMatch(driftLines(record).join("\n"), /OFF THE MANIFEST|fleet on the manifest/);
+  assert.deepEqual(parseDriftRecord(JSON.stringify(record)), record, "the mark survives the file");
+  assert.equal(driftExitCode(await trialRecord([answering(2), answering(6, ON_TRIAL)], reading())), 3, "negative control: no record of a trial, so it is drift");
+});
+
+test("A11-835: a third field on a trial box is drift, and the trial's own stay marked", async () => {
+  const record = await trialRecord([answering(6, { ...ON_TRIAL, edge: "157.0.1.1" })], reading(trialOn(6)));
+  assert.deepEqual(record.differences.filter(({ trial }) => trial === undefined).map(({ field }) => field), ["Edge"]);
+  assert.equal(driftExitCode(record), 3);
+  assert.equal(record.firstSeenAt, NOW.toISOString());
+});
+
+test("A11-835: a trial that excuses nothing leaves its differences as drift, and the record says why", async () => {
+  const record = await trialRecord([answering(6, ON_TRIAL)], { trials: { unreadable: "trials.json is not JSON" }, jobsOf: () => [] });
+  assert.equal(driftExitCode(record), 3);
+  assert.ok(driftLines(record).includes("no trial is excused: trials.json is not JSON"));
+});
+
+test("A11-835: a trial box that falls asleep stays excused by its last-read code while the trial is owned, and is drift once it is not", async () => {
+  const awake = await trialRecord([answering(2), answering(6, ON_TRIAL)], reading(trialOn(6)));
+  const asleep = (now: Date) => trialRecord([answering(2), silent(6)], reading(trialOn(6)), { previous: awake, now });
+  assert.equal(driftExitCode(await asleep(at(HOUR / 2))), 0);
+  const lapsed = await asleep(at(3 * HOUR));
+  assert.deepEqual(lapsed.differences.map(({ carried, trial }) => [carried, trial]), [[true, undefined], [true, undefined]], "the old mark is not carried");
+  assert.equal(driftExitCode(lapsed, { minAgeMs: OFF_BUILD_OVERDUE_MS }), 3);
+});
+
+test("A11-835: the job service still reads a trial box as off the manifest, so no ordinary job is given it", async () => {
+  const record = await trialRecord([answering(2), answering(6, ON_TRIAL)], reading(trialOn(6)));
+  assert.deepEqual(Object.keys(driftFrom(JSON.stringify(record))), [boxName(6)]);
+});
+
+test("A11-835: with `--record` a difference fails at 2 h and not before; a person's run fails at once", async () => {
+  const off = [answering(2), answering(5, { edge: "157.0.1.1" })];
+  const first = await recordOf(off);
+  const young = await recordOf(off, { previous: first, now: at(OFF_BUILD_OVERDUE_MS - 1) });
+  const old = await recordOf(off, { previous: young, now: at(OFF_BUILD_OVERDUE_MS) });
+  const unit = (record: DriftRecord) => driftExitCode(record, { minAgeMs: OFF_BUILD_OVERDUE_MS });
+  assert.deepEqual([unit(first), unit(young), unit(old)], [0, 0, 3]);
+  assert.deepEqual([first, young, old].map((record) => driftExitCode(record)), [3, 3, 3]);
+  assert.deepEqual(youngDriftLines(young, OFF_BUILD_OVERDUE_MS), ["1 difference(s) above began less than 2 h ago and do not fail this check yet"]);
+  assert.deepEqual(youngDriftLines(old, OFF_BUILD_OVERDUE_MS), []);
+});
+
+test("A11-835: an unreadable manifest and a lost record fail the unit at once: a check that could not be made is not a young difference", async () => {
+  const unreadable = driftRecordOf({ ...await read([answering(2)], () => { throw new Error("no manifest"); }), previous: null, freeze: null, now: NOW });
+  const lost = await recordOf([answering(2), silent(9)], { previousUnreadable: true });
+  for (const record of [unreadable, lost]) assert.equal(driftExitCode(record, { minAgeMs: OFF_BUILD_OVERDUE_MS }), 3);
+});
+
+test("A11-835: `since` starts again when a deploy moves the box's worker code, for the two fields a trial changes and for no other", async () => {
+  const first = await trialRecord([answering(6, { ...ON_TRIAL, edge: "157.0.1.1" })], reading(trialOn(6)));
+  const second = await trialRecord([answering(6, { code: "aaaaaaaaaaaaaaaa", nvda: TRIAL_NVDA, edge: "157.0.1.1" })], reading(trialOn(6)), { previous: first, now: at(5 * HOUR) });
+  assert.deepEqual(second.differences.map(({ field, since }) => [field, since]),
+    [["Edge", NOW.toISOString()], ["NVDA", at(5 * HOUR).toISOString()], ["Worker code", at(5 * HOUR).toISOString()]]);
+  const same = await trialRecord([answering(6, ON_TRIAL)], reading(trialOn(6)), { previous: first, now: at(5 * HOUR) });
+  assert.deepEqual(same.differences.map(({ since }) => since), [NOW.toISOString(), NOW.toISOString()], "negative control: the code did not move");
+});
+
+test("A11-835: a record from before `since` dates its differences by its run of differences, so known drift does not pass the first reading after it", () => {
+  const old = { checkedAt: NOW.toISOString(), differences: [{ box: boxName(5), field: "Edge", has: "1", wants: "2", carried: false }] };
+  assert.equal(parseDriftRecord(JSON.stringify({ ...old, firstSeenAt: at(-72 * HOUR).toISOString() }))?.differences[0]?.since, at(-72 * HOUR).toISOString());
+  assert.equal(parseDriftRecord(JSON.stringify(old))?.differences[0]?.since, NOW.toISOString());
+});
+
+test("A11-835: a box put back from its trial and then asleep is not drift; one whose trial is still recorded is judged as before", async () => {
+  const onTrial = await trialRecord([answering(2), answering(6, { ...ON_TRIAL, edge: "157.0.1.1" })], reading(trialOn(6)));
+  const asleep = (trials: TrialReading) => trialRecord([answering(2), silent(6)], trials, { previous: onTrial, now: at(HOUR / 2) });
+  assert.deepEqual((await asleep(reading())).differences.map(({ field }) => field), ["Edge"], "what the trial made is gone; the real difference stays");
+  assert.deepEqual((await asleep(reading(trialOn(6)))).differences.map(({ field }) => field), ["Edge", "NVDA", "Worker code"]);
+  const unread = await asleep({ trials: { unreadable: "x" }, jobsOf: () => [] });
+  assert.equal(unread.differences.length, 3, "an unread trial file is not a put-back");
+  const later = await trialRecord([answering(2), silent(6)], reading(), { previous: parseDriftRecord(JSON.stringify(unread)), now: at(HOUR) });
+  assert.deepEqual(later.differences.map(({ field }) => field), ["Edge"], "nor does it, or a trial that lapsed first, hide the put-back that follows");
+});
+
+test("A11-835: an hour with an unreadable manifest does not restart the age of known drift", async () => {
+  const off = [answering(2), answering(5, { edge: "157.0.1.1" })];
+  const first = await recordOf(off);
+  const blind = driftRecordOf({ ...await read(off, () => { throw new Error("no manifest"); }), previous: first, freeze: null, now: at(4 * HOUR) });
+  assert.deepEqual(blind.differences.map(({ box, carried, since }) => [box, carried, since]), [[boxName(5), true, NOW.toISOString()]]);
+  const after = await recordOf(off, { previous: blind, now: at(5 * HOUR) });
+  assert.equal(driftExitCode(after, { minAgeMs: OFF_BUILD_OVERDUE_MS }), 3);
+});
+
+test("A11-835: the program itself: a new difference passes with --record and fails without it", async () => {
+  const expected = await readExpectedFleet();
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-main-"));
+  try {
+    // One worker that nothing listens for, and a previous record that says it differs: carried, and as old as that record.
+    const run = (flags: string[], hoursAgo: number) => {
+      const checkedAt = new Date(Date.now() - hoursAgo * HOUR).toISOString();
+      writeDriftRecord(join(dir, FLEET_DRIFT_PATH), { ...recordWith(null), checkedAt, expected,
+        differences: [{ box: "127.0.0.1:9", field: "Edge", has: "1", wants: "2", carried: false, since: checkedAt }] });
+      return spawnSync(process.execPath, [new URL("./fleet-drift.ts", import.meta.url).pathname, ...flags],
+        { cwd: dir, encoding: "utf8", env: { ...process.env, A11Y_WORKERS: "http://127.0.0.1:9", A11Y_FLEET_LEASES_DIR: dir } });
+    };
+    const young = run(["--record"], 1);
+    assert.equal(young.status, 4, `${young.stdout}${young.stderr}`);
+    assert.match(young.stdout, /do not fail this check yet/);
+    assert.equal(run(["--record"], 3).status, 3);
+    assert.equal(run([], 1).status, 3);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
