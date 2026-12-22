@@ -228,3 +228,12 @@ test("requestJson: the same status, ok flag, text and parsed body, and the same 
     server.close();
   }
 });
+
+test("a parked box keeps its own name: a key with a value on its line opens no block (A11-813)", () => {
+  const inventory = [
+    "all:", "  children:", "    a11y_workers:  # the boxes", "      hosts:",
+    "        a11y-worker-2:", "          # BEGIN a11y_parked a11y-worker-2", "          a11y_parked: \"2026-12-22: no answer to Wake on LAN\"",
+    "          ansible_host: 10.0.0.2", "        a11y-worker-3:", "          ansible_host: 10.0.0.3",
+  ].join("\n");
+  assert.deepEqual(Object.values(carried.workerNamesFromInventory(inventory)), ["a11y-worker-2", "a11y-worker-3"]);
+});

@@ -321,8 +321,12 @@ function descend(stack: Frame[], line: string) {
   if (!match) return;
   const indent = match[1].length;
   while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
-  stack.push({ indent, key: match[2] });
+  // Only a key that OPENS a block is part of the path. A parked box carries `a11y_parked: "<why>"` above its `ansible_host`
+  // (`park.yml`), and as a frame that line named the box `a11y_parked`, which refused every deploy (A11-813).
+  if (NOTHING_AFTER_THE_KEY.test(line.slice(match[0].length))) stack.push({ indent, key: match[2] });
 }
+
+const NOTHING_AFTER_THE_KEY = /^\s*(?:#.*)?$/;
 
 /**
  * Which group each line of the inventory sits in, index-aligned with `text.split(/\r?\n/)`.
