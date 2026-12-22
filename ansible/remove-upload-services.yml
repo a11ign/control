@@ -1,0 +1,270 @@
+---
+# Remove the closed Samba share, the upload server and their test files from the control plane, and prove it
+# (A11-829).
+#
+# ## Why
+#
+# The control plane holds the fleet SSH key. A11-826 closed two ways for anyone on the LAN to write files as
+# root there, and deleted nothing, so one `systemctl enable --now` brought the hole back. The owner approved
+# permanent removal on one condition: nothing uses the shared folder.
+#
+# 8099 (`a11y-bootstrap`, the read-only first-boot files for new workers) stays up. This play only reads it.
+#
+# ## Run
+#
+#     ansible-playbook remove-upload-services.yml --check   # refuses or passes; changes nothing
+#     ansible-playbook remove-upload-services.yml           # removes, then reads back; a second run is changed=0
+#
+# THIS CANNOT BE UNDONE. Before anything changes, the play stops if a directory holds anything but its one
+# test file, a file differs from the one that was approved for removal (by SHA-256), Samba serves another
+# share, a closed port is listening again, 8099 does not answer, or apt would touch any other package.
+#
+# `remove`, not `purge`: purging `samba-common` deletes /etc/samba, /var/lib/samba, /var/cache/samba and the
+# Samba logs. The share's definition, /etc/samba/smb.conf, is deleted by name instead. No autoremove.
+- name: The control plane must be in the inventory before anything claims to have run
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The control plane must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_control
+        inventory_group_noun: control plane
+
+    - name: The control-plane key must be supplied
+      ansible.builtin.include_tasks: tasks/require-control-plane-key.yml
+
+- name: Remove the closed Samba share and the upload server from the control plane (A11-829)
+  hosts: a11y_control
+  gather_facts: false
+  vars:
+    closed_tcp_ports: ["139", "445", "8100"]
+    samba_packages:
+      - samba
+      - samba-common
+      - samba-common-bin
+      - samba-libs
+      - samba-vfs-modules
+      - samba-dsdb-modules
+      - samba-ad-provision
+      - python3-samba
+    # Each as it was read when removal was approved. Another content under the same name is not approved.
+    doomed_files:
+      - path: /etc/samba/smb.conf
+        sha256: 273e6cc8340d3463a1face9489ca535dfdb667a5fe33066ce72f5e414e332393
+      - path: /srv/upload/probe.txt
+        sha256: 2baa742df70b1461630ef19d05084929c428c8b0442c76755315cab4fdd0def0
+      - path: /tmp/uploads/test.txt
+        sha256: 18628c432b1fddafffeed1a9844a6b80bb00266a44389dd48890d5ac9034de01
+      - path: /root/upload.py
+        sha256: d37194a5484ecd1563d661250f014d78c661b6da0194a930b3fefc31fc8102a7
+    doomed_directories:
+      - path: /srv/upload
+        holds: probe.txt
+      - path: /tmp/uploads
+        holds: test.txt
+    # Every status but these two means some of the package is still there.
+    # Both are forced off on the command line, so the host's own apt configuration cannot turn either on. A
+    # purge would delete /etc/samba, the Samba state and the logs.
+    apt_remove_options: [-o, APT::Get::AutomaticRemove=false, -o, APT::Get::Purge=false]
+    absent_package_states: ' (not-installed|config-files)$'
+    package_states_argv: "{{ ['dpkg-query', '--show', package_state_format] + samba_packages }}"
+    package_state_format: '--showformat=${Package} ${db:Status-Status}\n'
+    # A refused or unanswered connection reads `closed`; 8099 answering 200 shows the machine was reachable at all.
+    outside_probe: |
+      import socket, sys, urllib.request
+      host, http_port, closed_ports = sys.argv[1], sys.argv[2], sys.argv[3:]
+      for port in closed_ports:
+          try:
+              socket.create_connection((host, int(port)), timeout=5).close()
+              print(f"{port} open")
+          except OSError:
+              print(f"{port} closed")
+      opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+      try:
+          print(f"{http_port} HTTP {opener.open(f'http://{host}:{http_port}/', timeout=10).status}")
+      except OSError as error:
+          print(f"{http_port} unanswered: {error}")
+
+  tasks:
+    # ---- 1. Refuse before changing anything. Every task here reads only, also under --check. ----
+    - name: Read the process serving 8099
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=MainPID, --value, a11y-bootstrap]
+      register: bootstrap_before
+      changed_when: false
+      failed_when: bootstrap_before.rc != 0 or bootstrap_before.stdout | int == 0
+      check_mode: false
+
+    - name: 8099 must answer before anything changes
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8099/
+        use_proxy: false
+      changed_when: false
+      check_mode: false
+
+    # An absent directory, file or package passes, so a finished or half-finished run can be repeated.
+    - name: Refuse unless only what was approved for removal would be removed
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          export LC_ALL=C
+          refuse() { echo "REFUSED, nothing was changed: $*" >&2; exit 1; }
+          there() { [ -e "$1" ] || [ -L "$1" ]; }
+
+          {% for directory in doomed_directories %}
+          path={{ directory.path | quote }}
+          if there "$path"; then
+            [ -d "$path" ] && [ ! -L "$path" ] || refuse "$path is not a plain directory"
+            others=$(find "$path" -mindepth 1 -maxdepth 1 ! -name {{ directory.holds | quote }})
+            [ -z "$others" ] || refuse "$path holds more than {{ directory.holds }}: $others"
+          fi
+          {% endfor %}
+
+          {% for file in doomed_files %}
+          path={{ file.path | quote }}
+          if there "$path"; then
+            [ -f "$path" ] && [ ! -L "$path" ] || refuse "$path is not a plain file"
+            sum=$(sha256sum "$path")
+            [ "${sum%% *}" = {{ file.sha256 | quote }} ] || refuse "$path has changed: sha256 ${sum%% *}"
+          fi
+          {% endfor %}
+
+          if there /etc/samba/smb.conf && command -v testparm >/dev/null; then
+            config=$(testparm -s 2>/dev/null) || refuse "testparm -s failed"
+            shares=$(sed -n 's/^\[\(.*\)\]$/\1/p' <<<"$config" | grep -vx -e global -e upload || true)
+            [ -z "$shares" ] || refuse "Samba serves another share: $shares"
+          fi
+
+          listeners=$(ss -Hltn '( sport = :139 or sport = :445 or sport = :8100 )')
+          [ -z "$listeners" ] || refuse "a closed port is listening again: $listeners"
+
+          simulated=$(apt-get -s {{ apt_remove_options | join(' ') }} remove {{ samba_packages | join(' ') }})
+          changes=$(grep -E '^(Inst|Conf|Remv|Purg) ' <<<"$simulated" || true)
+          unapproved=$(awk -v approved={{ samba_packages | join(' ') | quote }} '
+            BEGIN { split(approved, names, " "); for (i in names) may_go[names[i]] = 1 }
+            $1 != "" && ($1 != "Remv" || !($2 in may_go))' <<<"$changes")
+          [ -z "$unapproved" ] || refuse "apt would change a package outside the approved set: $unapproved"
+          echo "$changes"
+      register: approved_removal
+      changed_when: false
+      check_mode: false
+
+    - name: Show what apt would remove
+      ansible.builtin.debug:
+        var: approved_removal.stdout_lines
+
+    # ---- 2. Remove, each by its full name. ----
+    - name: Read which of the Samba packages are installed
+      ansible.builtin.command:
+        argv: "{{ package_states_argv }}"
+      register: packages_before
+      changed_when: false
+      # 1 is "one of these names is not known to dpkg", which a removed package may become.
+      failed_when: packages_before.rc not in [0, 1]
+      check_mode: false
+
+    # `apt-get` itself, so the simulation above and this removal use one resolver.
+    - name: Remove the Samba packages
+      ansible.builtin.command:
+        argv: "{{ ['apt-get', 'remove', '-y'] + apt_remove_options + samba_packages }}"
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      changed_when: true
+      when: packages_before.stdout_lines | reject('search', absent_package_states) | list | length > 0
+
+    # `rm` without `-r`, so that a directory put at one of these names after the check is never emptied.
+    - name: Delete the share's definition, the two test files and the upload server
+      ansible.builtin.command:
+        argv: [rm, --, "{{ item.path }}"]
+        removes: "{{ item.path }}"
+      loop: "{{ doomed_files }}"
+
+    # `rmdir`, not a recursive delete: a file that appeared after the check fails the play and survives.
+    - name: Remove the two emptied directories
+      ansible.builtin.command:
+        argv: [rmdir, "{{ item.path }}"]
+        removes: "{{ item.path }}"
+      loop: "{{ doomed_directories }}"
+
+    # ---- 3. Read back. ----
+    - name: Read the state back
+      when: not ansible_check_mode
+      block:
+        - name: Read the removed paths
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop: "{{ (doomed_files + doomed_directories) | map(attribute='path') | list }}"
+          register: paths_after
+
+        - name: Read the Samba packages again
+          ansible.builtin.command:
+            argv: "{{ package_states_argv }}"
+          register: packages_after
+          changed_when: false
+          failed_when: packages_after.rc not in [0, 1]
+
+        - name: Read TCP listeners on the closed ports
+          ansible.builtin.command:
+            argv: [ss, -Hltn, "( sport = :139 or sport = :445 or sport = :8100 )"]
+          register: tcp_listeners
+          changed_when: false
+
+        - name: Read UDP sockets on the NetBIOS ports
+          ansible.builtin.command:
+            argv: [ss, -Hlun, "( sport = :137 or sport = :138 )"]
+          register: udp_sockets
+          changed_when: false
+
+        # From the machine running the play, because what the LAN can reach is the risk.
+        - name: Probe the control plane from this machine
+          ansible.builtin.command:
+            argv: "{{ [ansible_playbook_python, '-I', '-c', outside_probe, ansible_host, '8099'] + closed_tcp_ports }}"
+          delegate_to: localhost
+          register: outside
+          changed_when: false
+
+        - name: Read 8099 on the control plane
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8099/
+            use_proxy: false
+          register: bootstrap_http
+          changed_when: false
+          failed_when: false
+
+        - name: Read the process serving 8099 again
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=MainPID, --value, a11y-bootstrap]
+          register: bootstrap_after
+          changed_when: false
+
+        - name: Collect the read-back
+          ansible.builtin.set_fact:
+            read_back:
+              paths_still_there: "{{ paths_after.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+              samba_packages_installed: >-
+                {{ packages_after.stdout_lines | reject('search', absent_package_states) | list }}
+              tcp_listeners_on_139_445_8100: "{{ tcp_listeners.stdout_lines }}"
+              udp_sockets_on_137_138: "{{ udp_sockets.stdout_lines }}"
+              from_this_machine: "{{ outside.stdout_lines }}"
+              on_the_plane_8099_status: "{{ bootstrap_http.status }}"
+              bootstrap_main_pid_before_and_after: ["{{ bootstrap_before.stdout }}", "{{ bootstrap_after.stdout }}"]
+
+        - name: Show the read-back
+          ansible.builtin.debug:
+            var: read_back
+
+        - name: The share and the upload server are gone and 8099 was left alone
+          ansible.builtin.assert:
+            that:
+              - read_back.paths_still_there | length == 0
+              - read_back.samba_packages_installed | length == 0
+              - read_back.tcp_listeners_on_139_445_8100 | length == 0
+              - read_back.udp_sockets_on_137_138 | length == 0
+              - read_back.from_this_machine == ['139 closed', '445 closed', '8100 closed', '8099 HTTP 200']
+              - bootstrap_http.status == 200
+              - bootstrap_after.stdout == bootstrap_before.stdout
+            fail_msg: >-
+              The control plane is not in the state this play promises; the read-back above says where. If 8099
+              stopped answering, run `systemctl start a11y-bootstrap` there.
