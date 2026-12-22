@@ -20,12 +20,26 @@ export type PinsReading = { pins: unknown } | { unreadable: string };
 const endedOnItsBox = ({ status, startedAt }: CaptureEntry): boolean => (status === "done" || status === "failed") && startedAt !== undefined;
 
 /**
- * The boxes `agreement` compares, in the job's order: those that captured. A box that ran nothing made no record, so its versions say nothing of the results.
- * With no capture ended (the manifest written when a job starts), every box.
+ * Whether the boxes that captured agree, and `boxes`: the ones compared, in the job's order. A box that ran nothing made no record, so its versions say nothing
+ * of the results; with no capture ended (the manifest written when a job starts), every box is compared. `fleetConsistency` leaves out a box with no reading
+ * without saying so, so one that captured unread is a mismatch here. A facts job reads no `/health` by design.
  */
-function boxesToCompare({ boxes, captures }: JobStateFile): string[] {
+function agreementOf(request: JobRequest, { boxes, captures, readings }: JobStateFile) {
   const captured = new Set(captures.filter(endedOnItsBox).map((c) => c.box));
-  return captured.size === 0 ? boxes : boxes.filter((name) => captured.has(name));
+  const guests = boxes.filter((name) => captured.size === 0 || captured.has(name)).map((worker) => ({
+    worker,
+    ...(readings[worker]?.environment ? { environment: readings[worker]!.environment! } : {}),
+    ...(readings[worker]?.policy ? { policy: readings[worker]!.policy! } : {}),
+  }));
+  const unread = isFactsJob(request) ? [] : guests.filter((g) => captured.has(g.worker) && !g.environment).map((g) => g.worker);
+  const { consistent, mismatches, reportedOnly, compared } = fleetConsistency(guests);
+  return {
+    consistent: consistent && unread.length === 0,
+    mismatches: [...describeMismatches(mismatches), ...unread.map((name) => `${name}: captured, but its versions were not read when the job began, so they are compared with nothing`)],
+    reportedOnly: describeReportedOnly(reportedOnly),
+    compared,
+    boxes: guests.filter((g) => g.environment || g.policy).map((g) => g.worker),
+  };
 }
 
 /**
@@ -34,13 +48,6 @@ function boxesToCompare({ boxes, captures }: JobStateFile): string[] {
  * boxes that captured agree with each other (recorded; it does not refuse the job), and each capture. Boxes are named, never addressed.
  */
 export function buildManifest({ request, state, pins, selfAgreement = { selfAgreement: null, selfAgreementReason: "not computed until the job is done" } }: { request: JobRequest; state: JobStateFile; pins: PinsReading; selfAgreement?: SelfAgreementField }) {
-  const compared = boxesToCompare(state);
-  const guests = compared.map((worker) => ({
-    worker,
-    ...(state.readings[worker]?.environment ? { environment: state.readings[worker]!.environment! } : {}),
-    ...(state.readings[worker]?.policy ? { policy: state.readings[worker]!.policy! } : {}),
-  }));
-  const agreement = fleetConsistency(guests);
   const cases = request.cases !== undefined;
   const facts = isFactsJob(request);
   return {
@@ -75,7 +82,7 @@ export function buildManifest({ request, state, pins, selfAgreement = { selfAgre
       };
     }),
     dropped: state.dropped,
-    agreement: { consistent: agreement.consistent, mismatches: describeMismatches(agreement.mismatches), reportedOnly: describeReportedOnly(agreement.reportedOnly), compared: agreement.compared, boxes: compared },
+    agreement: agreementOf(request, state),
     notes: state.notes,
     ...selfAgreement,
     captures: state.captures.map(({ page, pass, file, box, status, startedAt, finishedAt, httpStatus, error, note, bounces, case: caseId, group, attempt }) =>

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildManifest } from "./manifest.ts";
-import { STORE_VERSION } from "./types.ts";
+import { FACTS_STORE_VERSION, STORE_VERSION } from "./types.ts";
 import type { BoxReading, CaptureEntry, JobRequest, JobStateFile } from "./types.ts";
 
 const AT = "2026-12-22T02:46:30.000Z";
@@ -21,9 +21,9 @@ const capture = (box: string, status: CaptureEntry["status"], over: Partial<Capt
 const sent = (box: string, status: "done" | "failed" = "done") => capture(box, status, { startedAt: AT, finishedAt: AT });
 
 /** w2, w3 and w4 are on one NVDA; w8 is on another. */
-const odd: Record<string, BoxReading> = { w2: on("2026.1.1"), w3: on("2026.1.1"), w4: on("2026.1.1"), w8: on("2026.3.2") };
+const oneBoxDiffers: Record<string, BoxReading> = { w2: on("2026.1.1"), w3: on("2026.1.1"), w4: on("2026.1.1"), w8: on("2026.3.2") };
 
-function manifestOf(captures: CaptureEntry[], readings: Record<string, BoxReading> = odd) {
+function manifestOf(captures: CaptureEntry[], readings: Record<string, BoxReading | null> = oneBoxDiffers) {
   const state: JobStateFile = { version: STORE_VERSION, state: "done", boxes: Object.keys(readings), readings, dropped: [], captures, notes: [], startedAt: AT };
   return buildManifest({ request, state, pins: { pins: {} } });
 }
@@ -53,7 +53,7 @@ test("a box whose only capture was sent and failed is compared, since its record
   assert.equal(agreement.consistent, false);
 });
 
-test("a box whose captures were never sent to an end is not compared: failed unsent, skipped, pending or in flight", () => {
+test("a box with no capture that was sent and ended is not compared: failed unsent, skipped, pending or in flight", () => {
   for (const idle of [capture("w8", "failed", { finishedAt: AT }), capture("w8", "skipped"), capture("w8", "pending"), capture("w8", "dispatched", { startedAt: AT })]) {
     const { agreement } = manifestOf([sent("w2"), idle]);
     assert.deepEqual(agreement.boxes, ["w2"], `${idle.status} must not count`);
@@ -71,4 +71,24 @@ test("with no capture ended, every box is compared, as in the manifest written w
   const { agreement } = manifestOf([capture("w2", "pending")]);
   assert.deepEqual(agreement.boxes, ["w2", "w3", "w4", "w8"]);
   assert.equal(agreement.consistent, false);
+});
+
+test("a box that captured and whose versions were not read makes the job inconsistent, and is not named as compared", () => {
+  const { agreement } = manifestOf([sent("w2"), sent("w3"), sent("w9")], { ...oneBoxDiffers, w9: null });
+  assert.equal(agreement.consistent, false);
+  assert.deepEqual(agreement.mismatches, ["w9: captured, but its versions were not read when the job began, so they are compared with nothing"]);
+  assert.deepEqual(agreement.boxes, ["w2", "w3"]);
+});
+
+test("a box that was not read and captured nothing changes no answer, and is not named as compared", () => {
+  const { agreement } = manifestOf([sent("w2")], { ...oneBoxDiffers, w9: null });
+  assert.equal(agreement.consistent, true);
+  assert.deepEqual(agreement.boxes, ["w2"]);
+});
+
+test("a facts job reads no `/health`, so it names no box as compared and finds no mismatch", () => {
+  const state: JobStateFile = { version: FACTS_STORE_VERSION, state: "done", boxes: ["w2"], readings: {}, dropped: [], captures: [sent("w2")], notes: [], startedAt: AT };
+  const { agreement } = buildManifest({ request: { ...request, version: FACTS_STORE_VERSION, kind: "facts" }, state, pins: { pins: {} } });
+  assert.equal(agreement.consistent, true);
+  assert.deepEqual(agreement.boxes, []);
 });
