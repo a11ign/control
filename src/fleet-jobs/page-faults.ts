@@ -1,0 +1,38 @@
+/**
+ * WHICH FAILED CAPTURES THE PAGE CAUSED (A11-843). The worker answers a page's own failure with the same 500 as a broken box's, and only the box's may
+ * take it out of its job. Judged by the answer's `fault` code and `diagnostics` marks, never the wording of `error`.
+ */
+
+/**
+ * The worker's codes that can be the page's, under their names in `@a11ign/screenreader-worker/capture-faults`. Written here because the service does not
+ * import the worker package; `page-faults.test.ts` holds them to it.
+ */
+export const PAGE_FAULT = {
+  PAGE_JS_DIALOG: "page-js-dialog",
+  RENDERER_OVER_LIMIT: "renderer-over-limit",
+  ENDED_ON_ERROR_PAGE: "ended-on-error-page",
+  STRUCTURE_SWEEPS_SKIPPED: "structure-sweeps-skipped",
+} as const;
+
+/** The page's whatever else the answer says: the same page does it again on a fresh browser. */
+const ALWAYS_THE_PAGES: readonly unknown[] = [PAGE_FAULT.PAGE_JS_DIALOG, PAGE_FAULT.RENDERER_OVER_LIMIT, PAGE_FAULT.ENDED_ON_ERROR_PAGE];
+
+type Fields = Record<string, unknown>;
+const fieldsOf = (value: unknown): Fields => (typeof value === "object" && value !== null ? (value as Fields) : {});
+
+/**
+ * Whether a modal dialog held headings or links of the page. A broken worker also finds no structure, so without this the code stays the box's fault.
+ * The last `structureSelfCheck` mark decides: it is the answered attempt's.
+ */
+function heldByModal(diagnostics: unknown): boolean {
+  const marks = Array.isArray(diagnostics) ? diagnostics.map(fieldsOf) : [];
+  const { heading, link } = fieldsOf(marks.filter((mark) => mark.event === "structureSelfCheck").at(-1)?.behindModal);
+  return Number(heading) > 0 || Number(link) > 0;
+}
+
+/** Whether the page caused the failure this answer body reports. A body that does not say so is the box's fault. PURE. */
+export function causedByPage(body: unknown): boolean {
+  const { fault, diagnostics } = fieldsOf(body);
+  if (fault === PAGE_FAULT.STRUCTURE_SWEEPS_SKIPPED) return heldByModal(diagnostics);
+  return ALWAYS_THE_PAGES.includes(fault);
+}
