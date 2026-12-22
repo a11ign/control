@@ -5,7 +5,7 @@
 
 /**
  * The worker's codes that can be the page's, under their names in `@a11ign/screenreader-worker/capture-faults`. Written here because the service does not
- * import the worker package; `page-faults.test.ts` holds them to it.
+ * import the worker package; `scripts/page-fault-codes.test.ts` holds them to it.
  */
 export const PAGE_FAULT = {
   PAGE_JS_DIALOG: "page-js-dialog",
