@@ -1,17 +1,18 @@
-# A11-839, step 1 of 3: control's checkouts can follow `main` together with their packages
+# A11-839, step 2 of 3: the four units bring `/root/control` to `main` together with its packages
 
-`src/checkout-follow/follow.ts` installs a new commit's packages in a staging folder, then moves the tree and swaps the packages in; a failed install moves nothing. `jobs-copy.ts` and `cli-copy.ts` run the present plays for the other two checkouts, when they are behind and no fleet job is queued or running. Two timer pairs and the plays that lay them are added and are NOT laid by this step. `fleet-cli-agents-install.yml` names the checkout where it is, `~/.atomaut/fleet-cli`.
+The auto-off, drift, sweep and daily freeze units run `src/checkout-follow/follow.ts` as their `ExecStartPre`, in place of their own `git fetch` and `git merge`. `src/checkout-follow/units.test.ts` runs each shipped line on a real repository: a changed lockfile moves the tree and the packages together, and a failed install moves neither.
+
+The packages are already linked in a review checkout, so nothing here installs.
 
 Acceptance:
 ```bash
 set -euo pipefail
-pnpm install --frozen-lockfile
-node --test src/checkout-follow/*.test.ts src/control-owned/no-scheduled-install.test.ts src/fleet-cli-agents-install.test.ts src/fleet-jobs/cli-lists-agreement.test.ts src/fleet-jobs/fleet-jobs-unit.test.ts
+node --test src/checkout-follow/*.test.ts src/control-owned/no-scheduled-install.test.ts src/fleet-auto-off.test.ts src/fleet-drift.test.ts src/fleet-sweep.test.ts
 pnpm run typecheck
 pnpm test
-for play in fleet-jobs-follow-schedule fleet-cli-follow-schedule fleet-cli-agents-install; do
+for play in auto-off-schedule freeze-schedule fleet-sweep-schedule fleet-jobs-follow-schedule fleet-cli-follow-schedule; do
   ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook --syntax-check -i ansible/inventory.example.yml "ansible/$play.yml"
 done
-# the inventory jobs-copy.ts hands the play names one control machine: this one
-ANSIBLE_CONFIG=ansible/ansible.cfg ansible-inventory -i src/checkout-follow/this-control-machine.ini --playbook-dir ansible --host a11y-control | grep -q '"ansible_connection": "local"'
+# no unit moves /root/control by itself any more; the install server's unit serves another checkout
+test "$(grep -l '^ExecStartPre=.*git merge' ansible/files/*.service)" = ansible/files/a11y-bootstrap.service
 ```

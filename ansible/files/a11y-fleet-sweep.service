@@ -9,8 +9,9 @@ Description=a11y: wake silent boxes, read the fleet, and record how long each ha
 [Service]
 Type=oneshot
 WorkingDirectory=/root/control
-# Created by systemd outside every checkout, so `reset-checkout.yml` cannot take the record.
+# Created by systemd outside every checkout, so `reset-checkout.yml` cannot take them: the sweep's record, and the follow program's state file.
 StateDirectory=a11y-fleet-sweep
+StateDirectory=a11y-checkout-follow
 # The loader is a host fact, named by absolute path, as `a11y-fleet-auto-off.service` does: the file is TypeScript and `/usr/bin/node` strips types only from 24.
 ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts
 # NOT WHILE A PLAY THAT MOVES CONTROL'S CHECKOUT IS RUNNING. `ExecCondition` skips the run (exit 1 is "condition false", not a failure; an `ExecStartPre` that
@@ -19,5 +20,6 @@ ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.m
 ExecCondition=/bin/sh -c '{ systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
     a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
     a11y-fleet-recover.service a11y-fleet-os-rollback.service; echo "list-units-exit:$$?"; } | /usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts --play-guard'
-# The checkout follows `main` first, with no `-`, as the drift unit's: a sweep must not compare boxes with a manifest the fleet has left. `--ff-only`, never a checkout.
-ExecStartPre=/bin/sh -c '{ find .git/FETCH_HEAD -mmin -1 2>/dev/null | grep -q . || git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main; } && git merge --ff-only --quiet origin/main'
+# The checkout follows `main` first, with its packages (`follow.ts`, A11-839) and with no `-`, as the drift unit's: a sweep must not compare boxes with a manifest the
+# fleet has left. The step also leaves the tree alone during four plays the condition above lets a sweep run beside (sleep, collect-logs and two installs), as the drift unit's does.
+ExecStartPre=/bin/sh -c 'exec /usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/checkout-follow/follow.ts'

@@ -17,14 +17,11 @@ SuccessExitStatus=4
 # The loader is a host fact, named by absolute path, as `a11y-fleet-auto-off.service` does: the file is TypeScript and `/usr/bin/node` strips types only from 24.
 # `--record` writes the record; without it the command only prints, which is what a person running `fleet:drift` by hand wants.
 ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-drift.ts --record
-# The checkout follows `main` first, or a stale one compares boxes with an old manifest. There is NO `-` on this line, unlike `a11y-fleet-auto-off.service`'s: a
-# refresh that failed (GitHub unreachable, a checkout that cannot fast-forward) must not let the check run against the manifest the fleet may have just left, because
-# a record made from the wrong contract is worse than no record. The unit FAILS instead (`systemctl --failed` shows it), writes nothing, and the mirror ages: two
-# hours later `incident:fleet-drift` reads `cannot-ask`. Not while a play that moves control's checkout is running (Ansible loads task files lazily): that
-# branch exits 0 and leaves the checkout alone, and the play is what moves it. `--ff-only`, never a checkout.
-ExecStartPre=/bin/sh -c 'playing=$$(systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
-    a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
-    a11y-fleet-recover.service a11y-fleet-os-rollback.service) && \
-  { test -z "$$playing" || { echo "follow main: a play is running ($$playing), checkout left alone"; exit 0; }; } && \
-  { find .git/FETCH_HEAD -mmin -1 2>/dev/null | grep -q . || git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main; } && \
-  git merge --ff-only --quiet origin/main'
+# The checkout follows `main` first, with its packages (`follow.ts`, A11-839), or a stale one compares boxes with an old manifest. There is NO `-` on this line, unlike
+# `a11y-fleet-auto-off.service`'s: a refresh that failed (GitHub unreachable, packages that do not install, a checkout that cannot fast-forward) must not let the check
+# run against the manifest the fleet may have just left, because a record made from the wrong contract is worse than no record. The unit FAILS instead (`systemctl
+# --failed` shows it), writes nothing, and the mirror ages: two hours later `incident:fleet-drift` reads `cannot-ask`. While a play runs the step exits 0 and leaves the
+# checkout alone (Ansible loads task files lazily). The tree is then as old as the play at most, because auto-off's tick follows `main` every ten seconds until it starts.
+# The follow program's state file, outside every checkout: which commit `/root/control` is on, since when it is behind, and what failed.
+StateDirectory=a11y-checkout-follow
+ExecStartPre=/bin/sh -c 'exec /usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/checkout-follow/follow.ts'
