@@ -4,7 +4,7 @@
 
 Also on the rebuild path: `src/lab-laid-copy.ts`'s refusal told the operator to run `pnpm install` or `scripts/lay-layer.ts`, neither of which lays the lab now, so it names the bootstrap; and `ansible/README.md`'s `cd` commands name control's own checkout.
 
-The test files run only laid into a core checkout, which the `checks` job of CI does. The commands below check the deletion and this repository's own checks.
+`layer-control-lab.test.ts` runs only laid into a core checkout, which the `checks` job of CI does. The commands below check the deletion and this repository's own checks.
 
 Acceptance:
 ```bash
