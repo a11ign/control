@@ -52,11 +52,15 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
     why: "Dispatches the corpus snapshot as a lab job on the lab host. It touches no fleet box." },
 ];
 
-/** The commands a unit's follow-main and skip-condition steps may run: they read systemd and move control's own checkout, and install nothing on a box. */
+/** The commands a unit's follow-main and skip-condition steps may run: they read systemd, move control's own checkout and install its packages, and install nothing on a box. */
 const ALLOWED_GUARDS: Array<{ command: RegExp; why: string }> = [
   { command: /^-?\/usr\/bin\/systemctl (reset-failed|stop) a11y-job-corpus-snapshot$/, why: "Clears the corpus snapshot's own lab job before it is dispatched again." },
-  { command: /^-?\/bin\/sh -c '(playing=\$\$\(systemctl list-units |\{ systemctl list-units [^|]*echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [^|]*fleet-sweep\.ts --play-guard'$|\{ find \.git\/FETCH_HEAD|git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main)/,
-    why: "Follows main with git fetch and merge --ff-only, after asking systemd whether a play is running. It moves control's checkout, never a box." },
+  { command: /^\/bin\/sh -c 'playing=\$\$\(systemctl list-units [\w .,=-]*\) \|\| exit 1; test -z "\$\$playing" \|\| \{ echo "[^"]*"; exit 1; \}'$/,
+    why: "The daily freeze's skip condition: it asks systemd whether a play is running, and moves nothing." },
+  { command: /^\/bin\/sh -c '\{ systemctl list-units [\w .,=-]*; echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [\w ./-]*fleet-sweep\.ts --play-guard'$/,
+    why: "The sweep's skip condition: it hands systemd's list of running plays to the tested guard, and moves nothing." },
+  { command: /^-?\/bin\/sh -c 'exec \/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/checkout-follow\/follow\.ts'$/,
+    why: "Follows main (A11-839): it fast-forwards control's own checkout /root/control and installs control's own published layers there, from the lockfile, and reaches no fleet box. The test below reads its sources and names every program and playbook they can start." },
   { command: /^-\/bin\/sh -c 'timeout 60 git fetch --quiet origin \+refs\/heads\/main:refs\/remotes\/origin\/main && git merge --ff-only --quiet origin\/main'$/,
     why: "The install server follows main before it serves (A11-827). It moves only the server's own checkout, /root/fleet-bootstrap, never a box." },
 ];
@@ -119,6 +123,10 @@ test("control: the old patch window's service, and any unit that starts an insta
   }
   // A guard step may not be an install either, and ExecStartPre does not widen what ExecStart may be.
   assert.equal(unitViolations([{ source: "x", text: "[Service]\nExecStartPre=/usr/bin/env ansible-playbook patch.yml\nExecStart=/usr/bin/env ansible-playbook freeze.yml\n" }]).length, 1);
+  assert.equal(unitViolations([{ source: "x", text: "[Service]\nExecStartPre=/bin/sh -c 'git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main && git merge --ff-only --quiet origin/main'\n" }]).length, 1,
+    "nor may a step move control's checkout without its packages, as the units did until A11-839");
+  const hiddenInGuard = "[Service]\nExecCondition=/bin/sh -c '{ systemctl list-units a.service; ansible-playbook patch.yml; echo \"list-units-exit:$$?\"; } | /usr/bin/node /root/control/src/fleet-sweep.ts --play-guard'\n";
+  assert.equal(unitViolations([{ source: "x", text: hiddenInGuard }]).length, 1, "a play hidden inside a skip condition");
   assert.equal(unitViolations([{ source: "x", text: "[Service]\nExecStart=/bin/sh -c 'playing=$$(systemctl list-units --no-legend)'\n" }]).length, 1, "a guard command is not a main command");
 });
 
@@ -183,8 +191,7 @@ test("the fleet sweep wakes and READS: its program starts no process and runs no
     ["/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts"]);
   assert.match(unit, /^StateDirectory=a11y-fleet-sweep$/m);
   const flat = unit.replace(/\s*\\\n\s*/g, " ");
-  assert.match(flat, /^ExecStartPre=.*git merge --ff-only/m, "it follows main first");
-  assert.doesNotMatch(flat, /^ExecStartPre=.*exit 0/m, "an ExecStartPre that exits 0 does not skip a oneshot");
+  assert.match(flat, /^ExecStartPre=[^-].*\/checkout-follow\/follow\.ts'$/m, "it follows main first, and a follow that failed fails the sweep");
   const condition = flat.match(/^ExecCondition=.*$/m)?.[0] ?? "";
   for (const play of ["deploy", "provision-role", "patch", "freeze", "freeze-proof", "recover", "os-rollback"]) {
     assert.ok(condition.includes(`a11y-fleet-${play}.service`), `the running-play guard is an ExecCondition naming ${play}`);

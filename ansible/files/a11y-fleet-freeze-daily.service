@@ -15,15 +15,17 @@ Environment=ANSIBLE_CONFIG=ansible.cfg
 WorkingDirectory=/root/control/ansible
 # NOT WHILE A PLAY THAT MOVES A BOX IS RUNNING. The deliberate upgrade lifts a box's Windows levers and re-freezes in `always:`; a freeze that
 # landed in the middle would put the levers back under its feet. `ExecCondition` skips the day (exit 1 is "condition false", not a failure) and the next firing
-# is the retry. `--remain-after-exit` keeps a finished transient unit loaded, so it is `list-units --state=running,...` that is asked, as the follow-main step
-# of `a11y-fleet-auto-off.service` asks it. An unreadable answer fails the condition (the play is assumed to be running).
+# is the retry. `--remain-after-exit` keeps a finished transient unit loaded, so it is `list-units --state=running,...` that is asked, as
+# `src/checkout-follow/plays.ts` asks it. An unreadable answer fails the condition (the play is assumed to be running).
 ExecCondition=/bin/sh -c 'playing=$$(systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
     a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
     a11y-fleet-recover.service a11y-fleet-os-rollback.service) || exit 1; \
   test -z "$$playing" || { echo "freeze: a play is running ($$playing), not today"; exit 1; }'
-# Follow `main` first, or a stale checkout freezes with yesterday's levers. The `-` is the point: a failed step leaves the tree as it was, and the freeze still
-# runs the levers it has. `--ff-only`, never a checkout (a checkout a deploy put on another ref is left standing).
-ExecStartPre=-/bin/sh -c 'git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main && git merge --ff-only --quiet origin/main'
+# Follow `main` first, with its packages (`follow.ts`, A11-839), or a stale checkout freezes with yesterday's levers. The `-` is the point: a failed step leaves the tree
+# and its packages as they were, and the freeze still runs the levers it has.
+# The follow program's state file, outside every checkout: which commit `/root/control` is on, since when it is behind, and what failed.
+StateDirectory=a11y-checkout-follow
+ExecStartPre=-/bin/sh -c 'exec /usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/checkout-follow/follow.ts'
 # BOOKED, NOT BLIND (A11-244). The wrapper takes an exclusive `maintain` lease on each box from the fleet lease ledger before it runs `ansible-playbook freeze.yml --limit <those boxes>`,
 # so the freeze never lands in the middle of a capture; a box a capture holds is frozen in a later batch, when its lease is let go. It stops waiting after 6 hours, names the boxes it
 # never got as `leased` in `runs/fleet-freeze-last-run.json`, and exits non-zero so `systemctl --failed` shows them. It starts nothing but that playbook (`no-scheduled-install.test.ts`).
