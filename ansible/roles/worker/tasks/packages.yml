@@ -167,7 +167,7 @@
         return_content: true
         timeout: 30
       delegate_to: localhost
-      run_once: true
+      # NOT `run_once` (A11-830): it runs on the batch's first box only, so a box that has MinGit would skip the lookup for every box that needs it.
       register: git_release
       changed_when: false
 

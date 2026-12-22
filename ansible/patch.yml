@@ -23,8 +23,8 @@
 # At 8 to 12 minutes a box, one at a time was 90 to 130 minutes for 11 boxes. So the batches are `[1, '100%']`: one box, and only when it has finished and reads
 # back on the whole manifest (Windows, Edge, NVDA, Node) do the others start, all at once (`ansible.cfg`'s `forks` is above the fleet's size). A box that refuses
 # or fails in the first batch ends the play (`any_errors_fatal`) with nothing else touched. A failure in the second batch stops the play too, and the OTHER boxes of
-# that batch skip the rest of their upgrade and go straight to their re-freeze (below), so they are frozen but may be part-upgraded. Re-run with `--limit` for every
-# box that did not reach its readback.
+# that batch skip the rest of their upgrade and go straight to their re-freeze (below), so they are frozen but may be part-upgraded, and their recap shows no failure.
+# Run the whole upgrade again (a box already on the manifest installs nothing), or `--limit` every box that did not reach its readback.
 #
 # KEEPING OTHER BOXES CAPTURE-CAPABLE was the other reason for one at a time, and a whole-fleet pin move already runs with no capture in progress.
 #
@@ -144,7 +144,8 @@
   gather_facts: false
   ignore_unreachable: true
   vars:
-    patch_manifest: "{{ lookup('file', playbook_dir ~ '/../deploy-pins.json') | from_json }}"
+    # The fleet's one manifest (A11-205), one directory up from the playbooks, as the role reads it.
+    patch_manifest: &patch_manifest "{{ lookup('file', playbook_dir ~ '/../deploy-pins.json') | from_json }}"
   tasks:
     - name: Read the build to choose the batches
       tags: [patch_batches_read]
@@ -186,15 +187,14 @@
   vars_files:
     - roles/worker/defaults/main.yml
   vars:
-    # The fleet's one manifest (A11-205), one directory up from the playbooks, as the role reads it.
-    patch_manifest: "{{ lookup('file', playbook_dir ~ '/../deploy-pins.json') | from_json }}"
+    patch_manifest: *patch_manifest
     # THE TARGET, from the manifest and from nowhere else. These stay variables so the tasks below read one name; the first task refuses a run in which a caller's `-e`
     # (which outranks this) gave any of them another value.
     patch_target_release: "{{ patch_manifest.windows.release }}"
     patch_target_build: "{{ patch_manifest.windows.build }}"
     patch_target_kb: "{{ patch_manifest.windows.kb }}"
-    # The whole manifest a box must read back as, the keys being `patch_readback`'s. The closing play states it too, from its own read of the file.
-    patch_wants:
+    # What the manifest wants of each field of `patch_readback`, in the order the lines are said: the gate on each box and the closing play both judge against it.
+    patch_wants: &patch_wants
       Windows: "{{ patch_manifest.windows.build }}"
       Edge: "{{ patch_manifest.edge.version }}"
       NVDA: "{{ patch_manifest.nvda.version }}"
@@ -232,6 +232,20 @@
          or ((patch_updates.installed_update_count | default(0) | int) > 0
              and (patch_updates.reboot_required | default(false) | bool)) }}
   tasks:
+    - name: No box starts until every earlier one has finished and read back
+      # A11-830: `any_errors_fatal` and `serial` do NOT stop the next batch when a batch's box goes UNREACHABLE (measured on ansible-core 2.20.1), so a first box whose
+      # SSH dropped mid-upgrade would let all the others start. Each box marks itself done as its last task; a box that failed or vanished never does.
+      tags: [patch_earlier_boxes]
+      run_once: true
+      vars:
+        patch_unfinished_boxes: >-
+          {{ ansible_play_hosts_all[:ansible_play_hosts_all.index(ansible_play_batch | first)]
+             | map('extract', hostvars) | rejectattr('patch_box_done', 'defined') | map(attribute='inventory_hostname') }}
+      ansible.builtin.assert:
+        that: patch_unfinished_boxes | length == 0
+        fail_msg: >-
+          {{ patch_unfinished_boxes | join(', ') }} did not finish the upgrade (failed or unreachable), so no further box is started.
+
     - name: The target is the manifest's, whoever said otherwise
       # Extra vars outrank the play's own, so `-e patch_target_build=...` would move the target off the manifest. The manifest is read here a second time, directly, and
       # the three must equal it: a target that does not come from `deploy-pins.json` is the converge-forward drift this ticket ends. The shapes are checked too, because
@@ -636,6 +650,12 @@
       ansible.builtin.fail:
         msg: "{{ inventory_hostname }} does not read back as the manifest: {{ patch_box_differences | join('; ') }}."
 
+    - name: This box has finished
+      # Last, so only a box that got through everything above is marked; the first task of a later batch reads it.
+      tags: [patch_box_done]
+      ansible.builtin.set_fact:
+        patch_box_done: true
+
 # THE UPGRADE ENDS BY READING EVERY BOX against the whole manifest: Windows build, Edge, NVDA and Node, as each box's own readback recorded them. A separate play so it
 # sees every box's reading, and tagged so a test can run it alone over a synthetic inventory (`patch-playbook.test.ts`). The worker code is the wrapper's to read
 # (`fleet:drift` over `/health.code`, after this play): the code is the hash of the pinned worker release and is delivered by `deploy.yml`, which `fleet:patch` runs first.
@@ -645,13 +665,8 @@
   run_once: true
   tags: [patch_verdict]
   vars:
-    patch_verdict_manifest: "{{ lookup('file', playbook_dir ~ '/../deploy-pins.json') | from_json }}"
-    # What the manifest wants of each field, in the order the lines are said. The keys are the readback's.
-    patch_wants:
-      Windows: "{{ patch_verdict_manifest.windows.build }}"
-      Edge: "{{ patch_verdict_manifest.edge.version }}"
-      NVDA: "{{ patch_verdict_manifest.nvda.version }}"
-      Node: "{{ patch_verdict_manifest.node.version }}"
+    patch_manifest: *patch_manifest
+    patch_wants: *patch_wants
     # One entry per box and field that does not read as the manifest. A box that recorded no readback at all is `unreadable` on every field: the run SHOWS the fleet on
     # the manifest, so a box nobody read has not been shown to be.
     patch_differences: >-
