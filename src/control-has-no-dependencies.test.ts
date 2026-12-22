@@ -211,6 +211,12 @@ const APPROVED_THIRD_PARTY: Record<string, string> = {
   "plist": "@guidepup/guidepup's only dependency, a property-list parser",
   "@xmldom/xmldom": "plist's XML parser",
   "xmlbuilder": "plist's XML writer",
+  // Since guidepup 0.41.1 (A11-813). The plane installs them with `--ignore-scripts` and imports none of them.
+  "dbus-native": "a dependency of @guidepup/guidepup, its D-Bus client",
+  "xml2js": "dbus-native's XML parser",
+  "sax": "xml2js's parser",
+  "debug": "a dependency of @guidepup/guidepup, its logging",
+  "ms": "debug's only dependency",
 };
 
 /** Root `devDependencies` are dev-only by construction; these are the tool families that are dev-only wherever they appear. */
@@ -233,7 +239,7 @@ const isDevOnly = (name: string, lock: Lockfile) =>
 const KNOWN_LEAK_EDGE = { from: "@a11ign/screenreader-fleet", to: "@a11ign/toolchain" };
 const KNOWN_LEAK_LAYER_PINS: Record<string, string> = {
   "@a11ign/screenreader-fleet": "0.11.0",
-  "@a11ign/screenreader-worker": "0.23.11",
+  "@a11ign/screenreader-worker": "0.26.0",
 };
 /** Third-party names that arrive only through the leak (the runner's and the compiler's own dependencies). Not approved for anywhere else. */
 const KNOWN_LEAK_THIRD_PARTY: Record<string, string> = {
