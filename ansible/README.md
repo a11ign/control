@@ -171,7 +171,7 @@ restart: `PcaPatchDbTask` is enabled again within minutes, and `wuauserv` is som
 A `missed` box stays listed over midnight, until it is frozen or parked. `pnpm run fleet:freeze` by hand writes `runs/fleet-freeze-last-run.json` instead, and does not change the day.
 
 **What reaches the board.** The board reads `boxAlerts` of `fleet status --json` and nothing else, so each failure is an entry there, one per box however many checks it fails: a box over the sweep's thresholds
-(`check: "sweep"`), a `missed` box (`"freeze"`), and a difference the drift check has seen for 2 h that is still there (`"drift"`). `condition` is `unreachable` for a box the freeze could not reach and `off-build` for
+(`check: "sweep"`), a `missed` box (`"freeze"`), a difference the drift check has seen for 2 h that is still there (`"drift"`), and a checkout of control that is stale or broken (`"copy"`, A11-839, `docs/fleet-jobs.md`). `condition` is `unreachable` for a box the freeze could not reach and `off-build` for
 the rest, the two the board knows; `reason` says what happened. If the freeze's day is over 36 h old, `fleet status` refuses and names the timer, as it does for a stale sweep; it also refuses when the day's file or `runs/fleet-drift.json` is damaged.
 
 `fleet:patch` refuses while the freeze unit runs. A box under a long capture keeps a firing waiting 45 minutes of each hour, so start the patch in the gap before the next :11.

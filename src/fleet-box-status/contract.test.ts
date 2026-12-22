@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { statusCommand } from "./command.ts";
 import { boxStatusOf } from "./remote.ts";
+import { copiesOnMain, copyAt } from "../checkout-follow/copies.fixture.ts";
 import type { Checks, Reading } from "./remote.ts";
 import type { DriftRecord } from "../fleet-drift.ts";
 import { OFF_BUILD_OVERDUE_MS } from "../fleet-since.ts";
@@ -43,6 +44,8 @@ function boxRecordOf(text: string) {
 
 const T0 = Date.UTC(2026, 11, 20, 0, 0, 0);
 const NOW = new Date(T0 + 30 * 3_600_000);
+/** The remote half's answer when control's own copies are on `main`. */
+const statusOf = (given: Reading, now: Date, checks: Checks = { freeze: null, drift: null }) => boxStatusOf(given, now, checks, copiesOnMain(now));
 const overdue = [
   { box: "a11y-worker-2", kind: "unreachable" as const, since: new Date(T0).toISOString(), hours: 30, action: "x" },
   { box: "a11y-worker-9", kind: "off-build" as const, since: new Date(T0 + 3_600_000).toISOString(), hours: 29, action: "y" },
@@ -51,7 +54,7 @@ const reading = (list: typeof overdue): Reading => ({ since: { sweptAt: NOW.toIS
 
 /** What `fleet status --json` prints: the remote half's answer through the client. */
 function printed(list: typeof overdue): string {
-  const remote = boxStatusOf(reading(list), NOW);
+  const remote = statusOf(reading(list), NOW);
   let out = "";
   const code = statusCommand(["--json"], { call: () => ({ reached: true, code: remote.code, stdout: remote.stdout, stderr: remote.stderr }), out: (t) => { out += t; }, err: () => {} });
   assert.equal(code, 0);
@@ -81,7 +84,7 @@ test("positive control: the reader refuses a renamed field", () => {
 
 test("A11-825: the board ignores the parked list, and the client prints one line per parked box", () => {
   const parked = [{ box: "a11y-worker-2", since: "2026-12-22", reason: "no answer to Wake on LAN", answering: false }];
-  const remote = boxStatusOf({ ...reading([]), parked }, NOW);
+  const remote = statusOf({ ...reading([]), parked }, NOW);
   assert.deepEqual(boxRecordOf(remote.stdout), { alerts: [], skipped: [] });
   let out = "";
   statusCommand([], { call: () => ({ reached: true, code: 0, stdout: remote.stdout, stderr: "" }), out: (t) => { out += t; }, err: () => {} });
@@ -92,7 +95,7 @@ test("A11-835: the board ignores the trials, and the client prints one TRIAL lin
   const since = new Date(T0).toISOString();
   const trial = { box: "a11y-worker-16", owner: "A11-813", release: "r@0.26.0", startedAt: since, owned: true, unownedSince: null, lastSeen: since, orphaned: false };
   const table = (answer: Partial<Reading>) => {
-    const remote = boxStatusOf({ ...reading([]), ...answer }, NOW);
+    const remote = statusOf({ ...reading([]), ...answer }, NOW);
     assert.deepEqual(boxRecordOf(remote.stdout), { alerts: [], skipped: [] });
     let out = "";
     statusCommand([], { call: () => ({ reached: true, code: 0, stdout: remote.stdout, stderr: "" }), out: (t) => { out += t; }, err: () => {} });
@@ -106,6 +109,7 @@ test("A11-835: the board ignores the trials, and the client prints one TRIAL lin
 
 const BOX = "a11y-worker-16";
 const SINCE = new Date(NOW.getTime() - OFF_BUILD_OVERDUE_MS).toISOString();
+const SINCE_LONG_AGO = new Date(T0).toISOString();
 const missedDay = (why: MissWhy, box = BOX): FreezeDay => ({ day: "2026-12-21", startedAt: SINCE, checkedAt: SINCE, frozen: [], putBack: {}, putBackTally: { since: "2026-12-21", levers: {} }, unreachable: [], failed: [],
   leased: {}, unfinished: {}, parked: [], missed: { [box]: { why, reason: "said why", since: SINCE } } });
 const driftOf = (over: { since?: string; trial?: string } = {}): DriftRecord => ({ checkedAt: NOW.toISOString(), firstSeenAt: SINCE, expected: null, unreadable: null, reachable: 1, total: 1, unreachable: [],
@@ -113,7 +117,7 @@ const driftOf = (over: { since?: string; trial?: string } = {}): DriftRecord => 
 const live = (differences: Reading["drift"]["differences"], list: typeof overdue = []): Reading => ({ ...reading(list), drift: { unreadable: null, differences } });
 const EDGE = { box: `${BOX}  192.0.2.16`, field: "Edge" as const };
 /** What the board makes of a reading and the two checks' records. */
-const boardReads = (given: Reading, checks: Partial<Checks>) => boxRecordOf(boxStatusOf(given, NOW, { freeze: null, drift: null, ...checks }).stdout);
+const boardReads = (given: Reading, checks: Partial<Checks>) => boxRecordOf(statusOf(given, NOW, { freeze: null, drift: null, ...checks }).stdout);
 const one = (condition: string, box = BOX) => ({ alerts: [{ box, condition, since: Date.parse(SINCE) }], skipped: [] });
 const NONE = { alerts: [], skipped: [] };
 
@@ -142,7 +146,19 @@ test("A11-835: a box that fails every check is one item, and a parked box is non
 });
 
 test("A11-835: each alert says which check failed and why, beside what the board reads", () => {
-  const alerts = (given: Reading, checks: Partial<Checks>) => JSON.parse(boxStatusOf(given, NOW, { freeze: null, drift: null, ...checks }).stdout).boxAlerts.map(({ check, reason }: { check: string; reason: string }) => [check, reason]);
+  const alerts = (given: Reading, checks: Partial<Checks>) => JSON.parse(statusOf(given, NOW, { freeze: null, drift: null, ...checks }).stdout).boxAlerts.map(({ check, reason }: { check: string; reason: string }) => [check, reason]);
   assert.deepEqual(alerts(live([], overdue.slice(0, 1)), { freeze: missedDay("never-free") }), [["sweep", "x"], ["freeze", "not frozen: said why"]]);
   assert.deepEqual(alerts(live([EDGE]), { drift: driftOf() }), [["drift", "a11y-worker-16 Edge has 157, the manifest wants 156"]]);
+});
+
+test("A11-839: the board reads one item for each copy of control that is stale or broken, and none for one that is not", () => {
+  const behind = copyAt(NOW, { behindSince: SINCE_LONG_AGO }, "control-machine:/root/fleet-jobs");
+  const broken = { ...reading([]), drift: { unreadable: "0.23.11 is installed here", differences: [] } };
+  const control = { ...copyAt(NOW), pinsChangedAt: SINCE };
+  const read = (given: Reading, copies: Parameters<typeof boxStatusOf>[3]) => boxRecordOf(boxStatusOf(given, NOW, { freeze: null, drift: null }, copies).stdout);
+  assert.deepEqual(read(broken, { control, jobs: behind }), { skipped: [], alerts: [
+    { box: "control-machine:/root/control", condition: "off-build", since: Date.parse(SINCE) },
+    { box: "control-machine:/root/fleet-jobs", condition: "off-build", since: Date.parse(SINCE_LONG_AGO) },
+  ] });
+  assert.deepEqual(read(reading([]), copiesOnMain(NOW)), NONE);
 });

@@ -7,14 +7,21 @@ import assert from "node:assert/strict";
 import { SWEEP_STALE_MS, OFF_BUILD_OVERDUE_MS, UNREACHABLE_ACTION, UNREACHABLE_OVERDUE_MS, sinceReport } from "../fleet-since.ts";
 import type { SinceRead, SinceRecord } from "../fleet-since.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
+import { installedReleaseRefusal } from "../fleet-pins.ts";
+import { readDeployPins } from "../layer-pins.ts";
 import { boxStatusOf, readChecks, readLive, remote } from "./remote.ts";
+import { copiesOnMain, copyAt } from "../checkout-follow/copies.fixture.ts";
 import { FREEZE_DAY_STALE_MS } from "../fleet-leases/freeze-day.ts";
 import type { FreezeDay } from "../fleet-leases/freeze-day.ts";
-import type { Reading } from "./remote.ts";
+import type { Checks, Reading } from "./remote.ts";
 
 const T0 = new Date(Date.UTC(2026, 11, 20, 0, 0, 0));
 const after = (ms: number) => new Date(T0.getTime() + ms);
 const HOUR = 3_600_000;
+const NO_CHECKS: Checks = { freeze: null, drift: null };
+/** The answer when control's own copies are on `main`. */
+const statusOf = (r: Reading, now: Date, checks: Checks = NO_CHECKS) => boxStatusOf(r, now, checks, copiesOnMain(now));
+const remoteOf = (read: () => Promise<Reading>) => remote({ read, checks: () => NO_CHECKS, copies: () => copiesOnMain(new Date()) });
 const never = { offBuildSince: null, offBuildFields: [] as never[] };
 
 /** A reading as `fleetStatus` builds it: the record's `since` report over the live rows and drift. */
@@ -23,7 +30,7 @@ function reading(read: SinceRead, states: Record<string, string>, { differences 
   return { since: sinceReport(read, live, now), drift: { unreadable, differences }, parked: [], trials: [], trialsUnread: null };
 }
 const recordOf = (boxes: SinceRecord["boxes"], sweptAt = T0): SinceRead => ({ record: { version: 1, sweptAt: sweptAt.toISOString(), boxes } });
-const alertsAt = (r: Reading, now: Date) => JSON.parse(boxStatusOf(r, now).stdout).boxAlerts as { box: string; condition: string; since: string }[];
+const alertsAt = (r: Reading, now: Date) => JSON.parse(statusOf(r, now).stdout).boxAlerts as { box: string; condition: string; since: string }[];
 
 test("24 h unreachable and 2 h off the build: over and under both thresholds", () => {
   const boxes: SinceRecord["boxes"] = {
@@ -55,7 +62,7 @@ test("a box that has recovered is not listed", () => {
 test("the answer carries the read time and the sweep's time, and no address", () => {
   const now = after(30 * HOUR);
   const boxes: SinceRecord["boxes"] = { "a11y-worker-2": { unreachableSince: T0.toISOString(), ...never } };
-  const result = boxStatusOf(reading(recordOf(boxes, now), { "a11y-worker-2  192.168.1.50": "unreachable" }, { now }), now);
+  const result = statusOf(reading(recordOf(boxes, now), { "a11y-worker-2  192.168.1.50": "unreachable" }, { now }), now);
   const answer = JSON.parse(result.stdout);
   assert.equal(result.code, 0);
   assert.deepEqual([answer.readAt, answer.sweptAt], [now.toISOString(), now.toISOString()]);
@@ -67,11 +74,10 @@ const REFUSALS: [string, Reading, RegExp][] = [
   ["no sweep has run", reading({ missing: true }, {}), /no sweep has run yet/],
   ["the record is unreadable", reading({ unreadable: "the sweep record is not JSON" }, {}), /not JSON/],
   ["the record is older than the sweep's stale limit", reading(recordOf({}, new Date(T0.getTime() - SWEEP_STALE_MS - 1)), {}), /a11y-fleet-sweep\.timer is not running/],
-  ["the manifest could not be read", reading(recordOf({}), {}, { unreadable: "deploy-pins.json is missing" }), /deploy-pins\.json is missing/],
 ];
 for (const [name, r, why] of REFUSALS) {
   test(`${name}: exit 1, empty stdout, one line on stderr`, () => {
-    const result = boxStatusOf(r, T0);
+    const result = statusOf(r, T0);
     assert.equal(result.code, 1);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, why);
@@ -80,11 +86,11 @@ for (const [name, r, why] of REFUSALS) {
 }
 
 test("a record exactly at the stale limit is still read", () => {
-  assert.equal(boxStatusOf(reading(recordOf({}, new Date(T0.getTime() - SWEEP_STALE_MS)), {}), T0).code, 0);
+  assert.equal(statusOf(reading(recordOf({}, new Date(T0.getTime() - SWEEP_STALE_MS)), {}), T0).code, 0);
 });
 
 test("a reading that throws is a refusal naming the cause, not an empty list", async () => {
-  const result = await remote(async () => { throw new Error("inventory is missing"); }, () => T0);
+  const result = await remote({ read: async () => { throw new Error("inventory is missing"); }, now: () => T0 });
   assert.deepEqual([result.code, result.stdout], [1, ""]);
   assert.match(result.stderr, /inventory is missing/);
 });
@@ -101,7 +107,7 @@ test("the live reading takes the record from its file on this host, never over s
     // With no address for the control plane an ssh read would be `unreadable`; a file read does not need one.
     delete process.env.A11Y_CONTROL_HOST;
     process.env.A11Y_CONTROL_HOST_FILE = join(dir, "absent");
-    const result = await remote(() => readLive({ sincePath, workers: () => [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765" }],
+    const result = await remoteOf(() => readLive({ sincePath, workers: () => [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765" }],
       probe: async ({ name, url }) => ({ name, url, reachable: false, error: "down" }) }));
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout).boxAlerts, [{ box: "a11y-worker-2", condition: "unreachable", since, check: "sweep", reason: UNREACHABLE_ACTION }]);
@@ -124,7 +130,7 @@ test("A11-835: the live reading takes the trials from this host's disk: an owned
     writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt: hoursAgo(1), boxes: { [box]: { unreachableSince: null, offBuildSince: hoursAgo(9), offBuildFields: ["NVDA", "Worker code"] } } }));
     const answerWith = async (startedAt: string) => {
       writeFileSync(trialsPath, JSON.stringify([{ box, owner: "A11-813", release: "r@0.26.0", code: "trial", core: "c", startedAt, nvda: "4" }]));
-      const result = await remote(() => readLive({ sincePath, trialsPath, jobs, expected: () => expected, workers: () => [{ name: box, url: "http://192.0.2.16:8765" }],
+      const result = await remoteOf(() => readLive({ sincePath, trialsPath, jobs, expected: () => expected, workers: () => [{ name: box, url: "http://192.0.2.16:8765" }],
         probe: async (worker) => ({ ...worker, reachable: true, health: { ok: true, ready: true, busy: false, code: "trial",
           environment: { browserVersion: "2", screenReaderVersion: "4", windowsBuild: "1", displayMode: "1920x1080" } } }) }));
       assert.equal(result.code, 0, result.stderr);
@@ -137,7 +143,7 @@ test("A11-835: the live reading takes the trials from this host's disk: an owned
     const lapsed = (await answerWith(hoursAgo(5))).boxAlerts;
     assert.deepEqual(lapsed.map(({ box: name, condition, since }: Record<string, string>) => [name, condition, since]), [[box, "off-build", hoursAgo(9)]], "nobody has run a job for it in 2 h");
     writeFileSync(trialsPath, "{not json");
-    const unread = await remote(() => readLive({ sincePath, trialsPath, jobs, workers: () => [], expected: () => expected }));
+    const unread = await remoteOf(() => readLive({ sincePath, trialsPath, jobs, workers: () => [], expected: () => expected }));
     assert.match(JSON.parse(unread.stdout).trialsUnread, /not JSON/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -147,12 +153,12 @@ const dayAt = (checkedAt: Date): FreezeDay => ({ day: "2026-12-20", startedAt: c
 
 test("A11-835: a freeze that has not run for 36 h refuses and names its timer; at 36 h it is still read, and none at all is the time before its first firing", () => {
   const swept = reading(recordOf({}), {});
-  const answerAt = (age: number) => boxStatusOf(swept, T0, { freeze: dayAt(new Date(T0.getTime() - age)), drift: null });
+  const answerAt = (age: number) => statusOf(swept, T0, { freeze: dayAt(new Date(T0.getTime() - age)), drift: null });
   assert.equal(answerAt(FREEZE_DAY_STALE_MS).code, 0);
   const stale = answerAt(FREEZE_DAY_STALE_MS + 1);
   assert.deepEqual([stale.code, stale.stdout], [1, ""]);
   assert.match(stale.stderr, /last ran 36 h ago .*a11y-fleet-freeze-daily\.timer is not running/);
-  assert.equal(boxStatusOf(swept, T0, { freeze: null, drift: null }).code, 0);
+  assert.equal(statusOf(swept, T0, { freeze: null, drift: null }).code, 0);
 });
 
 test("A11-835: the two checks' records are read from their files: none is not a failure, and one that is damaged is", () => {
@@ -163,13 +169,43 @@ test("A11-835: the two checks' records are read from their files: none is not a 
     writeFileSync(freezePath, JSON.stringify(dayAt(T0)));
     assert.deepEqual(readChecks({ freezePath, driftPath }).freeze, dayAt(T0));
     writeFileSync(freezePath, "{ half");
-    const refused = boxStatusOf(reading(recordOf({}), {}), T0, readChecks({ freezePath, driftPath }));
+    const refused = statusOf(reading(recordOf({}), {}), T0, readChecks({ freezePath, driftPath }));
     assert.deepEqual([refused.code, refused.stdout], [1, ""]);
     assert.match(refused.stderr, /the freeze's day could not be read/);
     rmSync(freezePath);
     writeFileSync(driftPath, "{ half");
-    const lost = boxStatusOf(reading(recordOf({}), {}), T0, readChecks({ freezePath, driftPath }));
+    const lost = statusOf(reading(recordOf({}), {}), T0, readChecks({ freezePath, driftPath }));
     assert.deepEqual([lost.code, lost.stdout], [1, ""]);
     assert.match(lost.stderr, /the drift check's record could not be read/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- A11-839: control's own copies --------------------------------------------------------------------------------------------------------------------
+
+test("A11-839: an installed worker the manifest does not pin is one alert on /root/control and exit 0, and the unreachable box is still listed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-box-pins-"));
+  try {
+    const { package: worker } = readDeployPins().layers["nvda-worker"]!;
+    mkdirSync(join(root, "node_modules", worker), { recursive: true });
+    writeFileSync(join(root, "node_modules", worker, "package.json"), JSON.stringify({ version: "0.23.11" }));
+    const now = new Date();
+    const hoursAgo = (hours: number) => new Date(now.getTime() - hours * HOUR).toISOString();
+    const sincePath = join(root, "since.json");
+    writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt: hoursAgo(1), boxes: { "a11y-worker-2": { unreachableSince: hoursAgo(30), offBuildSince: null, offBuildFields: [] },
+      "a11y-worker-9": { unreachableSince: null, offBuildSince: hoursAgo(9), offBuildFields: ["Edge"] } } }));
+    const result = await remote({ now: () => now, checks: () => NO_CHECKS, copies: () => ({ ...copiesOnMain(now), control: { ...copyAt(now), pinsChangedAt: hoursAgo(2) } }),
+      read: () => readLive({ sincePath, trialsPath: join(root, "absent"), expected: () => { throw new Error(installedReleaseRefusal("nvda-worker", { root, checkoutAt: () => false })!); },
+        workers: () => ["a11y-worker-2", "a11y-worker-9"].map((name) => ({ name, url: "http://192.0.2.2:8765" })),
+        probe: async (box) => box.name === "a11y-worker-2" ? { ...box, reachable: false, error: "down" } : { ...box, reachable: true, health: { ok: true, ready: true, busy: false } } }) });
+    assert.equal(result.code, 0, result.stderr);
+    const { boxAlerts, copies } = JSON.parse(result.stdout);
+    assert.deepEqual(boxAlerts.map(({ box, condition, since }: Record<string, string>) => [box, condition, since]),
+      [["a11y-worker-2", "unreachable", hoursAgo(30)], ["control-machine:/root/control", "off-build", hoursAgo(2)]], "which boxes are off the build cannot be told");
+    assert.match(copies[0].failure, /@0\.23\.11 is installed here/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("A11-839: a sweep record that is too old still refuses, whatever is wrong with the manifest", () => {
+  const old = reading(recordOf({}, new Date(T0.getTime() - SWEEP_STALE_MS - 1)), {}, { unreadable: "deploy-pins.json is missing" });
+  assert.deepEqual([statusOf(old, T0).code, statusOf(old, T0).stdout], [1, ""]);
 });

@@ -10,12 +10,16 @@
  * Two more checks fail a unit on this host, and each failure is an alert too, because `boxAlerts` is the only list the board reads (A11-835): a box the daily freeze
  * missed (`freeze-day.ts`), and a difference the hourly drift check has seen for 2 h that the live reading still shows. A box is listed once, however many checks it fails.
  *
+ * Control's own two checkouts on this host are listed too when one is stale or broken (A11-839, `checkout-follow/alerts.ts`), and `copies` says how each stands. A manifest that
+ * cannot be read is `/root/control`'s alert and not a refusal: the board shows an alert at its next read and a refused read only after a day of them. Which boxes are off the
+ * build cannot be told then, so the sweep and the drift check list none.
+ *
  * A box off the build only by a trial somebody owns is in `trials` and not in `boxAlerts` (A11-835). The trial file and its owner's jobs are read from this host's disk.
  *
  * Read-only: it wakes no box and never touches the record, which only the sweep's timer writes.
  *
  * A reading that cannot be trusted is a failure and never a short or empty list: exit 1, nothing on stdout, one line on stderr naming the cause (the record is
- * missing or unreadable, it is older than `SWEEP_STALE_MS`, or the manifest could not be read; or the freeze's day or the
+ * missing or unreadable, it is older than `SWEEP_STALE_MS`; or the freeze's day or the
  * drift record is unreadable, or the day is older than `FREEZE_DAY_STALE_MS`). A record that is not there is not a failure: that is the time before its first firing. Alerts do not change the exit code.
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -34,14 +38,18 @@ import type { DriftField, ExpectedFleet } from "../fleet-pins.ts";
 import { ownerJobsHere, readTrialsHere } from "../fleet-trials-here.ts";
 import type { TrialStatus } from "../fleet-trials.ts";
 import type { JobStore } from "../fleet-jobs/store.ts";
+import { alertsIn, judgeControlMachine, readControlMachineCopies } from "../checkout-follow/alerts.ts";
+import type { ControlMachineCopies, CopyStatus } from "../checkout-follow/alerts.ts";
 import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
 
 /** The board reads the first three. `check` is what failed and `reason` is its own words, for a person. */
-export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string; check: "sweep" | "freeze" | "drift"; reason: string };
+export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string; check: "sweep" | "freeze" | "drift" | "copy"; reason: string };
 export type BoxStatus = {
   readAt: string; sweptAt: string; boxAlerts: BoxAlert[]; parked: ParkedBox[];
   /** Every recorded trial, and why the records could not be read (then none is excused). */
   trials: TrialStatus[]; trialsUnread: string | null;
+  /** How each of control's own checkouts stands, listed or not. */
+  copies: CopyStatus[];
 };
 
 /** What this half needs of a `fleetStatus()` reading. */
@@ -59,7 +67,6 @@ const refuse = (why: string): RemoteResult => ({ code: 1, stdout: "", stderr: `$
 
 /** What the two timers of `freeze-schedule.yml` left on this host. Absent: neither has run yet. */
 export type Checks = { freeze: FreezeDay | { unreadable: string } | null; drift: DriftRecord | { unreadable: string } | null };
-const NO_CHECKS: Checks = { freeze: null, drift: null };
 
 /** The boxes the freeze owes. One that was off reads as unreachable; one with a lever that did not hold, or that was never frozen though it is up, as off the build. */
 const freezeAlerts = (day: Checks["freeze"]): BoxAlert[] =>
@@ -94,15 +101,16 @@ function checksRefusal({ freeze, drift }: Checks, now: Date): string | null {
 }
 
 /** The answer for a reading taken at `now`, or the refusal naming why it cannot be trusted. PURE. */
-export function boxStatusOf(reading: Reading, now: Date, checks: Checks = NO_CHECKS): RemoteResult {
+export function boxStatusOf(reading: Reading, now: Date, checks: Checks, copies: ControlMachineCopies): RemoteResult {
   const { since, drift, parked, trials, trialsUnread } = reading;
   if (since.unread !== null || since.sweptAt === null) return refuse(`the box record could not be read: ${since.unread ?? "no sweep record"}`);
   const age = now.getTime() - Date.parse(since.sweptAt);
   if (age > SWEEP_STALE_MS) return refuse(`the box record is ${Math.floor(age / 3_600_000)} h old (swept ${since.sweptAt}): a11y-fleet-sweep.timer is not running`);
-  if (drift.unreadable !== null) return refuse(`the manifest could not be read, so off-build boxes cannot be told: ${drift.unreadable}`);
   const stale = checksRefusal(checks, now);
   if (stale !== null) return refuse(stale);
-  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: alertsOf(reading, checks), parked, trials, trialsUnread };
+  const judged = judgeControlMachine(copies, { now, manifestUnread: drift.unreadable });
+  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: [...alertsOf(reading, checks), ...alertsIn(judged)], parked, trials, trialsUnread,
+    copies: judged.map(({ status }) => status) };
   return { code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" };
 }
 
@@ -133,9 +141,11 @@ export function readChecks({ freezePath = FREEZE_DAY_PATH, driftPath = FLEET_DRI
     drift: drift.previousUnreadable ? { unreadable: `${driftPath} is not a drift record` } : drift.previous };
 }
 
-export async function remote(read: () => Promise<Reading> = () => readLive(), now: () => Date = () => new Date(), checks: () => Checks = () => readChecks()): Promise<RemoteResult> {
+export type RemoteDeps = { read?: () => Promise<Reading>; now?: () => Date; checks?: () => Checks; copies?: () => ControlMachineCopies };
+
+export async function remote({ read = readLive, now = () => new Date(), checks = readChecks, copies = readControlMachineCopies }: RemoteDeps = {}): Promise<RemoteResult> {
   try {
-    return boxStatusOf(await read(), now(), checks());
+    return boxStatusOf(await read(), now(), checks(), copies());
   } catch (cause) {
     return refuse(`the fleet could not be read: ${cause instanceof Error ? cause.message : String(cause)}`);
   }
