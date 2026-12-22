@@ -56,6 +56,7 @@ import type { Parked } from "./fleet-parked.ts";
 // `inventory =` line states, for the READ half only. See main()'s own comment for why the WRITE half
 // (`--enroll`) does not use this.
 import { inventoryPathFor } from "./control-plane-fleet.ts";
+import { exitWhenFlushed } from "./fleet-jobs/exit.ts";
 
 import type { WorkerHealth } from "./fleet-status.ts";
 
@@ -520,8 +521,9 @@ function render(findings: Finding[]) {
  *
  *
  * @param {Array<{name: string, mac: string|null}>} [alsoKnown] see `enrol`'s own param doc
+ * @param [report] where it is said; `--json` passes stderr, so that stdout stays one JSON document
  */
-export function writeEnrolments(inventoryPath: string, unknowns: Array<{ ip: string; mac: string | null; health: WorkerHealth; }>, alsoKnown: Array<{ name: string; mac: string | null; }> = []) {
+export function writeEnrolments(inventoryPath: string, unknowns: Array<{ ip: string; mac: string | null; health: WorkerHealth; }>, alsoKnown: Array<{ name: string; mac: string | null; }> = [], report: NodeJS.WritableStream = process.stdout) {
   const today = new Date().toISOString().slice(0, 10);
   let before;
   try {
@@ -530,7 +532,7 @@ export function writeEnrolments(inventoryPath: string, unknowns: Array<{ ip: str
     // #1684: `--enroll` writes to the IN-TREE path deliberately (see main()'s comment) -- a machine that
     // can still READ the fleet (the durable copy exists) but has never had this checkout path either can
     // reconcile but cannot enrol, and that is a different, actionable state from "nothing answered".
-    process.stdout.write(`\n  COULD NOT ENROL: ${inventoryPath} could not be read `
+    report.write(`\n  COULD NOT ENROL: ${inventoryPath} could not be read `
       + `(${(error as Error).message}). --enroll writes a local draft at the in-tree checkout `
       + "path for a human to review, per #1684 -- create the file (or copy it from a machine that has "
       + "one), or drop --enroll to just see what was found.\n");
@@ -546,7 +548,7 @@ export function writeEnrolments(inventoryPath: string, unknowns: Array<{ ip: str
   }
   if (!added.length && !skipped.length) lines.push("  nothing to enrol — every worker that answered is already declared");
   if (added.length) lines.push(`  wrote ${inventoryPath} — review and commit it, then: ansible-playbook provision-role.yml -l ${added.map((e) => e.name).join(",")}`);
-  process.stdout.write(`\n${lines.join("\n")}\n`);
+  report.write(`\n${lines.join("\n")}\n`);
   return { added, skipped };
 }
 
@@ -590,7 +592,8 @@ async function main() {
   const discovered = await scan(subnet, port);
   const findings = reconcile(declared, discovered);
 
-  if (process.argv.includes("--json")) {
+  const json = process.argv.includes("--json");
+  if (json) {
     process.stdout.write(`${JSON.stringify({ subnet, port, findings }, null, 2)}\n`);
   } else {
     process.stdout.write(`\n${render(findings).join("\n")}\n\n`);
@@ -604,7 +607,7 @@ async function main() {
     }
   }
   const enrolled = process.argv.includes("--enroll")
-    ? writeEnrolments(inventoryPath, findings.filter((f): f is Extract<Finding, { state: "unknown" }> => f.state === "unknown"), declared)
+    ? writeEnrolments(inventoryPath, findings.filter((f): f is Extract<Finding, { state: "unknown" }> => f.state === "unknown"), declared, json ? process.stderr : process.stdout)
     : { added: [], skipped: [] };
 
   // Exit 1 only on a MISMATCH — a moved or unknown worker is something to act on. An absent one is not:
@@ -612,7 +615,13 @@ async function main() {
   // An unknown worker that has just been ENROLLED is no longer something to act on, so it stops counting.
   const outstanding = findings.filter((f) => f.state === "unknown").length - enrolled.added.length;
   const mismatched = findings.some((f) => f.state === "moved") || outstanding > 0;
-  process.exit(mismatched ? 1 : 0);
+  await exitWhenFlushed(mismatched ? 1 : 0);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  // A throw after the report (an inventory `--enroll` cannot write into) would end the process as abruptly as `process.exit` does.
+  await main().catch((error: unknown) => {
+    console.error(error);
+    return exitWhenFlushed(1);
+  });
+}
