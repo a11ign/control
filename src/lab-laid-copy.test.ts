@@ -7,7 +7,7 @@
  * `tasks/run-job.yml` asks the question before it starts a unit, which a CI job can only read. What none of it shows is a real lab host
  * refusing: that is `orchestrator`'s fleet step, not this row's.
  *
- * POSITIVE CONTROL: a fixture laid the way `scripts/lay-layer.ts` leaves `packages/lab` (`.layer-ref` at the pin, no `.git`, `src/`
+ * POSITIVE CONTROL: a fixture laid the way the bootstrap leaves `packages/lab` (`.layer-ref` at the pin, no `.git`, `src/`
  * and everything `lays` names) PASSES. Each refusal below is then that same fixture with one thing taken away, so a check that refuses
  * everything fails the control and a check that refuses nothing fails every other test.
  */
@@ -43,7 +43,7 @@ const newRoot = () => {
 };
 test.after(() => { for (const dir of scratch) rmSync(dir, { recursive: true, force: true }); });
 
-/** What `scripts/lay-layer.ts` leaves: the declared `lays` and `.layer-ref`, no `.git`. */
+/** What the bootstrap leaves: the declared `lays` and `.layer-ref`, no `.git`. */
 function layLab(root: string, { ref = PINNED, leaving = [] as string[] } = {}) {
   const dir = join(root, LAB_PATH);
   for (const name of LAYS.filter((n) => !leaving.includes(n))) {
@@ -64,14 +64,15 @@ test("positive control: a host whose packages/lab is laid at the pinned tag pass
   assert.equal(refusal(root), null);
 });
 
-test("a host that pulled and did not install is REFUSED, naming the missing packages/lab and the remedy", () => {
+test("a host that pulled and was not laid is REFUSED, naming the missing packages/lab and the remedy", () => {
   const root = newRoot();
   const said = refusal(root);
   assert.match(said ?? "", /holds NO lab code: packages\/lab does not exist/);
-  assert.match(said ?? "", /pnpm install --frozen-lockfile/);
+  assert.match(said ?? "", /bootstrap-control-plane\.sh` from screenreader-fleet's `main` \(v0\.16\.5 or later, not the laid copy[^)]*\) on this host with A11Y_ROLE=lab/);
+  assert.doesNotMatch(said ?? "", /lay-layer|pnpm install/);
 });
 
-test("a laid tree at an older tag than the pin (the pin moved, the install did not follow) is refused naming both", () => {
+test("a laid tree at an older tag than the pin (the pin moved, the host was not laid again) is refused naming both", () => {
   const root = newRoot();
   layLab(root, { ref: "v0.0.1" });
   const said = refusal(root);
@@ -82,14 +83,14 @@ test("a laid tree at an older tag than the pin (the pin moved, the install did n
 test("a CLONE at packages/lab is refused: only the laid shape runs", () => {
   const root = newRoot();
   mkdirSync(join(layLab(root), ".git"));
-  assert.match(refusal(root) ?? "", /is a clone, not the laid copy/);
+  assert.match(refusal(root) ?? "", /is a clone, not a laid copy.*move packages\/lab away, then run/);
 });
 
 test("a directory with no .layer-ref is refused: it is not laid at any tag", () => {
   const root = newRoot();
   const dir = layLab(root);
   rmSync(join(dir, ".layer-ref"));
-  assert.match(refusal(root) ?? "", /has no \.layer-ref/);
+  assert.match(refusal(root) ?? "", /has no \.layer-ref.*move packages\/lab away, then run/);
 });
 
 test("a laid tree missing something `lays` names is refused naming it (the scripts a job plays are read by path)", () => {
@@ -155,4 +156,9 @@ test("tasks/run-job.yml asks the question before the unit starts, and the argv i
   assert.ok(asked > code.indexOf("pnpm, install, --frozen-lockfile"), "the question is asked before the install lays the copy, so it would refuse a host the install is about to fix");
   const group = readFileSync(join(dirname(HERE), "ansible/group_vars/a11y_lab.yml"), "utf8");
   assert.match(group, /^lab_laid_copy_check: \["\{\{ lab_tsx \}\}", "packages\/control\/src\/lab-laid-copy\.ts"\]$/m);
+});
+
+test("the README's commands start from control's own checkout, never from a copy inside the core", () => {
+  const readme = readFileSync(new URL("../ansible/README.md", import.meta.url), "utf8");
+  assert.doesNotMatch(readme, /^\s*cd \S*packages\/control/m);
 });

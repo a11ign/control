@@ -2,12 +2,11 @@
 /**
  * DOES THIS HOST HOLD THE LAB'S CODE? Asked before a lab job plays a lab script (#3833, follow-up of #3505).
  *
- * `packages/lab` is not tracked here and not cloned by a guest: `pnpm install`'s `prepare` runs `scripts/lay-layer.ts lab`,
- * which lays `src/` and what `lays` names at the tag `deploy-pins.json`'s `lab` declares, plus `.layer-ref` and no `.git`.
- * **A host that PULLS and does not INSTALL holds no lab code**, and a job that names `packages/lab/scripts/...` then dies in the
- * unit with `Cannot find module`, after the dispatch, the wake and the lock. The install step in `tasks/run-job.yml` runs only
- * when its own pull changed the checkout, so a checkout pulled by hand (or by an earlier job that died before the install)
- * reaches the play with nothing laid, and nothing on the host said so.
+ * `packages/lab` is not tracked by the core and not cloned by a guest: screenreader-fleet's `bootstrap-control-plane.sh` lays
+ * `src/` and what `lays` names at the tag `deploy-pins.json`'s `lab` declares, plus `.layer-ref` and no `.git`. **A host that PULLS
+ * and is not laid again holds no lab code, or the old one**, and a job that names `packages/lab/scripts/...` then dies in the unit
+ * with `Cannot find module`, after the dispatch, the wake and the lock. Nothing in `tasks/run-job.yml` or `pnpm install` lays it,
+ * so nothing else on the host says so.
  *
  * It runs ON THE LAB, from `tasks/run-job.yml`, and not in `lab-job.ts`'s `run()`: `run()` executes on the control plane or a laptop,
  * and the control plane's checkout never installs (ADR 0012), so a check there would refuse every dispatch and say nothing about the host
@@ -19,10 +18,8 @@
  * pin and no install behind it leaves the old tree, which runs and answers for the wrong code). Imports only `node:` modules
  * (`control-has-no-dependencies.test.ts`).
  *
- * THE TAG IS CONTROL'S OWN DECLARATION (ADR 0045 rule 3, #5085): the core lays the lab at ITS pin, and control no longer holds a copy of
- * that file, so `lab.tag` is a second declaration of the same release and this check is what holds the two together. A core that
- * moves its lab pin leaves every lab job refused here, naming both tags, until `deploy-pins.json` moves too: loud, and before the
- * dispatch, which is the direction a disagreement may fail in.
+ * THE TAG IS CONTROL'S OWN DECLARATION (ADR 0045 rule 3, #5085), and the bootstrap lays at it. A pin that moves leaves every lab
+ * job refused here, naming both tags, until the host is laid again: loud, and before the dispatch.
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -39,15 +36,17 @@ export function labLaidCopyRefusal({ lab, root }: { lab: LabPin | undefined; roo
   if (lab?.tag === undefined) return `deploy-pins.json declares no \`${LAYER}\` with a tag: there is no lab code to look for`;
   const { path, tag, lays = ["src"] } = lab;
   const dir = join(root, path);
-  const install = `run \`corepack pnpm install --frozen-lockfile\` (its \`prepare\` lays it) or \`node scripts/lay-layer.ts ${LAYER}\` in ${root}`;
-  if (!existsSync(dir)) return `this host holds NO lab code: ${path} does not exist (pulled and not installed?): ${install}`;
-  if (existsSync(join(dir, ".git"))) return `${path} is a clone, not the laid copy \`scripts/lay-layer.ts\` leaves (no \`.git\`): ${install}`;
+  const layAgain = `run \`src/provisioning/bootstrap-control-plane.sh\` from screenreader-fleet's \`main\` (v0.16.5 or later, not the laid copy under packages/worker-fleet) on this host with A11Y_ROLE=lab and A11Y_REPO_PATH=${root}`;
+  // The bootstrap replaces only a tree it laid, and refuses anything else by name.
+  const moveAwayAndLay = `move ${path} away, then ${layAgain}`;
+  if (!existsSync(dir)) return `this host holds NO lab code: ${path} does not exist (pulled and not laid?): ${layAgain}`;
+  if (existsSync(join(dir, ".git"))) return `${path} is a clone, not a laid copy (no \`.git\`): ${moveAwayAndLay}`;
   const refFile = join(dir, REF_FILE);
-  if (!existsSync(refFile)) return `${path} has no ${REF_FILE}, so it is not laid at any tag: ${install}`;
+  if (!existsSync(refFile)) return `${path} has no ${REF_FILE}, so it is not laid at any tag: ${moveAwayAndLay}`;
   const missing = lays.filter((name) => !existsSync(join(dir, name)));
-  if (missing.length) return `${path} is laid but holds no ${missing.join(", ")}: ${install}`;
+  if (missing.length) return `${path} is laid but holds no ${missing.join(", ")}: ${layAgain}`;
   const laid = readFileSync(refFile, "utf8").trim();
-  if (laid !== tag) return `${path} is laid at ${laid}, and deploy-pins.json pins ${tag} (pulled and not installed since the pin moved, or the core's lab pin moved and this file did not): ${install}`;
+  if (laid !== tag) return `${path} is laid at ${laid}, and deploy-pins.json pins ${tag} (the pin moved and this host was not laid again): ${layAgain}`;
   return null;
 }
 

@@ -472,11 +472,11 @@
          else (('(checkout unchanged, up to date with ' ~ lab_ref ~ ')') if lab_behind_count | int == 0
                else '(checkout unchanged and ' ~ lab_behind_count ~ ' COMMIT(S) BEHIND origin/' ~ lab_ref ~ ')') }}
 
-- name: "Does this host hold the lab's code? (laid by the install, never pulled)"
-  # A HOST THAT PULLS AND DOES NOT INSTALL HOLDS NO LAB CODE (#3833, follow-up of #3505). `packages/lab` is laid by `pnpm install`'s
-  # `prepare` at `layers.json`'s `pinned.lab` tag and tracked by nothing, and the install above runs only when THIS dispatch's pull
-  # changed the checkout. A checkout pulled by hand, or by a job that died before its install, reaches here with no `packages/lab`
-  # (or the previous tag's), and the unit then starts and dies with `Cannot find module` after the lock and the dispatch.
+- name: "Does this host hold the lab's code? (laid by the bootstrap, never pulled)"
+  # A HOST THAT PULLS AND IS NOT LAID HOLDS NO LAB CODE (#3833, follow-up of #3505). `packages/lab` is laid by screenreader-fleet's
+  # `bootstrap-control-plane.sh` at `deploy-pins.json`'s `lab` tag and tracked by nothing; neither the pull nor the install above lays it.
+  # A host never laid, or laid before the pin moved, reaches here with no `packages/lab` (or the previous tag's), and the unit then
+  # starts and dies with `Cannot find module` after the lock and the dispatch.
   #
   # Asked on EVERY dispatch, for the reason the corepack question below is, and for EVERY job: the catalogue's argvs name
   # `packages/lab/...` directly or through a root script, so a check that fired for some of them would be the one a forgotten job slips past.

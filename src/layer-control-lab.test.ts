@@ -11,11 +11,12 @@
  * the host then runs a pair nobody chose and reads back a core commit that says it is fine.
  *
  * What is EXECUTED, not read as text: the control plane's shell against a real checkout and a real layer
- * repository, the lab's task files under `ansible-playbook` against the same, and the bootstrap's layer block
- * under `bash`. What is read as text: that each entry point calls them, which a CI job can only read. What none
- * of it shows is the control plane or the lab doing it: that is the fleet step on the row.
+ * repository, and the lab's task files under `ansible-playbook` against the same. What is read as text: that each
+ * entry point calls them, which a CI job can only read. What none of it shows is the control plane or the lab doing
+ * it: that is the fleet step on the row. The bootstrap that builds these hosts is screenreader-fleet's, and is
+ * tested there.
  *
- * POSITIVE CONTROL, in each of the three: a fixture whose layer checkout is MISSING REFUSES, naming the layer and
+ * POSITIVE CONTROL, in both: a fixture whose layer checkout is MISSING REFUSES, naming the layer and
  * the path, and the core's own tree is left to answer for nothing.
  */
 import { test } from "node:test";
@@ -23,7 +24,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { sandboxGitEnv } from "./git-safe-env.ts";
@@ -724,61 +725,4 @@ test("the lab's reset discards a layer's tracked changes that origin already car
   const applied = reset([...layerRefs("main"), "-e", "apply=true"]);
   assert.equal(applied.status, 0, applied.output);
   assert.equal(git(layerDir, "status", "--porcelain", "--untracked-files=no"), "", "the layer is clean again");
-});
-
-// ---- the bootstrap ----------------------------------------------------------------------------------------------
-
-const BOOTSTRAP = read("packages/worker-fleet/src/provisioning/bootstrap-control-plane.sh");
-const LAYER_BLOCK = BOOTSTRAP.slice(BOOTSTRAP.indexOf("LAYER_ROWS="), BOOTSTRAP.indexOf('done <<< "$LAYER_ROWS"') + 'done <<< "$LAYER_ROWS"'.length);
-
-/** The bootstrap's layer block, run under bash against a core checkout whose layer list is `manifest`. */
-function bootstrapLayers({ core, origin, manifest }: { core: string, origin: string, manifest: object }) {
-  mkdirSync(join(core, "packages/control"), { recursive: true });
-  writeFileSync(join(core, "packages/control", LIST), JSON.stringify(manifest));
-  const script = `set -euo pipefail\nok() { echo "OK $1"; }\nREPO_PATH=${JSON.stringify(core)}\n${LAYER_BLOCK}\n`;
-  return spawnSync("bash", ["-c", script], {
-    encoding: "utf8",
-    env: { ...sandboxGitEnv(), PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
-      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: REMOTE },
-  });
-}
-
-test("the bootstrap block was found, and names the manifest, not a layer", () => {
-  assert.ok(LAYER_BLOCK.startsWith("LAYER_ROWS="), "the block this test extracts has moved");
-  assert.ok(LAYER_BLOCK.includes(LIST) && !LAYER_BLOCK.includes("nvda-worker"));
-});
-
-test("the bootstrap clones a layer that is absent, fetches one that is there, and keeps it out of the core's git status", () => {
-  const { origin, core, layerDir } = fixture({ withLayerCheckout: false });
-  const cloned = bootstrapLayers({ core, origin, manifest: SEPARATE });
-  assert.equal(cloned.status, 0, cloned.stderr);
-  assert.match(cloned.stdout, new RegExp(`layer ${LAYER} cloned to ${LAYER_PATH}`));
-  assert.match(git(layerDir, "rev-parse", "--is-inside-work-tree"), /true/);
-  const excluded = readFileSync(join(core, ".git/info/exclude"), "utf8").split("\n");
-  assert.ok(excluded.includes(`/${LAYER_PATH}/`), "a nested clone is otherwise `??` and stops every job pulling");
-  assert.ok(!git(core, "status", "--porcelain").includes(LAYER_PATH));
-  const again = bootstrapLayers({ core, origin, manifest: SEPARATE });
-  assert.equal(again.status, 0, again.stderr);
-  assert.match(again.stdout, /fetched at/);
-  assert.equal(readFileSync(join(core, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === `/${LAYER_PATH}/`).length, 1);
-});
-
-test("POSITIVE CONTROL: the bootstrap refuses to clone over a directory that is not a git checkout", () => {
-  const { origin, core, layerDir } = fixture({ withLayerCheckout: false });
-  mkdirSync(layerDir, { recursive: true });
-  writeFileSync(join(layerDir, "the-monorepos-copy"), "x\n");
-  const run = bootstrapLayers({ core, origin, manifest: SEPARATE });
-  assert.notEqual(run.status, 0);
-  assert.match(run.stderr, new RegExp(`layer ${LAYER} is declared at ${LAYER_PATH}`));
-  assert.match(run.stderr, /refusing to clone over it/);
-});
-
-test("the bootstrap does nothing for a layer inside the core, and refuses a remote that is not https .git", () => {
-  const { origin, core } = fixture({ withLayerCheckout: false });
-  const none = bootstrapLayers({ core, origin, manifest: INSIDE_THE_CORE });
-  assert.equal(none.status, 0, none.stderr);
-  assert.equal(none.stdout, "");
-  const bad = bootstrapLayers({ core, origin, manifest: { layers: { [LAYER]: { path: LAYER_PATH, remote: "git@example.test:x/y.git" } } } });
-  assert.notEqual(bad.status, 0);
-  assert.match(bad.stderr, /is not an https \.git URL/);
 });

@@ -6,7 +6,7 @@ Provision, update, restart and diagnose N bare-metal capture workers from the co
 pipx install ansible-core                       # 2.18+ — Debian's apt version is too old for Windows SSH
 ansible-galaxy collection install -r requirements.yml -p ~/.ansible/collections   # every collection, from git at a pinned tag; see requirements.yml
 
-cd packages/control/ansible
+cd ansible                                      # in a checkout of a11ign/control
 ansible-playbook deploy.yml                     # git pull + pnpm install --frozen-lockfile + restart + PROVE it took
 ansible-playbook deploy.yml -l a11y-worker-3    # one box
 ansible-playbook restart.yml -l a11y-worker-3   # the remedy for a wedged worker -- one box; -l is required (#1829)
@@ -324,7 +324,7 @@ design's first defence (the login is not in the transcript to start with) does n
 `auth-leak-check.yml` reads that on ONE box, from the control plane (the only machine holding the fleet key):
 
 ```bash
-cd packages/control/ansible                        # in the control plane's checkout
+cd ~/control/ansible                               # in the control plane's checkout
 ansible-playbook auth-leak-check.yml -l a11y-worker-3
 ansible-playbook auth-leak-check.yml -l a11y-worker-3 -e leak_rehearse_exit=2   # walk the restore, capture nothing
 ```
@@ -584,7 +584,7 @@ which served the previous code for another hour. A reboot always picks up pushed
 
   ```bash
   ssh root@<control>                       # NOT `pct exec` on the Proxmox host: see below
-  cd a11y-witness/packages/control/ansible
+  cd control/ansible
   LC_ALL=C.UTF-8 LANG=C.UTF-8 ansible-playbook deploy.yml
   ```
 
