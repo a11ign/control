@@ -124,9 +124,9 @@ To upgrade the fleet:
 3. **Run it:** `pnpm run fleet:patch -- --apply`. It runs, in order, and stops at the first one that fails, naming the box:
    - the upgrade's own gates (`patch.yml --preflight`): a box that is busy, did not answer, or is above the manifest's Windows build refuses the run **before any code is delivered**;
    - `deploy.yml`, the worker code the manifest pins, with its own read-back;
-   - `patch.yml`, **one box at a time** (`serial: 1`, `any_errors_fatal`): refuse the box if it is capturing or ABOVE the manifest; lift the Windows freeze; bring Windows to the manifest's release (the
+   - `patch.yml`, **one box first**, and the rest together only once it reads back on the whole manifest, if every box reads exactly the manifest's Windows build (otherwise one at a time; `any_errors_fatal`): refuse the box if it is capturing or ABOVE the manifest; lift the Windows freeze; bring Windows to the manifest's release (the
      Installation Assistant, when the box is on an older release) and to exactly its KB; restart if Windows asks; install the manifest's Node, NVDA and Edge and the display driver pin through the role's own task
-     files; freeze again in an `always:`; read the box back;
+     files; freeze again in an `always:`; read the box back, and fail it if it differs from the manifest;
    - a closing read of **every** box against the whole manifest (the reading `pnpm run fleet:drift` makes), which fails the run on any difference and on any box that does not answer (a box that was just
      restarted is asked again for up to five minutes). Under `--limit` it reads the boxes the run touched, and says so.
 4. **If it stops,** the output names the box and nothing is rolled back. Fix it and run `fleet:patch -- --apply` again, or `--limit=<box>` for that box: a box already on the manifest is checked and left as it is.

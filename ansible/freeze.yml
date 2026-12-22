@@ -49,7 +49,7 @@
     # THE GUARD IS ON THE WORKERS PLAY, RUN ONCE AND DELEGATED TO THE CONTROL PLANE, NOT A PLAY ON `localhost`: on the plane `hosts: localhost` matches nothing ("skipping: no hosts
     # matched", measured 2026-10-24 on the first live run), so a guard there would never run. The same is true of the zero-host play above, which is kept as the other plays
     # keep it.
-    # NOT WHILE A BOX IS BEING UPGRADED. `patch.yml` lifts the Windows levers on one box at a time and freezes it again in `always:`; this play, run by hand or by the
+    # NOT WHILE A BOX IS BEING UPGRADED. `patch.yml` lifts a box's Windows levers and freezes it again in `always:`; this play, run by hand or by the
     # daily timer in the middle of that, would put the levers back under the install's feet. The upgrade runs as the unit `a11y-fleet-patch` (`fleet:patch`).
     # `SubState`, not `ActiveState`: the wrapper starts the upgrade with `--remain-after-exit`, so a FINISHED run stays `active (exited)` for ever and would refuse this play for ever.
     - name: Ask systemd whether the deliberate upgrade is running

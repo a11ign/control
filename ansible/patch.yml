@@ -1,15 +1,15 @@
 ---
-# THE DELIBERATE UPGRADE: every box, to the versions `deploy-pins.json` names, one at a time, then back to frozen -- #4445, under #4405, rewritten by A11-205.
+# THE DELIBERATE UPGRADE: every box, to the versions `deploy-pins.json` names, one box first, then back to frozen -- #4445, under #4405, rewritten by A11-205.
 #
 #     pnpm run fleet:patch -- --apply                  # the upgrade: `deploy.yml`, then this play, then the whole-fleet read (`src/fleet-upgrade.ts`)
-#     ansible-playbook patch.yml                       # this play alone: each box in turn
+#     ansible-playbook patch.yml                       # this play alone: one box first, then the rest
 #     ansible-playbook patch.yml --limit a11y-worker-4 # one box (a re-run after a refusal)
 #
 # ## Why this exists
 #
 # Nothing on a box upgrades by itself (A11-205, docs/adr/0001): Windows Update is stopped, not deferred (`roles/worker/tasks/freeze.yml`), and the Edge updater,
 # NVDA's update check and the Store are off. So a version moves ONLY here, when a person has edited `deploy-pins.json` in a pull request, merged it, and run
-# `fleet:patch -- --apply`. For each box, in turn: lift the Windows levers, bring Windows to the manifest's release and to exactly the manifest's cumulative update,
+# `fleet:patch -- --apply`. For each box: lift the Windows levers, bring Windows to the manifest's release and to exactly the manifest's cumulative update,
 # restart, install the manifest's Node, NVDA and Edge (and the display driver pin), put the freeze back in an `always:`, and read the box back against the
 # manifest. The play then ends by reading EVERY box. There is no schedule: the 28-day patch window is gone.
 #
@@ -18,12 +18,20 @@
 # of them was given another value with `-e`. A box ABOVE the manifest is refused by name before anything is lifted and is NEVER rolled back: the manifest is
 # edited to catch up with it, or a person decides what becomes of that box.
 #
-# ## ONE BOX AT A TIME, and a refusal HALTS the rest
+# ## ONE BOX FIRST, then the rest together -- and a refusal on the first HALTS the rest (A11-830)
 #
-# `serial: 1` keeps nine boxes capture-capable while one is down for its reboot. It is also what makes a
-# refusal stop the rollout: a batch of one that fails is a fully failed batch, so the play ends instead of
-# patching nine boxes around the one that refused (`busy-worker-guard.test.ts` pins the same reasoning for
-# `provision.yml`). `any_errors_fatal` says it outright too. Re-run with `--limit` for the boxes that are left.
+# At 8 to 12 minutes a box, one at a time was 90 to 130 minutes for 11 boxes. So the batches are `[1, '100%']`: one box, and only when it has finished and reads
+# back on the whole manifest (Windows, Edge, NVDA, Node) do the others start, all at once (`ansible.cfg`'s `forks` is above the fleet's size). A box that refuses
+# or fails in the first batch ends the play (`any_errors_fatal`) with nothing else touched. A failure in the second batch stops the play too, and the OTHER boxes of
+# that batch skip the rest of their upgrade and go straight to their re-freeze (below), so they are frozen but may be part-upgraded. Re-run with `--limit` for every
+# box that did not reach its readback.
+#
+# KEEPING OTHER BOXES CAPTURE-CAPABLE was the other reason for one at a time, and a whole-fleet pin move already runs with no capture in progress.
+#
+# A WINDOWS CHANGE STAYS AT ONE AT A TIME: ten boxes rebooting at once hung in `win_reboot` (below). So a play before the upgrade reads `CurrentBuild.UBR` from
+# every box in the run, changing nothing, and the batches are `[1, '100%']` only when EVERY box reads exactly the manifest's `windows.build`. A box on another
+# build, an unreadable or unreachable one, or no reading at all, and the batches are `[1]`. A box already on the build has no Windows work, so this play's own
+# `win_reboot` cannot fire in a parallel batch. The role's own restarts (the display driver and scale) may still happen together, as under `fleet:provision`.
 #
 # ## The freeze is restored in an `always`, and that is the safety property
 #
@@ -129,10 +137,49 @@
           `a11y-fleet-freeze-daily.service` is {{ patch_daily_freeze.stdout | trim }}: it is putting the freeze back on every box, and would undo this
           upgrade's lift. Nothing has been changed. Wait for it (`systemctl status a11y-fleet-freeze-daily.service`) and run this again.
 
-- name: Install the pending quality updates on every worker, one box at a time
+- name: Read every box's Windows build, to choose the upgrade's batches
+  # A READ, and it changes nothing. It judges every box the run covers (so `--limit` is judged on the boxes it names), and the upgrade play's `serial` reads the
+  # answer from the hosts' facts. An unreachable box is ignored here so that the upgrade play's busy check still refuses it, as before.
   hosts: a11y_workers
   gather_facts: false
-  serial: 1
+  ignore_unreachable: true
+  vars:
+    patch_manifest: "{{ lookup('file', playbook_dir ~ '/../deploy-pins.json') | from_json }}"
+  tasks:
+    - name: Read the build to choose the batches
+      tags: [patch_batches_read]
+      become: true
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $v = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          "$($v.CurrentBuild).$($v.UBR)"
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      register: patch_batch_read
+
+    - name: One box first and then the rest, only when every box reads exactly the manifest's build
+      # Set on every box, not on `localhost`, which matches nothing on the control plane. Anything but an exact reading (another build, a failed or unreachable
+      # read, none at all) is one at a time.
+      tags: [patch_batches_verdict]
+      ansible.builtin.set_fact:
+        patch_batches: >-
+          {%- set others = [] -%}
+          {%- for h in ansible_play_hosts_all -%}
+            {%- set read = hostvars[h].patch_batch_read | default({}) -%}
+            {%- if read.unreachable | default(false) or read.failed | default(false)
+                   or (read.output | default([]) | first | default('', true) | trim) != patch_manifest.windows.build -%}
+              {%- set _ = others.append(h) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ [1] if others else [1, '100%'] }}
+
+- name: Upgrade every worker to the manifest, one box first
+  hosts: a11y_workers
+  gather_facts: false
+  # `[1]` when there is no fact (no reading was made, and under `--list-hosts` and `--syntax-check`, where `hostvars` is undefined).
+  serial: "{{ (groups['a11y_workers'] | map('extract', hostvars) | selectattr('patch_batches', 'defined') | map(attribute='patch_batches') | first | default([1])) if hostvars is defined else [1] }}"
   any_errors_fatal: true
   # The role's declared paths (Edge's image, Node's home), read where this play uses them for its readback: an `include_role` keeps the role's defaults to itself, so
   # without this the readback below templated an undefined `worker_edge_exe` and the first box failed (`freeze-proof.yml` does the same).
@@ -146,6 +193,12 @@
     patch_target_release: "{{ patch_manifest.windows.release }}"
     patch_target_build: "{{ patch_manifest.windows.build }}"
     patch_target_kb: "{{ patch_manifest.windows.kb }}"
+    # The whole manifest a box must read back as, the keys being `patch_readback`'s. The closing play states it too, from its own read of the file.
+    patch_wants:
+      Windows: "{{ patch_manifest.windows.build }}"
+      Edge: "{{ patch_manifest.edge.version }}"
+      NVDA: "{{ patch_manifest.nvda.version }}"
+      Node: "{{ patch_manifest.node.version }}"
     # Cumulative updates only: `Upgrades` is not a category here. `win_updates` marks a feature update installed
     # without running Setup (see the header), so the feature update has its own route below.
     patch_categories: [SecurityUpdates, CriticalUpdates, UpdateRollups, Updates]
@@ -479,9 +532,14 @@
         - name: Freeze the box again, the lifted levers included, and read it back
           # In `always:`, so a run that died in the install or the reboot still leaves the box frozen. A box whose freeze does not read back FAILS HERE, by name,
           # and the play stops (`any_errors_fatal`) rather than patching nine more boxes around one that was left open.
+          # `any_errors_fatal: false` ON THIS INCLUDE ONLY (A11-830): in a batch, one box's failed or unreachable re-freeze would otherwise end the play while the
+          # OTHER boxes are still part-way through theirs, leaving them lifted. The failed box is still failed by name and the run exits non-zero, and no later
+          # batch starts.
           ansible.builtin.include_role:
             name: worker
             tasks_from: freeze.yml
+            apply:
+              any_errors_fatal: false
           vars:
             worker_freeze_lift_windows: false
 
@@ -558,6 +616,25 @@
           the manifest's build {{ patch_target_build }} (release {{ patch_target_release }}). Re-run with
           `--limit {{ inventory_hostname }}`: a box that needed a feature update may need a second pass for the
           new build's own cumulative update. A box above the manifest is not rolled back.
+
+    - name: A box that does not read back on the whole manifest is a failed upgrade, so no later box starts
+      # A11-830: the first batch is one box, and this is what gates the rest. Skipped under `--check`, where nothing was installed.
+      tags: [patch_box_manifest]
+      when:
+        - not ansible_check_mode
+        - patch_box_differences | length > 0
+      vars:
+        patch_box_differences: >-
+          {%- set found = [] -%}
+          {%- for field in patch_wants -%}
+            {%- set has = (patch_readback | default({}))[field] | default('unreadable', true) -%}
+            {%- if has != patch_wants[field] -%}
+              {%- set _ = found.append(field ~ ' has ' ~ has ~ ', the manifest wants ' ~ patch_wants[field]) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ found }}
+      ansible.builtin.fail:
+        msg: "{{ inventory_hostname }} does not read back as the manifest: {{ patch_box_differences | join('; ') }}."
 
 # THE UPGRADE ENDS BY READING EVERY BOX against the whole manifest: Windows build, Edge, NVDA and Node, as each box's own readback recorded them. A separate play so it
 # sees every box's reading, and tagged so a test can run it alone over a synthetic inventory (`patch-playbook.test.ts`). The worker code is the wrapper's to read

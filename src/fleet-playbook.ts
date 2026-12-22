@@ -2207,7 +2207,7 @@ if (/^[0-9a-f]{7,40}$/i.test(ref)) {
 // ---------------------------------------------------------------------------------------------------------------------
 // #4446, A11-205: `fleet:patch` -- THE DELIBERATE UPGRADE AS A COMMAND, WITH THE FLEET'S SAFETIES. THERE IS NO SCHEDULE.
 //
-// `patch.yml` lifts the Windows levers of the freeze on one box, installs, reboots and freezes it again, one box at a time. Nothing runs it on a clock any more
+// `patch.yml` lifts the Windows levers of the freeze on one box, installs, reboots and freezes it again, one box first and then the rest. Nothing runs it on a clock any more
 // (the 28-day patch window, its timer, its `--scheduled` flags and its run record are gone): a person runs it, and this is the command around it, what it
 // refuses and what it prints.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2298,7 +2298,10 @@ const PLAN_NOTES: Record<ReturnType<typeof boxAgainstManifest>, string> = {
   below: " (a feature update first)", above: " (ABOVE the manifest: refused, never rolled back)", same: "", unread: "",
 };
 
-/** The plan, one line per box in the order `serial: 1` takes them -- what a dry run prints and `--apply` is about to do. */
+/**
+ * The plan, one line per box in the order the play takes them -- what a dry run prints and `--apply` is about to do. Its header states the play's batch RULE and no
+ * prediction: `/health` has no UBR, so this cannot know whether every box is on the manifest's build (`patch.yml` reads that itself).
+ */
 export function patchPlan({ boxes, limitFlag, apply, target, differences }: {
   boxes: PatchBox[]; limitFlag: string | undefined; apply: boolean; target: PatchTarget;
   /** What `fleet:drift` reads off the boxes now: a box with none and on the manifest's Windows build has nothing to upgrade, and the plan says so. Absent: not read, and no box is claimed to be on the manifest. */
@@ -2316,7 +2319,7 @@ export function patchPlan({ boxes, limitFlag, apply, target, differences }: {
     const reasons = differs.length === 0 ? "" : ` -- ${differs.map(({ field, has, wants }) => `${field} ${has ?? "unreported"} -> ${wants}`).join("; ")}`;
     return `  ${box.name}  ${verb}${box.busy ? ": BUSY" : ""}  [${build}]${note}${reasons}`;
   });
-  return [`  patch.yml ${apply ? "--apply" : "(dry: nothing is changed; pass --apply)"} -- ${boxes.length} box(es), one at a time:`,
+  return [`  patch.yml ${apply ? "--apply" : "(dry: nothing is changed; pass --apply)"} -- ${boxes.length} box(es), one box first, then the rest together if every box is on the manifest's Windows build, otherwise one at a time:`,
     ...lines, `  ${patchTargetLine(target)}`];
 }
 
@@ -2334,7 +2337,7 @@ const PATCH_BOX_MS = 60 * 60 * 1000;
 
 /**
  * How long this command watches the unit. `followUnit` giving up does NOT stop the play, and the next attempt stops the unit before it starts one, so a budget below
- * the run is a run killed in flight. The play walks the boxes one at a time, so the budget is the sum over the boxes under `--limit`, never below the cumulative one.
+ * the run is a run killed in flight. The play may walk the boxes one at a time, so the budget is the sum over the boxes under `--limit`, never below the cumulative one.
  */
 export function patchFollowBudgetMs({ boxes, limitFlag, target }: { boxes: PatchBox[]; limitFlag: string | undefined; target: PatchTarget; }): number {
   const total = boxes.filter((box) => limitTouches(box.name, limitFlag))

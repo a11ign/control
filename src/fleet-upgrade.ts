@@ -12,7 +12,7 @@
  *   0. `patch.yml --preflight`  the upgrade's own gates (a box that is busy, did not answer, or is above the manifest; a manifest that cannot be read) asked BEFORE any
  *                     code is delivered, so a refusal leaves every box exactly as it was.
  *   1. `deploy.yml`   the worker code the manifest pins, onto every box, with its own read-back (including the `a11ysrv` registration).
- *   2. `patch.yml`    one box at a time: lift the Windows freeze, bring Windows to the manifest's build and update, restart, install the manifest's Node, NVDA and
+ *   2. `patch.yml`    one box first, then the rest together (one at a time when any box is off the manifest's Windows build): lift the Windows freeze, bring Windows to the manifest's build and update, restart, install the manifest's Node, NVDA and
  *                     Edge, freeze again in an `always:`, read the box back. A box that cannot be upgraded stops the run.
  *   3. the closing read of every box against the whole manifest (`fleet:drift`'s reading), which fails the run on any difference or any box that does not answer:
  *                     the upgrade is not done until the fleet is SHOWN to be on the manifest. Under `--limit` it reads the boxes the run touched, and says so; the
@@ -121,7 +121,7 @@ export async function runUpgrade(args: string[], deps: UpgradeDeps): Promise<num
     }
   }
   if (!args.includes("--apply")) {
-    say("\nThis was the plan. `fleet:patch -- --apply` runs deploy.yml, then patch.yml one box at a time, then reads every box against deploy-pins.json.\n");
+    say("\nThis was the plan. `fleet:patch -- --apply` runs deploy.yml, then patch.yml (one box first), then reads every box against deploy-pins.json.\n");
     return 0;
   }
   const boxes = limitedBoxesOf(args);
