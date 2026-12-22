@@ -82,7 +82,8 @@ import { parseOwner, parseTrialNvda, parseTrialSpec, trialTargets } from "./flee
 import { trialCoreRefusal } from "./checkout-converge.ts";
 import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, withTrials, writeTrialsCommand } from "./fleet-trials.ts";
 import type { TrialRecord } from "./fleet-trials.ts";
-import { trialEnding, trialOutcome } from "./fleet-jobs/trial-recap.ts";
+import { recapBoxes, trialEnding, trialOutcome } from "./fleet-jobs/trial-recap.ts";
+import { lastRunOf, readBackBoxes } from "./deploy-read-back.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
 import type { Trial } from "./fleet-jobs/trial.ts";
 import { readFleetDrift } from "./fleet-drift.ts";
@@ -2366,12 +2367,46 @@ function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], w
   ssh(writeTrialsCommand(change(read.records)));
 }
 
+/** Why those boxes were not read back: stopped by the play ending, failed themselves, or both. */
+function whyNotReadBack({ stopped, failed }: { stopped: string[]; failed: string[] }): string {
+  const count = stopped.length + failed.length;
+  const [they, their] = count === 1 ? ["it", "it serves"] : ["they", "they serve"];
+  const soThey = `so ${they} may still run the code ${they} had.`;
+  if (stopped.length === 0) return `the deploy failed there, ${soThey}`;
+  if (failed.length === 0) return `the play ended before it reported what ${their}, ${soThey}`;
+  const others = stopped.length === 1 ? "the other serves" : "the others serve";
+  return `the deploy failed on ${failed.join(", ")} and the play ended before it reported what ${others}, ${soThey}`;
+}
+
 /**
- * A DEPLOY WITHOUT --trial IS THE PUT-BACK (A11-732): each box the recap shows deployed is on the manifest's core and its worker code (`deploy.yml` reads both
- * back and fails the box otherwise), so its trial record goes. A box that failed or was outside `--limit` keeps its record, so a partial put-back names exactly what is still on trial.
+ * What to say about the boxes in the last run's recap that the deploy did not read back (A11-846), or null when it read back every one. A box named
+ * here that `records` (the trial records on the control plane) holds keeps its record, and the message says so.
+ */
+export function notReadBackMessage({ log, records }: { log: string; records: Pick<TrialRecord, "box">[] }): string | null {
+  const run = lastRunOf(log);
+  const served = new Set(readBackBoxes(log));
+  const boxes = recapBoxes(run);
+  const failed = trialOutcome({ boxes, log: run }).dropped.map(({ box }) => box);
+  const unread = boxes.filter((box) => failed.includes(box) || !served.has(box));
+  if (unread.length === 0) return null;
+  const why = whyNotReadBack({ stopped: unread.filter((box) => !failed.includes(box)), failed });
+  const kept = records.map(({ box }) => box).filter((box) => unread.includes(box));
+  const keptNote = kept.length ? ` Trial records kept: ${kept.join(", ")}.` : "";
+  const next = failed.length ? `Fix ${failed.join(", ")}, then deploy again.` : "Deploy again.";
+  return `NOT read back: ${unread.join(", ")}: ${why}${keptNote} ${next}`;
+}
+
+/**
+ * A DEPLOY WITHOUT --trial IS THE PUT-BACK (A11-732): each box read back (`afterPutBack`) is on the manifest's core and its worker code, so its trial
+ * record goes. A box that failed, was stopped before it reported, or was outside `--limit` keeps its record, and the first two are named.
  */
 function putBackRecords(log: string): void {
-  const after = putBackFromText(ssh(readTrialsCommand(), { capture: true }), log);
+  const text = ssh(readTrialsCommand(), { capture: true });
+  const read = parseTrials(text);
+  const records = "unreadable" in read ? [] : read.records;
+  const notReadBack = notReadBackMessage({ log, records });
+  if (notReadBack) process.stderr.write(`\n  ${notReadBack}\n`);
+  const after = putBackFromText(text, log);
   if ("unreadable" in after) {
     process.stderr.write(`\n  NOT clearing trial records after the put-back: ${after.unreadable}. Fix the file, then re-run.\n`);
     process.exit(1);
@@ -2462,7 +2497,7 @@ function finishRun({ chosen, outcome, limitFlag, trial }: {
   chosen: string; outcome: { status: number; log: string }; limitFlag: string | undefined; trial: { staged: Awaited<ReturnType<typeof stageTrialOrExit>>["trial"]; owner: string } | null;
 }): void {
   if (trial) reportTrialDeploy(trial.staged, limitFlag, outcome.log, trial.owner);
-  else if (chosen === "deploy.yml") putBackRecords(outcome.log); // also after a failed run: the recap names the boxes that did reach the manifest
+  else if (chosen === "deploy.yml") putBackRecords(outcome.log); // also after a failed run: the log says which boxes did reach the manifest
 
   if (outcome.status !== 0) {
     process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${outcome.status}). The PLAY RECAP above `

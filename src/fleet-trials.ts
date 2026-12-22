@@ -15,6 +15,7 @@
  */
 
 import { NVDA_FIELD, WORKER_CODE_FIELD } from "./fleet-jobs/trial.ts";
+import { lastRunOf, readBackBoxes } from "./deploy-read-back.ts";
 import { trialOutcome } from "./fleet-jobs/trial-recap.ts";
 
 export const TRIALS_DIR = "/var/lib/a11y-fleet-trials";
@@ -214,12 +215,14 @@ export function recordsForDeploy({ boxes, ...trial }: { boxes: string[] } & Omit
 }
 
 /**
- * THE PUT-BACK (A11-732): a deploy without `--trial` reads each box back on the manifest's core and worker code, so a box its recap shows deployed has left the trial.
- * The records of the boxes that failed, or were outside `--limit`, stay: a partial put-back names exactly what is still on trial.
+ * THE PUT-BACK (A11-732): a deploy without `--trial` reads each box back on the manifest's core and worker code, so a box it read back has left the trial.
+ * Read back means the recap shows it deployed AND the log holds what it served (A11-846): a box stopped by another box's failure has a clean recap.
+ * Every other record stays, so a partial put-back names exactly what is still on trial.
  */
 export function afterPutBack(records: TrialRecord[], log: string): { records: TrialRecord[]; cleared: string[] } {
-  const { deployed } = trialOutcome({ boxes: records.map((record) => record.box), log });
-  return { records: withoutBoxes(records, deployed), cleared: deployed };
+  const served = new Set(readBackBoxes(log));
+  const cleared = trialOutcome({ boxes: records.map((record) => record.box), log: lastRunOf(log) }).deployed.filter((box) => served.has(box));
+  return { records: withoutBoxes(records, cleared), cleared };
 }
 
 /** The put-back from the file's text: the records left and the boxes cleared, or why the file could not be read. A file that cannot be read is never "no records" (review of #183). */
