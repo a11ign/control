@@ -216,11 +216,19 @@ const VERSION_SHAPES: { label: string; pattern: RegExp; }[] = [
   { label: "a KB number", pattern: /(?<![\w.])KB\d{6,8}(?![\w.])/ },
 ];
 
+/**
+ * ONE DECLARED EXCEPTION (A11-814): `own-nvda.json` pins one BUILD of our own NVDA by hash, and the artifact's file names carry that build's version. It says what
+ * the hashes belong to, not what the fleet runs: a manifest that moved `nvda.version` would leave the pinned build the same one. Only these name lines, only that label.
+ */
+const OUR_BUILDS_FILE_NAMES = /^"(artifact|archive|fileList)": "nvda-/;
+const isOurBuildsName = (path: string, label: string, line: string): boolean =>
+  path.endsWith("ansible/files/own-nvda.json") && label === "nvda.version" && OUR_BUILDS_FILE_NAMES.test(line.trim());
+
 /** What a file's code holds of the fleet's versions, as `label` strings. */
 function copiesIn(path: string, text: string): string[] {
   const found: string[] = [];
   for (const line of codeLines(path, text)) {
-    for (const { label, pattern } of [...PINNED_VALUES, ...VERSION_SHAPES]) if (pattern.test(line)) found.push(`${label}: ${line.trim().slice(0, 120)}`);
+    for (const { label, pattern } of [...PINNED_VALUES, ...VERSION_SHAPES]) if (pattern.test(line) && !isOurBuildsName(path, label, line)) found.push(`${label}: ${line.trim().slice(0, 120)}`);
   }
   return found;
 }
@@ -242,6 +250,10 @@ test("the scan is not blind: it finds a stray Edge, Node, Windows, KB or manifes
   assert.equal(stray("accept_list: [KB5199999]\n").length, 1);
   assert.deepEqual(stray(`# FOLLOWED FORWARD to ${PINS.edge.version} on 2026-10-24\n`), [], "a comment is history, not a copy");
   assert.deepEqual(stray('worker_edge_version: "{{ worker_fleet_pins.edge.version }}"\n'), [], "and a derivation is not a copy");
+  const ours = `  "archive": "nvda-${PINS.nvda.version}-a11ign.zip",\n`;
+  assert.deepEqual(copiesIn("ansible/files/own-nvda.json", ours), [], "our build's file names are its own");
+  assert.equal(copiesIn("ansible/files/own-nvda.json", `"nvdaVersion": "${PINS.nvda.version}",\n`).length, 1, "and nothing else in that file is excused");
+  assert.equal(copiesIn("ansible/files/other.json", ours).length, 1);
   const ts = (text: string) => copiesIn("src/x.ts", text);
   assert.equal(ts(`const EDGE = "${PINS.edge.version}";\n`).length > 0, true);
   assert.deepEqual(ts(` * the pin was ${PINS.edge.version}\n// ${PINS.edge.version}\n`), []);

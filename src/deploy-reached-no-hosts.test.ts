@@ -100,6 +100,9 @@ const DISPATCHED_ELSEWHERE: Record<string, string> = {
   "facts.yml":
     "the fleet job service runs it (`src/fleet-facts/read.ts`, one `--limit <box>` play per box, A11-283), not the deploy wrapper. A run that resolves no box cannot exit 0 having "
     + "done nothing: its first play includes `require-inventory-group.yml` on localhost, and the job reads a box that is missing from the play's `stats` as a failed read.",
+  "own-nvda.yml":
+    "run by hand on the control plane against NAMED boxes while our NVDA is on trial (A11-814): it refuses a run without `--limit` or one that names every worker, so it "
+    + "must not be one typo from `fleet:deploy`. A limit that names no worker is refused by a play over every host, which `--limit` cannot empty while it matches anything.",
   "nvda-relay-listener.yml":
     "a read-only reading run by hand on the control plane (A11-813). It cannot exit 0 having read nothing unseen: its first play includes `require-inventory-group.yml` on "
     + "localhost, and each box it read prints its own line.",

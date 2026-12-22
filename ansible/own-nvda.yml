@@ -1,0 +1,214 @@
+---
+# PUT OUR NVDA ON NAMED BOXES, beside guidepup's, or take it off again (A11-814, step 7 of 13).
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/own-nvda.yml --limit a11y-worker-2,a11y-worker-3
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/own-nvda.yml --limit a11y-worker-2,a11y-worker-3 -e own_nvda_state=absent
+#
+# Run it on the control plane, with `fleet lease list` showing nothing running or held on the boxes.
+#
+# It installs into `%LOCALAPPDATA%\a11ign\own-nvda` of the worker's account, the folder the worker reads when a capture asks for `"screenReaderBackend": "own"`.
+# guidepup's NVDA is not touched, so the NVDA a box reports does not change and this is not drift.
+#
+# IT REFUSES THE WHOLE FLEET: `--limit` is required and must leave at least one worker out. Our NVDA is on trial until the timed comparison passes.
+#
+# WHAT IT INSTALLS is one build, pinned by hash in `files/own-nvda.json`. The build is a workflow artifact and the control plane holds no GitHub token, so a
+# person or agent that does fetches it and copies the two files to the control plane first; the refusal below prints the commands.
+- name: The workers must be in the inventory
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The workers must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_workers
+        inventory_group_noun: worker
+
+# `--limit` filters the play above to nothing too, so a limit naming only a host that is no worker would skip every play and exit 0. This one is over every host.
+- name: The limit names workers, and not all of them
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Refuse the whole fleet, a host that is no worker, and any state but present or absent
+      run_once: true
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | difference(groups['a11y_workers']) | length == 0
+          - ansible_play_hosts_all | length < groups['a11y_workers'] | length
+          - own_nvda_state | default('present') in ['present', 'absent']
+        fail_msg: >-
+          own-nvda.yml needs `--limit=<some workers, not all>` and `own_nvda_state` present or absent. The limit matched
+          {{ ansible_play_hosts_all }} of the {{ groups['a11y_workers'] | length }} workers, with own_nvda_state={{ own_nvda_state | default('present') }}.
+
+- name: Put our NVDA on the named boxes, or take it off
+  hosts: a11y_workers
+  gather_facts: false
+  any_errors_fatal: true
+  become: false
+  vars:
+    own_nvda_state: present
+    own_nvda_pin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/own-nvda.json') | from_json }}"
+    # On the machine that runs ansible.
+    own_nvda_archive_dir: /var/lib/a11y/own-nvda
+    own_nvda_archive: "{{ own_nvda_archive_dir }}/{{ own_nvda_pin.archive }}"
+    own_nvda_file_list: "{{ own_nvda_archive_dir }}/{{ own_nvda_pin.fileList }}"
+    # One verification, used before unpacking is decided and again on what was unpacked: what differs between a folder and the build's file list.
+    own_nvda_differences: |
+      function Get-Differences([string]$Root, [string]$List) {
+        if (-not (Test-Path -LiteralPath $Root)) { return "not installed" }
+        $listed = @{}
+        foreach ($line in Get-Content -LiteralPath $List -Encoding UTF8) { $hash, $name = $line -split '  ', 2; $listed[$name] = $hash }
+        if ($listed.Count -eq 0) { return "the file list is empty" }
+        $top = (Get-Item -LiteralPath $Root).FullName
+        $found = @{}
+        foreach ($file in Get-ChildItem -LiteralPath $top -Recurse -File -Force) { $found[$file.FullName.Substring($top.Length + 1).Replace('\', '/')] = $file.FullName }
+        foreach ($name in $listed.Keys) {
+          if (-not $found.ContainsKey($name)) { "missing: $name" }
+          elseif ((Get-FileHash -LiteralPath $found[$name] -Algorithm SHA256).Hash -ne $listed[$name]) { "changed: $name" }
+        }
+        foreach ($name in $found.Keys) { if (-not $listed.ContainsKey($name)) { "not in the build: $name" } }
+      }
+
+  tasks:
+    - name: Refuse a worker that is mid-capture
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ a11y_port }}/health"
+        return_content: true
+      register: own_nvda_health
+      failed_when: own_nvda_health.json.busy | default(true)
+
+    - name: Refuse an archive or a file list that is not the pinned build's
+      when: own_nvda_state == 'present'
+      block:
+        - name: Read the archive and the file list
+          delegate_to: localhost
+          run_once: true
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            checksum_algorithm: sha256
+          loop: ["{{ own_nvda_archive }}", "{{ own_nvda_file_list }}"]
+          register: own_nvda_fetched
+
+        - name: Both are there, with the pinned hashes
+          run_once: true
+          ansible.builtin.assert:
+            that:
+              - own_nvda_fetched.results[0].stat.checksum | default('') == own_nvda_pin.archiveSha256
+              - own_nvda_fetched.results[1].stat.checksum | default('') == own_nvda_pin.fileListSha256
+            fail_msg: |
+              {{ own_nvda_archive_dir }} does not hold the pinned build ({{ own_nvda_pin.archive }} and {{ own_nvda_pin.fileList }}). Nothing was changed.
+              On a machine with `gh`, in a new empty directory, then copied to that folder here:
+                ssh root@<control plane> mkdir -p {{ own_nvda_archive_dir }}
+                gh run download {{ own_nvda_pin.runId }} --repo {{ own_nvda_pin.repository }} --name {{ own_nvda_pin.artifact }} --dir .
+                scp {{ own_nvda_pin.archive }} {{ own_nvda_pin.fileList }} root@<control plane>:{{ own_nvda_archive_dir }}/
+
+    - name: Where it goes on the box
+      ansible.windows.win_powershell:
+        script: |
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = $false
+          if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is not set' }
+          $folder = Join-Path $env:LOCALAPPDATA 'a11ign'
+          [ordered]@{
+            folder = $folder; install = Join-Path $folder 'own-nvda'; state = Join-Path $folder 'own-nvda-state'; staging = Join-Path $folder 'own-nvda.new'
+            archive = Join-Path $folder 'own-nvda.zip'; list = Join-Path $folder 'own-nvda.files.sha256'
+          }
+      register: own_nvda_where
+
+    - name: Install it
+      when: own_nvda_state == 'present'
+      vars:
+        own_nvda_box: "{{ own_nvda_where.output | first }}"
+      block:
+        - name: Make the folder
+          ansible.windows.win_powershell:
+            parameters:
+              Folder: "{{ own_nvda_box.folder }}"
+            script: |
+              param($Folder)
+              $ErrorActionPreference = 'Stop'
+              $Ansible.Changed = -not (Test-Path -LiteralPath $Folder)
+              New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+
+        - name: Put the file list on the box
+          ansible.windows.win_copy:
+            src: "{{ own_nvda_file_list }}"
+            dest: "{{ own_nvda_box.list }}"
+
+        - name: What differs from the build
+          ansible.windows.win_powershell:
+            parameters:
+              Install: "{{ own_nvda_box.install }}"
+              List: "{{ own_nvda_box.list }}"
+            script: |
+              param($Install, $List)
+              $ErrorActionPreference = 'Stop'
+              $Ansible.Changed = $false
+              {{ own_nvda_differences }}
+              [ordered]@{ differences = @(Get-Differences $Install $List) }
+          register: own_nvda_before
+
+        - name: Unpack the build, and check every file before it takes the place of what was there
+          when: (own_nvda_before.output | first).differences | length > 0
+          block:
+            - name: End our NVDA if it is running
+              ansible.builtin.include_tasks: tasks/end-own-nvda.yml
+
+            - name: Put the archive on the box
+              ansible.windows.win_copy:
+                src: "{{ own_nvda_archive }}"
+                dest: "{{ own_nvda_box.archive }}"
+
+            - name: Check the archive's hash, unpack it, check every file, and swap it in
+              ansible.windows.win_powershell:
+                parameters:
+                  Archive: "{{ own_nvda_box.archive }}"
+                  Sha256: "{{ own_nvda_pin.archiveSha256 }}"
+                  List: "{{ own_nvda_box.list }}"
+                  Staging: "{{ own_nvda_box.staging }}"
+                  Install: "{{ own_nvda_box.install }}"
+                script: |
+                  param($Archive, $Sha256, $List, $Staging, $Install)
+                  $ErrorActionPreference = 'Stop'
+                  {{ own_nvda_differences }}
+                  $hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
+                  if ($hash -ne $Sha256) { throw "the archive on this box has sha256 $hash, not $Sha256; nothing was unpacked" }
+                  if (Test-Path -LiteralPath $Staging) { Remove-Item -LiteralPath $Staging -Recurse -Force }
+                  Add-Type -AssemblyName System.IO.Compression.FileSystem
+                  [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Staging)
+                  $differences = @(Get-Differences $Staging $List)
+                  if ($differences) { throw "the unpacked archive is not the build: $(($differences | Select-Object -First 5) -join '; ')" }
+                  if (Test-Path -LiteralPath $Install) { Remove-Item -LiteralPath $Install -Recurse -Force }
+                  Move-Item -LiteralPath $Staging -Destination $Install
+                  Remove-Item -LiteralPath $Archive -Force
+
+        - name: Say what this box holds
+          ansible.builtin.debug:
+            msg: >-
+              our NVDA ({{ own_nvda_pin.archive }} of run {{ own_nvda_pin.runId }}) is in {{ own_nvda_box.install }}{{
+              ', and already was' if (own_nvda_before.output | first).differences | length == 0 else '' }}
+
+    - name: End our NVDA before it is taken off
+      when: own_nvda_state == 'absent'
+      vars:
+        own_nvda_box: "{{ own_nvda_where.output | first }}"
+      ansible.builtin.include_tasks: tasks/end-own-nvda.yml
+
+    - name: Take it off
+      when: own_nvda_state == 'absent'
+      ansible.windows.win_powershell:
+        parameters:
+          Box: "{{ own_nvda_where.output | first }}"
+        script: |
+          param($Box)
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = $false
+          foreach ($path in $Box.install, $Box.state, $Box.staging, $Box.archive, $Box.list) {
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            Remove-Item -LiteralPath $path -Recurse -Force
+            $Ansible.Changed = $true
+            if (Test-Path -LiteralPath $path) { throw "$path is still there" }
+            "removed $path"
+          }

@@ -1,0 +1,11 @@
+{
+  "//": "The build of OUR NVDA that `own-nvda.yml` installs (A11-814): one run's workflow artifact in a11ign/nvda-speech-stream. A hash names one BUILD, not the source (the compiler writes times into the binaries), so moving the build moves the run and both hashes together. The artifact expires 90 days after its run.",
+  "repository": "a11ign/nvda-speech-stream",
+  "runId": 51092998004,
+  "commit": "8c595ee0ff506d5c41ce9e076758cf00246984e2",
+  "artifact": "nvda-2026.3.2-a11ign",
+  "archive": "nvda-2026.3.2-a11ign.zip",
+  "archiveSha256": "6dcc1425e4ffc3013fa5315330ec7b28c8c539dfafd50a6f616da17cc8c3bc9f",
+  "fileList": "nvda-2026.3.2-a11ign.files.sha256",
+  "fileListSha256": "e1708abb41c3018155deae5368f62695d63e9f708d7b42342de07d12d5138950"
+}
