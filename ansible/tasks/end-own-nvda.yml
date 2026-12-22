@@ -1,0 +1,25 @@
+---
+# End OUR NVDA on a box (`own-nvda.yml`, A11-814), then restart the worker that held it.
+#
+# The worker keeps its screen reader running between captures, so an idle box (`/health` not busy, asked by the caller) may still run ours. Only processes whose
+# executable is under the install are ended, by PID and never by name: guidepup's NVDA has the same name. The restart leaves the worker holding no dead session.
+- name: End what runs from our NVDA's folder
+  ansible.windows.win_powershell:
+    parameters:
+      Install: "{{ own_nvda_box.install }}"
+    script: |
+      param($Install)
+      $ErrorActionPreference = 'Stop'
+      $prefix = $Install + [IO.Path]::DirectorySeparatorChar
+      $ours = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
+      $Ansible.Changed = $ours.Count -gt 0
+      foreach ($process in $ours) {
+        Stop-Process -Id $process.Id -Force
+        if (-not $process.WaitForExit(30000)) { throw "PID $($process.Id) from $Install does not end; nothing was changed" }
+        $process.Id
+      }
+  register: own_nvda_ended
+
+- name: Restart the worker that held it
+  when: own_nvda_ended is changed
+  ansible.builtin.include_tasks: restart-worker.yml
