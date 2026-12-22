@@ -19,6 +19,7 @@ const ALWAYS_THE_PAGES: readonly unknown[] = [PAGE_FAULT.PAGE_JS_DIALOG, PAGE_FA
 
 type Fields = Record<string, unknown>;
 const fieldsOf = (value: unknown): Fields => (typeof value === "object" && value !== null ? (value as Fields) : {});
+const marksOf = (diagnostics: unknown): Fields[] => (Array.isArray(diagnostics) ? diagnostics.map(fieldsOf) : []);
 
 /**
  * Whether a modal dialog held headings or links of the page. A broken worker also finds no structure, so without this the code stays the box's fault.
@@ -28,8 +29,6 @@ function heldByModal(diagnostics: unknown): boolean {
   const { heading, link } = fieldsOf(marksOf(diagnostics).filter((mark) => mark.event === "structureSelfCheck").at(-1)?.behindModal);
   return Number(heading) > 0 || Number(link) > 0;
 }
-
-const marksOf = (diagnostics: unknown): Fields[] => (Array.isArray(diagnostics) ? diagnostics.map(fieldsOf) : []);
 
 /**
  * Whether the browser was ended for a process measured over the limit. The worker answers the same code when it cannot read the browser's memory at all,
