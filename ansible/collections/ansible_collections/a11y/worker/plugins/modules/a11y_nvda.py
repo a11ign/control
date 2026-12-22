@@ -20,12 +20,21 @@ description:
 - The integrity assertion is the point. %TEMP% cleanup once deleted library.zip and left nvda.exe as a
   stub that launches and dies, producing "Timed out waiting for NVDA to be running" and no nvda.log at
   all. A healthy install is ~1700+ files; anything under min_files is a corpse.
-- Idempotent: an intact install already present reports ok and downloads nothing.
+- Judges the folder of the wanted NVDA version, under C(nvda/all), and installs when it is absent or gutted. Fails when the checkout's
+  guidepup brings another NVDA than the wanted one.
+- Folders of other versions stay, so going back to one needs no download. guidepup's installer deletes a cached version no registered
+  manifest names, so the module registers the ones present before it installs.
+- Idempotent. The wanted version, intact, reports ok and downloads nothing.
 options:
   repo_path:
     description:
     - The checkout to run the installer from; its node_modules decides which NVDA build is fetched.
     type: path
+    required: true
+  version:
+    description:
+    - The NVDA version that must be installed, as C(deploy-pins.json) writes it.
+    type: str
     required: true
   cache_root:
     description:
@@ -50,6 +59,7 @@ EXAMPLES = r"""
 - name: NVDA, intact
   a11y.worker.a11y_nvda:
     repo_path: C:\\Users\\witness\\a11y-witness
+    version: "{{ worker_fleet_pins.nvda.version }}"
 """
 
 RETURN = r"""

@@ -289,6 +289,17 @@
       loop_control:
         label: "{{ item.item.key }}"
 
+    - name: A trial that names an NVDA version installs it, before the worker restarts on the candidate
+      # `fleet:deploy --trial ... --trial-nvda=<version>` (A11-813). The candidate's guidepup is installed above and starts only its own NVDA, so the box must hold
+      # that one before the restart. The role's own `nvda.yml`, so a trial and a provision install and check NVDA one way. Without the flag nothing here runs,
+      # and a put-back needs none of it: the old NVDA's folder stayed.
+      ansible.builtin.include_role:
+        name: worker
+        tasks_from: nvda.yml
+      vars:
+        worker_repo_path: "{{ a11y_repo_path }}"
+      when: a11y_trial_nvda is defined
+
     - name: Register the worker task on the published launcher, the same way provisioning does
       # A11-204. A deploy lays the code but the TASK decides which code runs: a restart, and the reboot `verify-code.yml`
       # escalates to, both start whatever action `a11ysrv` has. A box registered before a11ign#5551 kept the laid

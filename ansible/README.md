@@ -13,6 +13,7 @@ ansible-playbook restart.yml -l a11y-worker-3   # the remedy for a wedged worker
 ansible-playbook provision.yml                  # drives the PowerShell (today's path)
 ansible-playbook provision-role.yml             # the ported role (see "The role" below)
 ansible-playbook collect-logs.yml               # every worker's logs, into runs/worker-logs/
+ansible-playbook nvda-relay-listener.yml        # read-only: NVDA's relay (TCP 6837) listens on loopback only. Warm NVDA first: no listener is inconclusive (A11-813)
 
 ansible-playbook wake.yml                       # power the fleet on (magic packet + wait for /health)
 ansible-playbook sleep.yml                      # power it down, REFUSING any box mid-capture

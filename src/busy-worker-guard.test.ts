@@ -38,6 +38,7 @@ const EXEMPT: Record<string, string> = {
     "The remedy for the wedge: /health answers but every capture returns 429 because a hung capture never "
     + "released `busy`. Same inversion as recover.yml -- `busy` is the symptom it treats.",
   "collect-logs.yml": "Reads files off the guest. Starts and stops nothing.",
+  "nvda-relay-listener.yml": "Reads what listens on TCP 6837 (A11-813). It changes nothing and restarts nothing, so a capture under it is undisturbed.",
   "ssh-key.yml": "Writes an authorized_keys file. Does not touch the worker process.",
   "wake.yml": "Wake-on-LAN to a machine that is OFF. A worker that answers /health is not its subject.",
   "freeze.yml":

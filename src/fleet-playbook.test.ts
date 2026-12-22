@@ -2489,3 +2489,23 @@ test("A11-673: deploy.yml, run by ansible-playbook, judges a trial box against t
   const flags = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8");
   assert.match(flags, /"--trial=", "--trial-core="/, "the flags are known, so the wrapper does not ignore them");
 });
+
+test("A11-813: --trial-nvda is a trial's NVDA version, reaches the play as a11y_trial_nvda, and is refused alone or malformed", () => {
+  assert.equal(trialFlags({ trialNvda: "2026.3.2" }), null);
+  assert.match(trialFlags({ trialNvda: "latest" }) ?? "", /an NVDA release/);
+  assert.match(trialFlagsRefusal({ chosen: "deploy.yml", trial: undefined, trialCore: undefined, trialNvda: "2026.3.2", limitFlag: undefined, layerRefs: [] }) ?? "", /--trial-nvda without --trial/);
+  assert.equal(trialAsked({ trial: "nvda-worker@0.19.0", trialCore: TRIAL_CORE, owner: "A11-813", trialNvda: "2026.3.2" })?.nvda, "2026.3.2");
+  assert.equal(trialExtraVars({ version: "0.19.0", code: "abc", nvda: "2026.3.2" }), " -e a11y_trial_version=0.19.0 -e a11y_trial_code=abc -e a11y_trial_nvda=2026.3.2");
+  assert.equal(trialExtraVars({ version: "0.19.0", code: "abc" }), " -e a11y_trial_version=0.19.0 -e a11y_trial_code=abc", "without the flag nothing changes");
+  assert.throws(() => trialExtraVars({ version: "0.19.0", code: "abc", nvda: "2026.3.2 -e x=1" }), /may reach a shell/);
+});
+
+test("A11-813: a trial deploy installs its NVDA through the role's nvda.yml before the worker restarts, and only when one is named", () => {
+  const deploy = readFileSync(new URL("../ansible/deploy.yml", import.meta.url), "utf8");
+  const task = deploy.indexOf("tasks_from: nvda.yml");
+  assert.ok(task > 0 && task < deploy.indexOf("import_tasks: tasks/restart-worker.yml"));
+  assert.match(deploy.slice(task, task + 200), /when: a11y_trial_nvda is defined/);
+  const role = readFileSync(new URL("../ansible/roles/worker/tasks/nvda.yml", import.meta.url), "utf8");
+  assert.match(role, /worker_nvda_wanted: "\{\{ a11y_trial_nvda \| default\(worker_fleet_pins\.nvda\.version\) \}\}"/);
+  assert.match(role, /version: "\{\{ worker_nvda_wanted \}\}"/);
+});

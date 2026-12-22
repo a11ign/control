@@ -84,6 +84,12 @@
 # every read comes back empty because the browser is refused the foreground. `verify.yml` gates on
 # readiness, which is where a failure would actually show up.
 
+- name: Which NVDA this box is to have
+  # The manifest's, unless a trial names another (`fleet:deploy --trial-nvda`, A11-813): the candidate's guidepup brings that one, and this play must not
+  # judge the box by the old pin. Nothing but a trial deploy sets `a11y_trial_nvda`, so `patch.yml` and the role read the manifest.
+  ansible.builtin.set_fact:
+    worker_nvda_wanted: "{{ a11y_trial_nvda | default(worker_fleet_pins.nvda.version) }}"
+
 - name: Install NVDA, and refuse a gutted one
   # The integrity thresholds live in the module now: %TEMP% cleanup once deleted library.zip and left
   # nvda.exe as a stub that launches and dies, producing "Timed out waiting for NVDA to be running" and no
@@ -93,6 +99,7 @@
   # shell call it replaced, `--check` can now say whether it WOULD install without installing.
   a11y.worker.a11y_nvda:
     repo_path: "{{ worker_repo_path }}"
+    version: "{{ worker_nvda_wanted }}"
   register: nvda
 
 - name: Turn the NVDA Speech Viewer off, and assert it took
@@ -132,15 +139,16 @@
   check_mode: false
   register: nvda_installed
 
-- name: Refuse an NVDA that is not the manifest's
+- name: Refuse an NVDA that is not the wanted one
   # NVDA arrives with guidepup, from the core's lockfile at `core.commit`, so `nvda.version` and `core.commit` in `deploy-pins.json` move together in one pull
   # request. A box on another NVDA is off the manifest (`fleet:status` says so too), and nothing here may paper over that by installing a different one.
   ansible.builtin.assert:
-    that: (nvda_installed.output | default([]) | first | default('', true)) == worker_fleet_pins.nvda.version
+    that: (nvda_installed.output | default([]) | first | default('', true)) == worker_nvda_wanted
     fail_msg: >-
-      {{ inventory_hostname }} has NVDA {{ nvda_installed.output | default([]) | first | default('(none)', true) }}, and `deploy-pins.json` pins
-      {{ worker_fleet_pins.nvda.version }}. NVDA comes from guidepup in the core's lockfile at `core.commit`: the two move together, in one pull request.
-    success_msg: "NVDA {{ worker_fleet_pins.nvda.version }}, as the manifest pins"
+      {{ inventory_hostname }} has NVDA {{ nvda_installed.output | default([]) | first | default('(none)', true) }}, and is to have
+      {{ worker_nvda_wanted }} (`deploy-pins.json`, or a trial's `--trial-nvda`). NVDA comes from guidepup in the core's lockfile at `core.commit`:
+      the two move together, in one pull request.
+    success_msg: "NVDA {{ worker_nvda_wanted }}, as wanted"
 
 - name: Say what happened
   ansible.builtin.debug:

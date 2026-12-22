@@ -25,7 +25,7 @@ import { CHANNELS, diffOfPage, passesOfJob, selfAgreementOf } from "./self-agree
 import type { SelfAgreement } from "./self-agreement.ts";
 import { HEARTBEAT_STALE_MS, viewJob } from "./view.ts";
 import type { JobView, ServiceBeat } from "./view.ts";
-import { parseTrialSpec, trialOf } from "./trial.ts";
+import { parseTrialNvda, parseTrialSpec, trialOf } from "./trial.ts";
 import type { Trial } from "./trial.ts";
 import { exitWhenFlushed } from "./exit.ts";
 import { trialOfRelease } from "./trial-release.ts";
@@ -53,6 +53,8 @@ export type SubmitPayload = {
   cases?: CaseSpec[]; groups?: Record<string, GroupSpec>;
   /** What the CLI asks for: `nvda-worker@0.19.0`. `withResolvedTrial` replaces it by `trial` before `submit` reads the payload. */
   trialSpec?: string;
+  /** `--trial-nvda`'s version (A11-813). `withResolvedTrial` moves it into `trial.nvda`. */
+  trialNvda?: string;
   /** The candidate release the named boxes carry for this job: the layer, package, version and the code that release's own `code-version` answers. */
   trial?: Trial;
 };
@@ -112,9 +114,9 @@ function caseJobRefusal(p: SubmitPayload, known: (() => string[]) | null): strin
 
 /** The first thing wrong with the trial a submit asks for, or null: it is for page jobs, and its release must have been resolved to a code. */
 function trialRefusal(p: SubmitPayload): string | null {
-  if (p.trial === undefined && p.trialSpec === undefined) return null;
+  if (p.trial === undefined && p.trialSpec === undefined) return p.trialNvda === undefined ? null : "--trial-nvda is only for a --trial";
   if (p.cases !== undefined) return "a job of cases takes no --trial: it is a measurement of pages on the boxes that carry the release";
-  if (p.trialSpec !== undefined) return "--trial was not resolved to a release's code, so the job was not accepted";
+  if (p.trialSpec !== undefined || p.trialNvda !== undefined) return "--trial was not resolved to a release's code, so the job was not accepted";
   return trialOf(p.trial) === null ? "the trial in this submit is not a layer, package, exact version and worker code" : null;
 }
 
@@ -131,9 +133,10 @@ export function submitRefusal(p: SubmitPayload, { now, known }: { now: number; k
 }
 
 /** The payload as the request keeps it: the CLI's `trialSpec` was resolved to `trial` before `submit`, so it is not stored. */
-function withoutTrialSpec(payload: SubmitPayload): Omit<SubmitPayload, "trialSpec"> {
+function withoutTrialSpec(payload: SubmitPayload): Omit<SubmitPayload, "trialSpec" | "trialNvda"> {
   const copy = { ...payload };
   delete copy.trialSpec;
+  delete copy.trialNvda;
   return copy;
 }
 
@@ -368,16 +371,20 @@ export async function withResolvedTrial(text: string, resolve: (version: string)
   let payload: SubmitPayload;
   try { payload = JSON.parse(text) as SubmitPayload; } catch { return text; }
   if (typeof payload !== "object" || payload === null) return text;
-  const { trialSpec } = payload;
+  const { trialSpec, trialNvda } = payload;
   const rest: Partial<SubmitPayload> = { ...payload };
   delete rest.trial;
   delete rest.trialSpec;
+  // Without a `trialSpec` there is nothing to move `trialNvda` into: it stays, and `submit` refuses it.
   if (trialSpec === undefined) return "trial" in payload ? JSON.stringify(rest) : text;
+  delete rest.trialNvda;
   const spec = parseTrialSpec(trialSpec);
   if ("refusal" in spec) throw new Error(spec.refusal);
+  const named = trialNvda === undefined ? null : parseTrialNvda(trialNvda);
+  if (named && "refusal" in named) throw new Error(named.refusal);
   const resolved = await resolve(spec.version);
   if ("refusal" in resolved) throw new Error(resolved.refusal);
-  return JSON.stringify({ ...rest, trial: resolved });
+  return JSON.stringify({ ...rest, trial: { ...resolved, ...named } });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

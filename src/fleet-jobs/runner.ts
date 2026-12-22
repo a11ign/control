@@ -6,6 +6,7 @@ import type { Availability, BoxClaims } from "./claims.ts";
 import type { BoxResolver, Choose } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
 import { trialBoxRefusal } from "./trial.ts";
+import type { Trial } from "./trial.ts";
 import type { JobStore } from "./store.ts";
 import type { Box, BoxReading, CaptureEntry, CaptureRecord, JobRequest, JobStateFile } from "./types.ts";
 import { FACTS_STORE_VERSION, isFactsJob, isTerminal } from "./types.ts";
@@ -95,6 +96,11 @@ const entryError = (box: string, outcome: { facts: BoxFacts } | { error: string 
   if ("facts" in outcome) return notFiled === null ? null : `${box} was read but ${notFiled}`;
   return notFiled === null ? outcome.error : `${outcome.error}; ${notFiled}`;
 };
+
+/** `trialBoxRefusal` of one box from its drift fields and its own `/health` reading. */
+function trialRefusalOf(box: string, fields: Record<string, string[]>, reading: BoxReading | null | undefined, trial: Trial): string | null {
+  return trialBoxRefusal({ box, fields: fields[box] ?? [], code: reading?.code ?? null, nvda: reading?.environment?.screenReaderVersion, trial });
+}
 
 const planOf = (request: JobRequest, names: string[]): CaptureEntry[] =>
   isFactsJob(request) ? planFacts(names) : request.cases ? planCases(request.cases, request.groups ?? {}, names) : planCaptures(request.pages, names, request.passes);
@@ -277,7 +283,7 @@ export class Runner {
     const readings = await Promise.all(inventory.map(async (box) => [box, await this.read(box)] as const));
     const out: string[] = [];
     for (const [box, reading] of readings) {
-      if (reading !== null && trialBoxRefusal({ box: box.name, fields: fields[box.name] ?? [], code: reading.code ?? null, trial }) === null) delete drifting[box.name];
+      if (reading !== null && trialRefusalOf(box.name, fields, reading, trial) === null) delete drifting[box.name];
       else out.push(box.name);
     }
     return out;
@@ -300,7 +306,7 @@ export class Runner {
       this.d.log(`${request.id}: the trial job stays queued: ${readings.filter(([, reading]) => reading === null).map(([box]) => box.name).join(", ")} did not answer /health`);
       return { wait: true };
     }
-    const why = readings.flatMap(([box, reading]) => trialBoxRefusal({ box: box.name, fields: fields[box.name] ?? [], code: reading?.code ?? null, trial }) ?? []);
+    const why = readings.flatMap(([box, reading]) => trialRefusalOf(box.name, fields, reading, trial) ?? []);
     return why.length ? { fail: `${why.join("; ")}: a trial job runs only on boxes that carry its release` } : null;
   }
 
@@ -493,7 +499,7 @@ export class Runner {
       if (!drifting[name] || run.released.has(name)) continue;
       // A trial box keeps its job while the worker code is its only difference and it still serves the trial's code (the reading is the job's start).
       const { trial } = run.request;
-      if (trial && fields && trialBoxRefusal({ box: name, fields: fields[name] ?? [], code: run.state.readings[name]?.code ?? null, trial }) === null) continue;
+      if (trial && fields && trialRefusalOf(name, fields, run.state.readings[name], trial) === null) continue;
       this.leave(run, name, drifting[name]!);
     }
   }
