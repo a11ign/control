@@ -36,7 +36,7 @@ export function labLaidCopyRefusal({ lab, root }: { lab: LabPin | undefined; roo
   if (lab?.tag === undefined) return `deploy-pins.json declares no \`${LAYER}\` with a tag: there is no lab code to look for`;
   const { path, tag, lays = ["src"] } = lab;
   const dir = join(root, path);
-  const layAgain = `run screenreader-fleet's \`src/provisioning/bootstrap-control-plane.sh\` on this host with A11Y_ROLE=lab and A11Y_REPO_PATH=${root}`;
+  const layAgain = `run \`src/provisioning/bootstrap-control-plane.sh\` from screenreader-fleet's \`main\` (v0.16.5 or later, not the laid copy under packages/worker-fleet) on this host with A11Y_ROLE=lab and A11Y_REPO_PATH=${root}`;
   // The bootstrap replaces only a tree it laid, and refuses anything else by name.
   const moveAwayAndLay = `move ${path} away, then ${layAgain}`;
   if (!existsSync(dir)) return `this host holds NO lab code: ${path} does not exist (pulled and not laid?): ${layAgain}`;

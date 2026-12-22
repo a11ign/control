@@ -68,7 +68,7 @@ test("a host that pulled and was not laid is REFUSED, naming the missing package
   const root = newRoot();
   const said = refusal(root);
   assert.match(said ?? "", /holds NO lab code: packages\/lab does not exist/);
-  assert.match(said ?? "", /bootstrap-control-plane\.sh` on this host with A11Y_ROLE=lab/);
+  assert.match(said ?? "", /bootstrap-control-plane\.sh` from screenreader-fleet's `main` \(v0\.16\.5 or later, not the laid copy[^)]*\) on this host with A11Y_ROLE=lab/);
   assert.doesNotMatch(said ?? "", /lay-layer|pnpm install/);
 });
 
