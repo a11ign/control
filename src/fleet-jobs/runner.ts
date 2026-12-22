@@ -1,6 +1,7 @@
 import { buildManifest, selfAgreementField } from "./manifest.ts";
 import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
+import { causedByPage } from "./page-faults.ts";
 import { passesRefusal, planCaptures, planCases, planFacts, reassign } from "./plan.ts";
 import type { Availability, BoxClaims } from "./claims.ts";
 import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
@@ -61,7 +62,8 @@ export { SKIPPED };
 
 /**
  * What a capture came to, as the box's own doing or the page's. `refused` (HTTP 429: the worker answers it only for "a capture is already in progress") and
- * `timed-out` (a client rejection before the hard deadline) say the box is busy or slow: the page is not lost. `box-failed` is a 5xx or no answer.
+ * `timed-out` (a client rejection before the hard deadline) say the box is busy or slow: the page is not lost. `box-failed` is a 5xx or no answer, but a
+ * 5xx whose body says the page caused it is `page-failed` (`causedByPage`).
  */
 export type Outcome = "done" | "page-failed" | "refused" | "timed-out" | "box-failed";
 
@@ -69,15 +71,21 @@ const TIMEOUT_CODES: readonly string[] = ["ETIMEDOUT", "CAPTURE_LOST", "UND_ERR_
 /** The capture client's own hard deadline: the one rejection that abandons a capture. */
 const HARD_DEADLINE = /did not finish within/;
 
-/** Classify one capture: the worker's status, or the rejection when it had none. PURE. */
-export function outcomeOf(status: number, error?: { code?: unknown; message?: unknown }): Outcome {
+/** Classify one capture: the worker's status and answer body, or the rejection when it had none. PURE. */
+export function outcomeOf(status: number, error?: { code?: unknown; message?: unknown }, body?: unknown): Outcome {
   if (error) {
     const timedOut = typeof error.code === "string" && TIMEOUT_CODES.includes(error.code) && !HARD_DEADLINE.test(String(error.message ?? ""));
     return timedOut ? "timed-out" : "box-failed";
   }
   if (status >= 200 && status < 300) return "done";
   if (status === 429) return "refused";
-  return status === 0 || status >= 500 ? "box-failed" : "page-failed";
+  return status === 0 || (status >= 500 && !causedByPage(body)) ? "box-failed" : "page-failed";
+}
+
+/** A box's count of consecutive faults after one capture. A page's failure neither adds to it nor resets it: it says nothing about the box. */
+function streakAfter(outcome: Outcome, before: number): number {
+  if (outcome === "page-failed") return before;
+  return outcome === "box-failed" ? before + 1 : 0;
 }
 
 /** Consecutive refusals or timeouts after which a box leaves its job. */
@@ -636,7 +644,7 @@ export class Runner {
       // A connection that fails is a record too, and it names the worker, never its address.
       capture = { error: `${name}: ${String(rejection.message).replaceAll(hostname, name)}` };
     }
-    const outcome = outcomeOf(status, rejection);
+    const outcome = outcomeOf(status, rejection, capture);
     if (outcome === "refused" || outcome === "timed-out") return this.bounce(run, name, entry, { outcome, reason: errorOf(capture, status) });
     const record: CaptureRecord = { capturedAt: this.iso(), worker: name, status, capture, ...(entry.note ? { note: entry.note } : {}) };
     this.d.store.writeRecord(run.id, entry.file, record);
@@ -759,7 +767,7 @@ export class Runner {
   /** Three box faults in a row take the box out of its job. */
   private settleBox(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
     run.refusals.set(name, 0);
-    const streak = outcome === "box-failed" ? (run.streak.get(name) ?? 0) + 1 : 0;
+    const streak = streakAfter(outcome, run.streak.get(name) ?? 0);
     run.streak.set(name, streak);
     if (streak < this.d.evictAfter || run.state.dropped.some((d) => d.box === name)) return;
     this.leave(run, name, `${streak} captures in a row failed on it; the last: ${entry.error ?? `HTTP ${entry.httpStatus}`}`);
