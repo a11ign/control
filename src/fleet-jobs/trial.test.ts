@@ -176,3 +176,65 @@ test("fleet job status says the trial, in its JSON and in its lines, and says no
   assert.equal(view().trial, null);
   assert.equal(renderView(view()).some((line) => line.startsWith("trial:")), false);
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-813: a trial may name the NVDA version its release's guidepup brings.
+
+const NVDA_TRIAL = { ...TRIAL, nvda: "2026.3.2" };
+
+test("A11-813: a box on a trial that names an NVDA may differ in the worker code and NVDA, and its own /health must say that NVDA", () => {
+  const ok = (over: Partial<Parameters<typeof trialBoxRefusal>[0]> = {}) =>
+    trialBoxRefusal({ box: "w2", fields: ["Worker code", "NVDA"], code: TRIAL.code, nvda: "2026.3.2", trial: NVDA_TRIAL, ...over });
+  assert.equal(ok(), null);
+  assert.equal(ok({ fields: [] }), null, "the hourly record may not know the box yet");
+  assert.match(ok({ nvda: "2026.1.1" }) ?? "", /w2 runs NVDA 2026\.1\.1, not the trial's 2026\.3\.2/, "also when the drift record says nothing of NVDA");
+  assert.match(ok({ fields: ["Worker code"], nvda: undefined }) ?? "", /runs NVDA unread/);
+  assert.match(ok({ fields: ["Worker code", "NVDA", "Edge"] }) ?? "", /more than the worker code and NVDA \(Edge\)/);
+  assert.match(ok({ code: "manifestcode15" }) ?? "", /serves worker code manifestcode15/);
+});
+
+test("A11-813: a trial without an NVDA still refuses a box that differs in NVDA", () => {
+  assert.match(trialBoxRefusal({ box: "w2", fields: ["Worker code", "NVDA"], code: TRIAL.code, nvda: "2026.3.2", trial: TRIAL }) ?? "", /\(NVDA\)/);
+});
+
+test("A11-813: the NVDA of a trial is read back whole from a request file, and a malformed one makes the trial none", () => {
+  assert.deepEqual(trialOf(NVDA_TRIAL), NVDA_TRIAL);
+  assert.equal(trialOf({ ...TRIAL, nvda: "latest" }), null);
+  assert.equal(trialOf({ ...TRIAL, nvda: "2026.3.2; id" }), null);
+});
+
+test("A11-813: withResolvedTrial moves --trial-nvda into the resolved trial, and submit refuses one with no trial", async () => {
+  const resolved = JSON.parse(await withResolvedTrial(JSON.stringify({ ...SUBMIT, trialSpec: "nvda-worker@0.19.0", trialNvda: "2026.3.2" }), async () => TRIAL));
+  assert.deepEqual(resolved.trial, NVDA_TRIAL);
+  assert.equal(resolved.trialNvda, undefined);
+  assert.equal(submitRefusal(resolved, { now: NOW, known: null }), null);
+  await assert.rejects(withResolvedTrial(JSON.stringify({ trialSpec: "nvda-worker@0.19.0", trialNvda: "next" }), async () => TRIAL), /an NVDA release/);
+  const alone = await withResolvedTrial(JSON.stringify({ ...SUBMIT, trialNvda: "2026.3.2" }), async () => { throw new Error("must not be asked"); });
+  assert.match(submitRefusal(JSON.parse(alone), { now: NOW, known: null }) ?? "", /--trial-nvda is only for a --trial/);
+});
+
+test("A11-813: fleet capture submit sends --trial-nvda with its trial, and refuses it alone, malformed or beside --cases", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "trial-nvda-cli-"));
+  const sentFile = join(dir, "sent.json");
+  const transport: Transport = () => ({ file: process.execPath, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(sentFile)}, require("fs").readFileSync(0, "utf8")); process.stdout.write('{"id":"fj-x"}')`] });
+  const run = async (args: string[]) => {
+    const err: string[] = [];
+    const code = await cliMain(["capture", "submit", "--label", "A11-813", "--boxes", "w2,w3", ...args],
+      { ...realDeps(), transport, out: () => {}, err: (text: string) => { err.push(text); }, readFile: () => "https://x.test/a", submitter: () => "t@h" });
+    return { code, err: err.join("") };
+  };
+  const pages = ["--pages", "https://x.test/a"];
+  try {
+    const ok = await run([...pages, "--trial", "nvda-worker@0.19.0", "--trial-nvda", "2026.3.2"]);
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(JSON.parse(readFileSync(sentFile, "utf8")).trialNvda, "2026.3.2");
+    assert.match((await run([...pages, "--trial-nvda", "2026.3.2"])).err, /--trial-nvda is only for a --trial/);
+    assert.match((await run([...pages, "--trial", "nvda-worker@0.19.0", "--trial-nvda", "next"])).err, /an NVDA release/);
+    assert.match((await run(["--cases", "cases.json", "--trial-nvda", "2026.3.2"])).err, /--cases cannot be used with --trial-nvda/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A11-813: fleet job status says the NVDA a trial named", () => {
+  const request = { version: 1 as const, id: "fj-20261217T120000Z-aaaaaa", ...SUBMIT, submittedAt: "2026-12-17T12:00:00.000Z", trial: NVDA_TRIAL };
+  assert.ok(renderView(viewJob({ request, state: null, cancelled: false, beat: null, now: NOW })).includes("trial: @a11ign/screenreader-worker@0.19.0 (worker code trialcode0019) with NVDA 2026.3.2"));
+});

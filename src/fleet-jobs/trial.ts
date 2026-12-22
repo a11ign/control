@@ -15,8 +15,23 @@ const WORKER_CODE_FIELD = "Worker code";
 
 const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 
-/** What a job and a deploy record of their trial: the layer, its package, the release, and the code that release's own `code-version` answers. */
-export type Trial = { layer: typeof TRIAL_LAYER; package: string; version: string; code: string };
+/** An NVDA release, `2026.3` or `2026.3.2`: the shape `deploy-pins.json`'s `nvda.version` has. */
+const NVDA_VERSION = /^[0-9]{4}\.[0-9]+(\.[0-9]+)?$/;
+
+/** The drift field a trial that names an NVDA version may also differ in, as `fleet-pins.ts` names it. */
+const NVDA_FIELD = "NVDA";
+
+/**
+ * What a job and a deploy record of their trial: the layer, its package, the release, and the code that release's own `code-version` answers. `nvda` is the
+ * NVDA version `--trial-nvda` named (A11-813), for a release whose guidepup brings another NVDA than the manifest's; a trial without it leaves it out.
+ */
+export type Trial = { layer: typeof TRIAL_LAYER; package: string; version: string; code: string; nvda?: string };
+
+/** `--trial-nvda=<version>` as a version, or the refusal. */
+export function parseTrialNvda(text: unknown): { nvda: string } | { refusal: string } {
+  if (typeof text !== "string" || !NVDA_VERSION.test(text)) return { refusal: `--trial-nvda=${String(text ?? "")}: an NVDA release, <year>.<n> or <year>.<n>.<n>` };
+  return { nvda: text };
+}
 
 /** `nvda-worker@0.19.0` as a layer and an exact release, or the refusal naming what was wrong. */
 export function parseTrialSpec(text: unknown): { layer: typeof TRIAL_LAYER; version: string } | { refusal: string } {
@@ -83,21 +98,26 @@ export function parseOwner(text: unknown): { owner: string } | { refusal: string
 
 /**
  * May a job of this trial use this box? `fields` are the manifest differences the drift record gives it (the record is hourly, so it may not yet
- * know a box that was deployed a minute ago), `code` is what the box's own `/health` says.
+ * know a box that was deployed a minute ago), `code` and `nvda` are what the box's own `/health` says.
  *
- * Yes only when the box serves exactly the trial release's code AND the worker code is at most its one difference from the manifest. A box that
- * differs in Windows, Edge or NVDA is not measured: the trial would then say nothing about the release. A box serving any other code is not on the trial.
+ * Yes only when the box serves exactly the trial release's code AND the worker code is at most its one difference from the manifest, or the worker code and the
+ * NVDA version the trial named. A box that differs in anything else is not measured: the trial would then say nothing about the release. A box serving any other
+ * code is not on the trial, and neither is one whose `/health` names another NVDA than the trial's.
  */
-export function trialBoxRefusal({ box, fields, code, trial }: { box: string; fields: string[]; code: unknown; trial: Trial }): string | null {
-  const others = fields.filter((field) => field !== WORKER_CODE_FIELD);
-  if (others.length) return `${box} differs from the manifest in more than the worker code (${others.join(", ")}), so a trial on it would measure the release and that difference together`;
-  return code === trial.code ? null : `${box} serves worker code ${String(code ?? "unread")}, not the trial's ${trial.code} (${trial.package}@${trial.version})`;
+export function trialBoxRefusal({ box, fields, code, nvda, trial }: { box: string; fields: string[]; code: unknown; nvda?: unknown; trial: Trial }): string | null {
+  const allowed = trial.nvda === undefined ? [WORKER_CODE_FIELD] : [WORKER_CODE_FIELD, NVDA_FIELD];
+  const others = fields.filter((field) => !allowed.includes(field));
+  if (others.length) return `${box} differs from the manifest in more than the ${trial.nvda === undefined ? "worker code" : "worker code and NVDA"} (${others.join(", ")}), so a trial on it would measure the release and that difference together`;
+  if (code !== trial.code) return `${box} serves worker code ${String(code ?? "unread")}, not the trial's ${trial.code} (${trial.package}@${trial.version})`;
+  return trial.nvda === undefined || nvda === trial.nvda ? null : `${box} runs NVDA ${String(nvda ?? "unread")}, not the trial's ${trial.nvda}`;
 }
 
 /** What a request says of its trial, or null for a job without one: read from a file, so every field is checked. */
 export function trialOf(value: unknown): Trial | null {
   if (typeof value !== "object" || value === null) return null;
-  const { layer, package: pkg, version, code } = value as Record<string, unknown>;
+  const { layer, package: pkg, version, code, nvda } = value as Record<string, unknown>;
   if (layer !== TRIAL_LAYER || typeof pkg !== "string" || typeof version !== "string" || typeof code !== "string" || !VERSION.test(version) || code === "") return null;
-  return { layer, package: pkg, version, code };
+  if (nvda === undefined) return { layer, package: pkg, version, code };
+  const named = parseTrialNvda(nvda);
+  return "refusal" in named ? null : { layer, package: pkg, version, code, nvda: named.nvda };
 }

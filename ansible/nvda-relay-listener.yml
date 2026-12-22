@@ -1,0 +1,40 @@
+---
+# DOES NVDA'S RELAY LISTEN ON LOOPBACK ONLY? A read, from the box (A11-813).
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/nvda-relay-listener.yml [-l a11y-worker-4]     # on the control plane
+#
+# guidepup 0.41.1's relay binds loopback; 0.31.0's bound every interface with public credentials (GHSA-pgj9-93hp-rgjq). `firewall.yml`'s read-back says nothing
+# lets the network reach the port; this says what is listening on it. It changes nothing and restarts nothing, so it may run on a capturing box.
+#
+# WARM NVDA FIRST. The relay exists only while NVDA runs, so a box with no listener has shown nothing: that is INCONCLUSIVE, never a pass.
+- name: The workers must be in the inventory
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The workers must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_workers
+        inventory_group_noun: worker
+
+- name: Read what listens on NVDA's relay port
+  hosts: a11y_workers
+  gather_facts: false
+  tasks:
+    - name: Every listener on TCP 6837 is on loopback, and there is one
+      ansible.windows.win_powershell:
+        script: |
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = $false
+          # No listener makes the cmdlet raise, and so does a failed read: both leave the list empty, which is no pass.
+          $listening = @(Get-NetTCPConnection -State Listen -LocalPort 6837 -ErrorAction SilentlyContinue)
+          if ($listening.Count -eq 0) { throw 'INCONCLUSIVE: nothing listens on TCP 6837 (or it could not be read). Warm NVDA and read again.' }
+          $addresses = @($listening | ForEach-Object { "$($_.LocalAddress)" })
+          $outside = @($addresses | Where-Object { $_ -notin '127.0.0.1', '::1' })
+          if ($outside.Count -gt 0) { throw "TCP 6837 listens outside loopback, on $($outside -join ', ')" }
+          "TCP 6837 listens on $($addresses -join ', ') only"
+      register: relay_listener
+
+    - name: Say what listens
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ relay_listener.output | first }}"

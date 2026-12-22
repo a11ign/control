@@ -79,7 +79,7 @@ import { makeStage, readDeployPins, resolvePublished, type GitRun } from "./laye
 import { fleetToProbe, probeWorker, fleetStatus, stateOf } from "./fleet-status.ts";
 // A11-205: what `patch.yml` upgrades Windows to is `deploy-pins.json`'s, read by `fleet-pins.ts` alone.
 import { readFleetPins } from "./fleet-pins.ts";
-import { parseOwner, parseTrialSpec, trialTargets } from "./fleet-jobs/trial.ts";
+import { parseOwner, parseTrialNvda, parseTrialSpec, trialTargets } from "./fleet-jobs/trial.ts";
 import { trialCoreRefusal } from "./checkout-converge.ts";
 import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, withTrials, writeTrialsCommand } from "./fleet-trials.ts";
 import type { TrialRecord } from "./fleet-trials.ts";
@@ -130,7 +130,7 @@ export { inventorySources, inventoryReadScript, parseInventoryReads };
  */
 refuseUnknownFlags(
   ["--playbook=", "--ref=", "--limit=", "--serial=", "--allow-protocol-change", "--allow-edge-downgrade", "--apply", "--preflight",
-    "--allow-offline=", "--allow-hold=", "--trial=", "--trial-core=", "--owner=",
+    "--allow-offline=", "--allow-hold=", "--trial=", "--trial-core=", "--trial-nvda=", "--owner=",
     "--display-mode=", "--layer-ref="],
   { entry: import.meta.url, command: "npm run fleet:deploy" });
 
@@ -610,10 +610,21 @@ function flagCombinationRefusal({ chosen, serialFlag, allowEdgeDowngrade, apply,
   return null;
 }
 
-/** What `--trial`, `--trial-core` and `--owner` ask for: a candidate worker release, the core commit whose lockfile resolves it, and the ticket that owns the trial. */
-export type TrialAsked = { version: string; core: string; owner: string };
+/**
+ * What `--trial`, `--trial-core`, `--owner` and `--trial-nvda` ask for: a candidate worker release, the core commit whose lockfile resolves it, the ticket that
+ * owns the trial, and the NVDA version that release's guidepup brings when it is not the manifest's (A11-813).
+ */
+export type TrialAsked = { version: string; core: string; owner: string; nvda?: string };
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** What is wrong with `--trial-nvda` (A11-813), or null: it is a version, and only a trial has one. */
+function trialNvdaRefusal(trial: string | undefined, trialNvda: string | undefined): string | null {
+  if (trialNvda === undefined) return null;
+  if (trial === undefined) return "refusing --trial-nvda without --trial: it names the NVDA of a candidate release.";
+  const parsed = parseTrialNvda(trialNvda);
+  return "refusal" in parsed ? `refusing ${parsed.refusal}` : null;
+}
 
 /**
  * THE TRIAL FLAGS (A11-673, A11-732), judged by shape before anything is asked of npm, the control plane or a box. A trial puts a candidate worker release on
@@ -621,11 +632,13 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
  * lockfile resolves it from, so the commit is named too (`--trial-core`): the pin's own `core.commit` resolves the pinned release. The trial is booked
  * under a ticket (`--owner`), so `fleet:status` can say whose it is. `pin` and `lsRemote`, when given, hold the core to a NAMED commit: the pin or a branch tip.
  */
-export function trialFlagsRefusal({ chosen, trial, trialCore, owner, limitFlag, layerRefs, pin, lsRemote }: {
-  chosen: string; trial: string | undefined; trialCore: string | undefined; owner?: string | undefined; limitFlag: string | undefined; layerRefs: string[];
-  pin?: string; lsRemote?: () => string;
+export function trialFlagsRefusal({ chosen, trial, trialCore, owner, trialNvda, limitFlag, layerRefs, pin, lsRemote }: {
+  chosen: string; trial: string | undefined; trialCore: string | undefined; owner?: string | undefined; trialNvda?: string | undefined;
+  limitFlag: string | undefined; layerRefs: string[]; pin?: string; lsRemote?: () => string;
 }): string | null {
-  if (trial === undefined && trialCore === undefined && owner === undefined) return null;
+  const nvdaRefusal = trialNvdaRefusal(trial, trialNvda);
+  if (nvdaRefusal) return nvdaRefusal;
+  if ([trial, trialCore, owner].every((flag) => flag === undefined)) return null;
   if (chosen !== "deploy.yml") return `refusing --trial with --playbook=${chosen}: only deploy.yml puts a worker release on a box.`;
   if (trial === undefined || trialCore === undefined) return "refusing --trial-core without --trial, and --trial without --trial-core: a trial is a release and the core commit that resolves it.";
   const spec = parseTrialSpec(trial);
@@ -651,18 +664,20 @@ function liveCoreNames(): { pin: string; lsRemote: () => string } {
 }
 
 /** The trial the flags ask for, once `trialFlagsRefusal` passed: null when none. */
-export function trialAsked({ trial, trialCore, owner }: { trial: string | undefined; trialCore: string | undefined; owner?: string | undefined }): TrialAsked | null {
+export function trialAsked({ trial, trialCore, owner, trialNvda }: { trial: string | undefined; trialCore: string | undefined; owner?: string | undefined; trialNvda?: string | undefined }): TrialAsked | null {
   if (trial === undefined || trialCore === undefined) return null;
   const spec = parseTrialSpec(trial);
   const parsedOwner = parseOwner(owner);
-  return "refusal" in spec || "refusal" in parsedOwner ? null : { version: spec.version, core: trialCore, owner: parsedOwner.owner };
+  return "refusal" in spec || "refusal" in parsedOwner ? null : { version: spec.version, core: trialCore, owner: parsedOwner.owner, ...(trialNvda === undefined ? {} : { nvda: trialNvda }) };
 }
 
-/** What a trial adds to the deploy's `-e`: the release the boxes must be on after the install, and the code it serves. Both are held to a shape, since they reach a remote shell. */
-export function trialExtraVars(trial: Pick<Trial, "version" | "code"> | null | undefined): string {
+/** What a trial adds to the deploy's `-e`: the release the boxes must be on after the install, the code it serves, and its NVDA when named. Each is held to a shape, since they reach a remote shell. */
+export function trialExtraVars(trial: Pick<Trial, "version" | "code" | "nvda"> | null | undefined): string {
   if (!trial) return "";
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(trial.version) || !/^[A-Za-z0-9._-]+$/.test(trial.code)) throw new Error(`a trial of ${trial.version} with code ${trial.code} is not a shape that may reach a shell`);
-  return ` -e a11y_trial_version=${trial.version} -e a11y_trial_code=${trial.code}`;
+  const nvda = trial.nvda === undefined ? null : parseTrialNvda(trial.nvda);
+  if (nvda && "refusal" in nvda) throw new Error(`${nvda.refusal}: not a shape that may reach a shell`);
+  return ` -e a11y_trial_version=${trial.version} -e a11y_trial_code=${trial.code}${nvda ? ` -e a11y_trial_nvda=${nvda.nvda}` : ""}`;
 }
 
 /**
@@ -709,10 +724,11 @@ function parseArgs(): {
   if (displayModeIssue) refuse(displayModeIssue);
   const ref = argOf("ref") ?? localBranch();
   if (!validRef(ref)) refuse(`refusing --ref=${ref}: a commit or simple branch name only.`);
-  const trialIssue = trialFlagsRefusal({ chosen, trial: argOf("trial"), trialCore: argOf("trial-core"), owner: argOf("owner"), limitFlag, layerRefs: layerRefValues(process.argv),
-    ...(argOf("trial-core") === undefined ? {} : liveCoreNames()) });
+  const trialFlags = { trial: argOf("trial"), trialCore: argOf("trial-core"), owner: argOf("owner"), trialNvda: argOf("trial-nvda") };
+  const trialIssue = trialFlagsRefusal({ chosen, ...trialFlags, limitFlag, layerRefs: layerRefValues(process.argv),
+    ...(trialFlags.trialCore === undefined ? {} : liveCoreNames()) });
   if (trialIssue) refuse(trialIssue);
-  const trial = trialAsked({ trial: argOf("trial"), trialCore: argOf("trial-core"), owner: argOf("owner") });
+  const trial = trialAsked(trialFlags);
   // A trial stages its own candidate release, so the pinned releases are not fetched for it: `main` resolves the trial's pair.
   const { layerCommits, publishedWorkerDir } = trial ? { layerCommits: {}, publishedWorkerDir: null } : layerCommitsOrRefuse({ chosen, refuse });
 
@@ -1128,7 +1144,7 @@ export function startPlaybookUnit({ chosen, ref, limitFlag, serialFlag, allowEdg
         aim: { addresses: Record<string, string>; workers: string[]; };
         followBudgetMs: number;
         /** A candidate worker release for the named boxes (A11-673): its core commit stands in for `deploy-pins.json`'s, and the release and its code are what the boxes are judged against. */
-        trial?: (Pick<Trial, "version" | "code"> & { core: string }) | null;
+        trial?: (Pick<Trial, "version" | "code" | "nvda"> & { core: string }) | null;
     }, deps: StartPlaybookDeps = REAL_START_DEPS): string {
   // The guests' core commit, read HERE where it is used (#5515): no value travels from `main` to this call, so there is no
   // call site that can hand a guest control's own commit. `main` still reads it first, for the refusal, before the control plane moves.
@@ -1496,7 +1512,8 @@ async function stageTrialOrExit(asked: TrialAsked, limitFlag: string | undefined
   const trial = await trialFromStaged({ version: asked.version, pkg: candidate.package, dir, codeOf: releaseCode });
   if ("refusal" in trial) return fail(trial.refusal);
   process.stdout.write(`  trial: ${trial.package}@${trial.version} (worker code ${trial.code}) for ${asked.owner} on ${limit}, core ${asked.core.slice(0, 12)}; deploy-pins.json and the other boxes are left as they are\n`);
-  return { layerCommits: resolved.commits, publishedWorkerDir: dir, trial: { ...trial, core: asked.core }, limitFlag: limit };
+  const nvda = asked.nvda === undefined ? {} : { nvda: asked.nvda };
+  return { layerCommits: resolved.commits, publishedWorkerDir: dir, trial: { ...trial, ...nvda, core: asked.core }, limitFlag: limit };
 }
 
 /**

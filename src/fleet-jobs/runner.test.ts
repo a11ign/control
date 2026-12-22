@@ -443,3 +443,24 @@ test("A11-673: a trial box that gains another difference while the job runs leav
   assert.deepEqual(t.state(id).dropped.map((d) => d.box), ["w3"], "only the box with a second difference leaves");
   t.done();
 });
+
+test("A11-813: a trial job that names an NVDA starts on and keeps boxes that differ in the worker code and NVDA, by the NVDA their /health says", async () => {
+  const drift = { w2: CODE_DRIFT, w3: CODE_DRIFT };
+  const fields = { w2: ["Worker code", "NVDA"], w3: ["Worker code", "NVDA"] };
+  const health = (nvda: string) => async () => ({ busy: false, code: TRIAL.code, environment: { screenReaderVersion: nvda }, policy: {} });
+  const trial = { ...TRIAL, nvda: "2026.3.2" };
+  for (const boxes of [{ kind: "named" as const, names: ["w2", "w3"] }, { kind: "count" as const, count: 2 }]) {
+    const t = harness({ drift: () => drift, driftFields: () => fields, health: health("2026.3.2") });
+    const id = t.submit(boxes, { passes: 2, trial });
+    await t.drain();
+    assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
+    assert.equal(t.state(id).dropped.length, 0, "the drift record is read again while the job runs and neither box is let go");
+    t.done();
+  }
+  const other = harness({ drift: () => drift, driftFields: () => fields, health: health("2026.1.1") });
+  const id = other.submit({ kind: "named", names: ["w2", "w3"] }, { passes: 2, trial });
+  await other.drain();
+  assert.equal(other.state(id).state, "failed");
+  assert.match(other.state(id).reason ?? "", /w2 runs NVDA 2026\.1\.1, not the trial's 2026\.3\.2/);
+  other.done();
+});

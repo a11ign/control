@@ -1,7 +1,7 @@
 /**
  * THE `fleet` COMMAND: submit fleet work, and follow it by job ID (A11-243, ADR `A11-243-adr-0001`).
  *
- *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--passes N] [--steps N] [--trial nvda-worker@<version>]
+ *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--passes N] [--steps N] [--trial nvda-worker@<version> [--trial-nvda <version>]]
  *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>]
  *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>]
  *     fleet job recapture <id> --cases <case id,case id> --label <ticket key>
@@ -37,7 +37,7 @@ import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { parseCasesFile } from "./cases.ts";
 import { exitWhenFlushed } from "./exit.ts";
 import { parsePages } from "./pages.ts";
-import { parseTrialSpec } from "./trial.ts";
+import { parseTrialNvda, parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { statusCommand } from "../fleet-box-status/command.ts";
@@ -221,7 +221,7 @@ function jsonFiles(values: { "body-json"?: string; freeze?: string }, readFile: 
 const refused = <T extends object>(value: T | { refusal: string }): value is { refusal: string } => "refusal" in value;
 
 /** What a job of cases takes from its cases file, so each of these beside `--cases` would be a second place for a body to come from. */
-const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json", "trial"] as const;
+const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json", "trial", "trial-nvda"] as const;
 
 function casesPayload(values: Record<string, string | string[] | undefined>, positionals: string[], deps: Deps): SubmitPayload | { refusal: string } {
   const conflict = CASE_CONFLICTS.find((flag) => values[flag] !== undefined) ?? (positionals.length ? "a page URL" : undefined);
@@ -236,24 +236,29 @@ function casesPayload(values: Record<string, string | string[] | undefined>, pos
   return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups };
 }
 
-/** `--trial nvda-worker@0.19.0`: the spec as given, or the refusal. `--boxes` may be names, a count or `ready` (A11-731): a trial job's pool is the boxes that carry the release. */
-function trialSpecOf(trial: string | undefined, boxes: string): { spec: string } | { refusal: string } | null {
-  if (trial === undefined) return null;
+/**
+ * `--trial nvda-worker@0.19.0` and `--trial-nvda <version>`: the fields a submit sends for them, none for a job without a trial, or the refusal. `--boxes` may be
+ * names, a count or `ready` (A11-731): a trial job's pool is the boxes that carry the release.
+ */
+function trialFieldsOf({ trial, nvda, boxes }: { trial: string | undefined; nvda: string | undefined; boxes: string }): { trialSpec?: string; trialNvda?: string } | { refusal: string } {
+  if (trial === undefined) return nvda === undefined ? {} : { refusal: "--trial-nvda is only for a --trial" };
   const parsed = parseTrialSpec(trial);
   if ("refusal" in parsed) return parsed;
+  const named = nvda === undefined ? null : parseTrialNvda(nvda);
+  if (named && "refusal" in named) return named;
   const asked = parseBoxes(boxes);
-  return "refusal" in asked ? asked : { spec: trial };
+  return "refusal" in asked ? asked : { trialSpec: trial, ...(nvda === undefined ? {} : { trialNvda: nvda }) };
 }
 
 function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: string } {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
     pages: { type: "string", multiple: true }, boxes: { type: "string" }, passes: { type: "string" }, steps: { type: "string" }, probe: { type: "string" },
-    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" } } });
+    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" } } });
   if (!values.label) return { refusal: "--label is required: the ticket key" };
   if (!values.boxes) return { refusal: "--boxes is required: a number of boxes, `ready`, or box names separated by commas" };
   if (values.cases !== undefined) return casesPayload(values, positionals, deps);
-  const trial = trialSpecOf(values.trial, values.boxes);
-  if (trial && "refusal" in trial) return trial;
+  const trial = trialFieldsOf({ trial: values.trial, nvda: values["trial-nvda"], boxes: values.boxes });
+  if ("refusal" in trial) return trial;
   const boxes = parseBoxes(values.boxes);
   const pages = pagesOf([...(values.pages ?? []), ...positionals], deps.readFile);
   const numbers = numbersOf(values);
@@ -263,7 +268,7 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   const { passes, steps } = numbers as { passes: number; steps: number };
   const { extra, freeze } = files as { extra: Record<string, unknown>; freeze: Freeze | null };
   const body = { ...DEFAULT_BODY, steps, ...probes as Record<string, true>, ...extra };
-  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...(trial ? { trialSpec: trial.spec } : {}) };
+  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial };
 }
 
 function submitJob(args: string[], deps: Deps): number {

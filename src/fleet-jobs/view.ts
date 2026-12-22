@@ -190,7 +190,7 @@ export function renderView(view: JobView): string[] {
     ...queueLines(view.queue),
     `${entryNoun(view)}: ${view.done} of ${view.total} done${view.failed ? `, ${view.failed} failed` : ""}${view.skipped ? `, ${view.skipped} skipped` : ""}, ${view.remaining} left  (${shapeOf(view)})`,
     ...(view.recaptureOf ? [`re-capture of: ${view.recaptureOf}`] : []),
-    ...(view.trial ? [`trial: ${view.trial.package}@${view.trial.version} (worker code ${view.trial.code})`] : []),
+    ...(view.trial ? [`trial: ${view.trial.package}@${view.trial.version} (worker code ${view.trial.code})${view.trial.nvda ? ` with NVDA ${view.trial.nvda}` : ""}`] : []),
     ...view.boxes.map((b) => `  ${b.box}: ${b.done}/${b.total}${b.failed ? ` (${b.failed} failed)` : ""}`),
     ...view.dropped.map((d) => `  dropped ${d.box}: ${d.reason}`),
     `estimated finish: ${view.estimate}`,
