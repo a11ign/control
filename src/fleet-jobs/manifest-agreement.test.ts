@@ -74,7 +74,7 @@ test("with no capture ended, every box is compared, as in the manifest written w
 });
 
 test("a box that captured and whose versions were not read makes the job inconsistent, and is not named as compared", () => {
-  const { agreement } = manifestOf([sent("w2"), sent("w3"), sent("w9")], { ...oneBoxDiffers, w9: null });
+  const { agreement } = manifestOf([sent("w2"), sent("w3"), sent("w9")], { w2: on("2026.1.1"), w3: on("2026.1.1"), w9: null });
   assert.equal(agreement.consistent, false);
   assert.deepEqual(agreement.mismatches, ["w9: captured, but its versions were not read when the job began, so they are compared with nothing"]);
   assert.deepEqual(agreement.boxes, ["w2", "w3"]);
