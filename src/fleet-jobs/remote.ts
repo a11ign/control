@@ -16,6 +16,7 @@ import { storeDirFromEnv } from "./paths.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerDirFromEnv, ledgerPathIn } from "../fleet-leases/paths.ts";
 import { availability, inOrder } from "../fleet-leases/grant.ts";
+import { ledgerClaims } from "./claims.ts";
 import { bodyRefusal, casesRefusal } from "./cases.ts";
 import { passesRefusal } from "./plan.ts";
 import { LABEL_WORDS, validLabel } from "./label.ts";
@@ -57,6 +58,8 @@ export type SubmitPayload = {
   trialNvda?: string;
   /** The candidate release the named boxes carry for this job: the layer, package, version and the code that release's own `code-version` answers. */
   trial?: Trial;
+  /** `--every-box`, with named boxes only. */
+  everyBox?: true;
 };
 
 /** What `recapture` reads on stdin, from the CLI. */
@@ -80,6 +83,11 @@ export function serviceRefusal(store: JobStore, now: number): string | null {
   const age = now - Date.parse(beat.heartbeatAt);
   return age < HEARTBEAT_STALE_MS ? null : `the fleet job service is not running (last heartbeat ${Math.round(age / 1000)}s ago): nothing would run this job, so it was not accepted`;
 }
+
+/** `--every-box` asks for all of a named set, so it says nothing beside a count or `ready`: ignored, it would let a gate believe it was protected. */
+const everyBoxRefusal = ({ everyBox, boxes }: SubmitPayload): string | null => everyBox !== undefined && boxes.kind !== "named"
+  ? "--every-box is for --boxes with box names: a count or `ready` names no set of boxes that must all be there"
+  : null;
 
 /** The first thing wrong with the boxes a submit asked for, and with how many passes they can carry. */
 function boxesRefusal(p: SubmitPayload, known: (() => string[]) | null): string | null {
@@ -109,7 +117,7 @@ function freezeRefusal(freeze: Freeze | null, now: number): string | null {
 /** A job of cases takes its URLs and bodies from the cases, so a page list, passes or a job body beside them are refused. */
 function caseJobRefusal(p: SubmitPayload, known: (() => string[]) | null): string | null {
   if (p.pages?.length || p.passes !== 1 || Object.keys(p.body ?? {}).length) return "a job of cases takes its bodies from the cases: it has no pages, passes or job body";
-  return casesRefusal(p.cases, p.groups) ?? boxesRefusal(p, known);
+  return casesRefusal(p.cases, p.groups) ?? everyBoxRefusal(p) ?? boxesRefusal(p, known);
 }
 
 /** The first thing wrong with the trial a submit asks for, or null: it is for page jobs, and its release must have been resolved to a code. */
@@ -129,7 +137,7 @@ export function submitRefusal(p: SubmitPayload, { now, known }: { now: number; k
   if (p.cases !== undefined) return caseJobRefusal(p, known) ?? freezeRefusal(p.freeze, now);
   if (!Array.isArray(p.pages) || !p.pages.length) return "no pages were given";
   if (!Number.isInteger(p.passes) || p.passes < 1 || p.passes > MAX_PASSES) return `--passes is a whole number from 1 to ${MAX_PASSES}`;
-  return boxesRefusal(p, known) ?? bodyRefusal(p.body) ?? freezeRefusal(p.freeze, now);
+  return everyBoxRefusal(p) ?? boxesRefusal(p, known) ?? bodyRefusal(p.body) ?? freezeRefusal(p.freeze, now);
 }
 
 /** The payload as the request keeps it: the CLI's `trialSpec` was resolved to `trial` before `submit`, so it is not stored. */
@@ -138,6 +146,26 @@ function withoutTrialSpec(payload: SubmitPayload): Omit<SubmitPayload, "trialSpe
   delete copy.trialSpec;
   delete copy.trialNvda;
   return copy;
+}
+
+/**
+ * A new job joins the ledger's queue BEFORE its request is written (A11-834): from here on auto-off sees which boxes it wants, though the service may not look
+ * for minutes. Written the other way round, the service could take the lease first and the late entry would stay beside it. A ledger that is busy or unreadable
+ * does not refuse the job, since the service queues it on its next look; the words say so, and are empty otherwise.
+ */
+export function queueAndWrite({ store, ledger }: Pick<RemoteDeps, "store" | "ledger">, request: JobRequest): string {
+  const claims = ledger ? ledgerClaims(ledger) : null;
+  let unqueued = "";
+  try {
+    claims?.enqueue(request);
+    if (claims && claims.place(request.id) === null) unqueued = "the lease ledger is unreadable";
+  } catch (cause) { unqueued = (cause as Error).message; }
+  try { store.writeRequest(request); } catch (error) {
+    // The write's own failure is what is said: an entry that stays behind lapses at its grace.
+    try { claims?.release(request.id); } catch { /* see above */ }
+    throw error;
+  }
+  return unqueued && `${request.id} is not in the lease queue yet, so auto-off cannot see it until the service does: ${unqueued}\n`;
 }
 
 function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps): RemoteResult {
@@ -152,8 +180,8 @@ function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps):
   const request: JobRequest = {
     version: payload.cases ? CASE_STORE_VERSION : STORE_VERSION, id: newJobId(new Date(now)), ...accepted, ...(payload.cases ? { groups: payload.groups ?? {} } : {}),
     submittedAt: new Date(now).toISOString() };
-  deps.store.writeRequest(request);
-  return ok({ id: request.id });
+  const warning = queueAndWrite(deps, request);
+  return { ...ok({ id: request.id }), stderr: warning };
 }
 
 /** Each named case as the re-capture runs it: the same URL and body, one attempt on, in its group, with the group pinned to the box it was captured on. */
@@ -285,8 +313,8 @@ function recapture(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDep
   if (typeof request === "string") return refuse(request);
   const down = serviceRefusal(deps.store, now);
   if (down) return refuse(down, REMOTE_EXIT.SERVICE_DOWN);
-  deps.store.writeRequest(request);
-  return ok({ id: request.id, recaptureOf: request.recaptureOf, boxes: request.boxes });
+  const warning = queueAndWrite(deps, request);
+  return { ...ok({ id: request.id, recaptureOf: request.recaptureOf, boxes: request.boxes }), stderr: warning };
 }
 
 function cancel(deps: RemoteDeps, id: string, now: number): RemoteResult {

@@ -146,6 +146,12 @@ const PACKETS = 3;
 export const HEALTH_TIMEOUT_MS = 12_000;
 const POLL_MS = 5_000;
 /**
+ * HOW OFTEN A BOX THAT HAS SAID NOTHING IS SENT ANOTHER PACKET (A11-834). A packet that reaches a box which is still shutting down is lost (the likely cause
+ * of job fj-20261222T125659Z-0c5a3d). A repeat goes out at the first silent probe this long after the last send, so with the 5 s poll and a probe of up to
+ * 12 s the packets are about 20 to 37 s apart.
+ */
+export const WAKE_REPEAT_MS = 20_000;
+/**
  * THE OVERALL BOUNDED WAIT, a separate number from the probe timeout and with a weaker reading: 300 s is
  * INHERITED from `wake.yml` (30 retries x 10 s), which waits on the same boot for the same reason. It is not
  * a boot time measured on bare metal (the only figure in the repo, 15 to 42 s, is the deprecated UTM guest,
@@ -167,7 +173,7 @@ export const DEFAULT_PROOF_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/runs/fleet-wak
 const MS_PER_DAY = 86_400_000;
 /**
  * HOW LONG A PROOF STAYS TRUE, WITH ITS READING (#3227 done-when 3). A proof says "this box came up on
- * its reserved address from one packet, under the configuration it had THEN". It stops being true when
+ * its reserved address from our packets, under the configuration it had THEN". It stops being true when
  * that configuration changes without anyone watching a wake, so the window is bounded by how often that
  * happens and not chosen for looking reasonable.
  *
@@ -275,24 +281,21 @@ export type WakeResult = WakeTarget & { state: string, packets: number, detail?:
  * observed:
  *
  *   already-up  answered ready, sent nothing         busy       up mid-capture, sent nothing, waited on nothing
- *   woken       our one packet, then ready           came-up    ready without a packet (it was up, still starting)
+ *   woken       our packets, then ready              came-up    ready without a packet (it was up, still starting)
  *   no-mac      silent and no `mac` in inventory     -> add it to inventory.yml
- *   no-answer   packet sent, nothing ever answered   -> Wake-on-LAN, the broadcast path, or the box is off
+ *   no-answer   packets sent, nothing ever answered  -> Wake-on-LAN, the broadcast path, or the box is off
  *   moved       silent at its pin, up at another     -> fix inventory.yml and the DHCP reservation; no packet (#3401)
  *   never-ready answered, `ready` never true         -> its own `reason` says why
  *   not-listening  refused throughout, no packet     -> the box is up and the worker is not: `fleet:recover`
  */
 
 /**
- * ONE worker: probe, send AT MOST ONE packet, wait for `ready`.
+ * ONE worker: probe, wake it if it is silent, wait for `ready`.
  *
- * THE RULE FOR AN UNKNOWN FIRST PROBE (#2655 done-when 5.3): a silent first probe gets exactly ONE packet
- * (three frames, one `send`), and no probe after it ever sends another. A powered-off box on a LAN
- * typically fails to answer rather than refusing (reasoning, not read on this fleet), so one silence cannot
- * separate off from slow. The smallest action that cannot leave a slow box woken twice is one packet, ever:
- * a frame to a box that is already running changes nothing on it (ADR 0012: the packet is unauthenticated
- * and only ever turns machines ON), and with the timeout above the slowest healthy reading a healthy box
- * does not reach here at all. A REFUSED or not-ready first probe means the box is up, so it gets none.
+ * WHO IS SENT A PACKET. A box up on the first probe (ready, busy, refused or not-ready) is sent nothing. A silent one is sent a packet (three frames, one
+ * `send`), and another every `WAKE_REPEAT_MS` for as long as it has said nothing at all (A11-834, replacing the one-packet rule of #2655 5.3): one silence
+ * cannot separate off from slow, and a frame to a box that is already running changes nothing on it (ADR 0012). The first answer of any kind ends the sends.
+ * A first send that fails throws; a repeat that fails is said and the wait goes on.
  */
 async function wakeOne(w: WakeTarget, cfg: WakeConfig): Promise<WakeResult> {
   const url = `http://${w.host}:${cfg.port}`;
@@ -302,15 +305,28 @@ async function wakeOne(w: WakeTarget, cfg: WakeConfig): Promise<WakeResult> {
   if (first.outcome === "busy") return { ...w, state: "busy", packets: 0 };
 
   let packets = 0;
+  let sentAt = 0;
   if (first.outcome === "no-answer") {
     if (!w.mac) return { ...w, state: "no-mac", packets, detail: first.message };
     const movedTo = await whereByMac({ ...w, mac: w.mac }, cfg);
     if (movedTo) return { ...w, state: "moved", packets, detail: movedTo };
     await cfg.send(w.mac, cfg.broadcast);
     packets = 1;
+    sentAt = cfg.now();
     cfg.log(`  ${w.name}: magic packet sent to ${w.mac} (first probe: ${first.message})`);
   }
 
+  return waitForReady(w, cfg, { first, packets, sentAt });
+}
+
+/** What a wake knows when it starts to wait: what the first probe said, and the packet it sent for that, if any. */
+type Sent = { first: Probe; packets: number; sentAt: number };
+
+/** Probe until the box is ready or busy or the deadline passes, sending a box that has said nothing at all another packet every `WAKE_REPEAT_MS`. */
+async function waitForReady(w: WakeTarget, cfg: WakeConfig, { first, packets: sentFirst, sentAt: firstSentAt }: Sent): Promise<WakeResult> {
+  const probe = () => probeWorker(`http://${w.host}:${cfg.port}`, { timeoutMs: cfg.probeTimeoutMs, request: cfg.request });
+  let packets = sentFirst;
+  let sentAt = firstSentAt;
   // Waiting for the CONDITION, not sleeping a guess. A cold boot has to POST, start Windows, auto-log-on,
   // fire the at-logon task and warm NVDA up; a deadline that expires early turns "still coming up" into
   // "did not wake", and those have completely different remedies.
@@ -324,8 +340,24 @@ async function wakeOne(w: WakeTarget, cfg: WakeConfig): Promise<WakeResult> {
     if (last.outcome === "ready") return { ...w, state: packets ? "woken" : "came-up", packets };
     if (last.outcome === "busy") return { ...w, state: "busy", packets };
     if (last.outcome !== "no-answer") lastKnown = last;
+    const silentSinceSent = packets > 0 && lastKnown === null && cfg.now() - sentAt >= WAKE_REPEAT_MS;
+    if (silentSinceSent && cfg.now() < deadline) {
+      sentAt = cfg.now();
+      if (await sentAgain({ ...w, mac: w.mac! }, cfg)) packets += 1;
+    }
   }
   return { ...w, packets, ...verdictAtDeadline(lastKnown, last) };
+}
+
+/** One more packet to a box already sent one. False when it did not go out, which is said and does not end the wait. */
+async function sentAgain(w: WakeTarget & { mac: string; }, cfg: WakeConfig): Promise<boolean> {
+  try {
+    await cfg.send(w.mac, cfg.broadcast);
+    return true;
+  } catch (cause) {
+    cfg.log(`  ${w.name}: a repeat magic packet was not sent: ${cause instanceof Error ? cause.message : String(cause)}`);
+    return false;
+  }
 }
 
 /**
@@ -360,7 +392,7 @@ function verdictAtDeadline(lastKnown: Probe | null, last: Probe) {
 }
 
 /**
- * Wake the named workers and wait until they are READY, sending each at most one packet.
+ * Wake the named workers and wait until they are READY, sending a silent one a packet every `WAKE_REPEAT_MS` until it says something.
  *
  * Returns per-worker outcomes rather than throwing on the first failure: a fleet where one box has a
  * flat firmware setting should still bring the other eleven up, and the report should name which.
@@ -392,8 +424,8 @@ export async function wakeFleet(workers: WakeTarget[], options: WakeOptions = {}
 export type WakeProof = Record<string, number>;
 export type ProofTransport = (command: string, options?: { capture?: boolean }) => string;
 /**
- * THE PROOF LEDGER (#3227): per worker, when it last came up from silence on its own address after one
- * packet. `fleet-auto-off.ts` powers a box off only while this is recent, because a box that cannot be
+ * THE PROOF LEDGER (#3227): per worker, when it last came up from silence on its own address after our
+ * packets. `fleet-auto-off.ts` powers a box off only while this is recent, because a box that cannot be
  * brought back must never be the one auto-off removes. Missing, corrupt or unreadable reads as EMPTY, which
  * is no proof for anyone: every box is kept on, the direction auto-off may always err in.
  *
@@ -471,7 +503,7 @@ export function proofWriteCommand(path: string, delta: { set: WakeProof; drop: s
 }
 
 /**
- * What a set of wakes changes in the ledger. ONLY `woken` writes: the worker was silent, our one packet went
+ * What a set of wakes changes in the ledger. ONLY `woken` writes: the worker was silent, our packets went
  * out, and it then answered ready at the inventory's own address. `already-up`, `busy` and `came-up` saw no
  * silence to wake from, so they prove nothing (and change nothing); a worker that answered at another
  * address reads as `no-answer`, because the wake only ever probes the inventory's. A wake that FAILED drops
@@ -516,15 +548,23 @@ export function recordWakeProof(results: { name: string; state: string; }[], { p
  * claims and this file only ever makes the first (#2655 done-when 5.2). `answered` is a fact about the box,
  * `nothing answered` a fact about the wait.
  */
-export function wakeReportLine(r: { name: string; host: string; state: string; packets?: number; detail?: string; }) {
+export function wakeReportLine(r: ReportedWake) {
+  return `  ${r.name.padEnd(16)} ${r.host.padEnd(15)} ${wakeOutcomeWords(r)}`;
+}
+
+type ReportedWake = { name: string; host: string; state: string; packets?: number; detail?: string; };
+
+/** What was observed of one worker's wake, and what it does to the proof: the report line without the columns that name the worker and its address. */
+export function wakeOutcomeWords(r: Omit<ReportedWake, "name">) {
   const said = r.detail ? ` (${r.detail})` : "";
+  const sent = r.packets !== undefined && r.packets > 1 ? `${r.packets} packets` : "one packet";
   const detail = ({
     "already-up": "already up and ready, no packet sent",
     busy: "up and busy with a capture: not woken, not waited on",
-    woken: "one packet sent, then ready",
+    woken: `${sent} sent, then ready`,
     "came-up": "was up but not ready, no packet sent; now ready",
     "no-mac": `did not answer and has no mac in inventory.yml, so it cannot be woken${said}`,
-    "no-answer": `one packet sent and NOTHING ANSWERED within the deadline${said} — Wake-on-LAN and Deep Sleep in its `
+    "no-answer": `${sent} sent and NOTHING ANSWERED within the deadline${said} — Wake-on-LAN and Deep Sleep in its `
       + "firmware, or the broadcast not reaching it from here. Not known to be down",
     moved: `answers at ${r.detail} while inventory.yml pins ${r.host}: no packet sent, and it is not down -- `
       + "fix inventory.yml and ask for a DHCP reservation",
@@ -532,7 +572,7 @@ export function wakeReportLine(r: { name: string; host: string; state: string; p
     "not-listening": `the box refuses connections (it is up) and the worker never started listening${said} `
       + "— `fleet:recover`",
   } as Record<string, string>)[r.state] ?? r.state;
-  return `  ${r.name.padEnd(16)} ${r.host.padEnd(15)} ${detail}${proofClause(r)}`;
+  return `${detail}${proofClause(r)}`;
 }
 
 /**

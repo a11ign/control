@@ -79,6 +79,9 @@ export function signalsFrom(ledger: Ledger): Signals {
   };
 }
 
+/** What `sleep.yml` says when it leaves a box up because `awaited.ts` did not clear it, so auto-off can tell that from a play that failed. */
+export const AWAITED_MARKER = "A11Y-BOX-AWAITED";
+
 export type ShutdownLease = { held: true; release: () => void } | { held: false; why: string };
 
 /**

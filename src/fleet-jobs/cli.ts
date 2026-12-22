@@ -1,9 +1,9 @@
 /**
  * THE `fleet` COMMAND: submit fleet work, and follow it by job ID (A11-243, ADR `A11-243-adr-0001`).
  *
- *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--passes N] [--steps N] [--trial nvda-worker@<version> [--trial-nvda <version>]]
+ *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--every-box] [--passes N] [--steps N] [--trial nvda-worker@<version> [--trial-nvda <version>]]
  *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>]
- *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>]
+ *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>] [--every-box]
  *     fleet job recapture <id> --cases <case id,case id> --label <ticket key>
  *     fleet job status <id> [--json]
  *     fleet job diff <id> [--page <url>] [--json]
@@ -155,6 +155,8 @@ export async function waitForJob(deps: Deps, id: string, timeoutMs: number): Pro
 function endOf(deps: Deps, view: JobView): number | null {
   if (view.state === "done") {
     deps.out(`${view.id} done: ${view.done - view.failed - view.skipped} ${entryNoun(view)}, ${view.failed} failed${view.skipped ? `, ${view.skipped} skipped` : ""}\nresults: ${view.results.location}  (${view.results.fetch})\n`);
+    // A job that ran short is done all the same, so what it ran without is said where the caller reads the end of it.
+    for (const { box, reason } of view.dropped) deps.out(`dropped ${box}: ${reason}\n`);
     return EXIT.OK;
   }
   if (view.state === "failed") {
@@ -223,7 +225,10 @@ const refused = <T extends object>(value: T | { refusal: string }): value is { r
 /** What a job of cases takes from its cases file, so each of these beside `--cases` would be a second place for a body to come from. */
 const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json", "trial", "trial-nvda"] as const;
 
-function casesPayload(values: Record<string, string | string[] | undefined>, positionals: string[], deps: Deps): SubmitPayload | { refusal: string } {
+/** `--every-box` as the field a submit sends: none without the flag. */
+const everyBoxField = (asked: unknown): { everyBox?: true } => (asked ? { everyBox: true } : {});
+
+function casesPayload(values: Record<string, string | string[] | boolean | undefined>, positionals: string[], deps: Deps): SubmitPayload | { refusal: string } {
   const conflict = CASE_CONFLICTS.find((flag) => values[flag] !== undefined) ?? (positionals.length ? "a page URL" : undefined);
   if (conflict) return { refusal: `--cases cannot be used with ${conflict === "a page URL" ? conflict : `--${conflict}`}: a job's bodies come from one place, the cases file` };
   const boxes = parseBoxes(values.boxes as string);
@@ -233,7 +238,7 @@ function casesPayload(values: Record<string, string | string[] | undefined>, pos
   const files = jsonFiles({ freeze: values.freeze as string | undefined }, deps.readFile);
   for (const step of [boxes, parsed, files]) if (refused(step)) return step;
   const { cases, groups } = parsed as Exclude<typeof parsed, { refusal: string }>;
-  return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups };
+  return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups, ...everyBoxField(values["every-box"]) };
 }
 
 /**
@@ -253,7 +258,7 @@ function trialFieldsOf({ trial, nvda, boxes }: { trial: string | undefined; nvda
 function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: string } {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
     pages: { type: "string", multiple: true }, boxes: { type: "string" }, passes: { type: "string" }, steps: { type: "string" }, probe: { type: "string" },
-    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" } } });
+    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" } } });
   if (!values.label) return { refusal: "--label is required: the ticket key" };
   if (!values.boxes) return { refusal: "--boxes is required: a number of boxes, `ready`, or box names separated by commas" };
   if (values.cases !== undefined) return casesPayload(values, positionals, deps);
@@ -268,7 +273,7 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   const { passes, steps } = numbers as { passes: number; steps: number };
   const { extra, freeze } = files as { extra: Record<string, unknown>; freeze: Freeze | null };
   const body = { ...DEFAULT_BODY, steps, ...probes as Record<string, true>, ...extra };
-  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial };
+  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial, ...everyBoxField(values["every-box"]) };
 }
 
 function submitJob(args: string[], deps: Deps): number {
@@ -282,6 +287,7 @@ function submitJob(args: string[], deps: Deps): number {
   }
   const { id } = JSON.parse(reply.stdout) as { id: string };
   deps.out(`${id}\n`);
+  deps.err(reply.stderr);
   const what = payload.cases ? `${payload.cases.length} ${payload.cases.length === 1 ? "case" : "cases"}` : `${payload.pages.length} pages x ${payload.passes} ${payload.passes === 1 ? "pass" : "passes"}`;
   deps.err(`submitted ${what} as ${id}; follow it with: fleet job wait ${id} --timeout 30m\n`);
   return EXIT.OK;
@@ -297,6 +303,7 @@ function recaptureJob(id: string, options: JobOptions, deps: Deps): number {
   if (!reply.reached || reply.code !== REMOTE_EXIT.OK) { deps.err(`${failureOf(reply)}\n`); return EXIT.USAGE; }
   const { id: newId } = JSON.parse(reply.stdout) as { id: string };
   deps.out(`${newId}\n`);
+  deps.err(reply.stderr);
   deps.err(`re-capturing ${cases.length} ${cases.length === 1 ? "case" : "cases"} of ${id} as ${newId}; follow it with: fleet job wait ${newId} --timeout 30m\n`);
   return EXIT.OK;
 }

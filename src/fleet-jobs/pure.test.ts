@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
@@ -13,9 +13,9 @@ import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { buildManifest } from "./manifest.ts";
 import { parsePages, recordFile } from "./pages.ts";
 import { passesRefusal, planCaptures, reassign } from "./plan.ts";
-import { submitRefusal } from "./remote.ts";
+import { queueAndWrite, submitRefusal } from "./remote.ts";
 import type { SubmitPayload } from "./remote.ts";
-import { JOB_ID, newJobId } from "./store.ts";
+import { JOB_ID, JobStore, newJobId } from "./store.ts";
 import { STORE_VERSION } from "./types.ts";
 import type { CaptureEntry, JobRequest, JobStateFile } from "./types.ts";
 import { estimateFinish, viewJob } from "./view.ts";
@@ -222,4 +222,35 @@ test("--boxes is a number, `ready`, or names", () => {
   assert.deepEqual(parseBoxes("a11y-worker-2, a11y-worker-3"), { kind: "named", names: ["a11y-worker-2", "a11y-worker-3"] });
   assert.ok("refusal" in parseBoxes("0"));
   assert.ok("refusal" in parseBoxes(","));
+});
+
+test("A11-834 `--every-box` is for named boxes: beside a count or `ready` it is refused", () => {
+  const payload: SubmitPayload = { label: "A11-834", pages, boxes: { kind: "named", names: ["w2"] }, passes: 1, body: {}, freeze: null, submittedBy: "t@h", everyBox: true };
+  const refusal = (boxes: SubmitPayload["boxes"]) => submitRefusal({ ...payload, boxes }, { now: 0, known: null });
+  assert.equal(refusal(payload.boxes), null);
+  assert.match(refusal({ kind: "ready" })!, /--every-box is for --boxes with box names/);
+  assert.match(refusal({ kind: "count", count: 2 })!, /--every-box is for --boxes with box names/);
+});
+
+test("A11-834 a submit is accepted when the ledger is busy or unreadable, and says so; a request that is not written leaves no place in the queue", () => {
+  const dir = mkdtempSync(join(tmpdir(), "queue-and-write-"));
+  const store = new JobStore(dir);
+  const request: JobRequest = { version: STORE_VERSION, id: newJobId(new Date(0)), label: "A11-834", pages, boxes: { kind: "named", names: ["w2"] }, passes: 1, body: {}, freeze: null, submittedBy: "t@h", submittedAt: new Date(0).toISOString() };
+  const ledger = new LeaseLedger(join(dir, "ledger.json"), { lockWaitMs: 5 });
+
+  writeFileSync(join(dir, "ledger.lock"), String(process.pid));
+  assert.match(queueAndWrite({ store, ledger }, request), /not in the lease queue yet.*lock is held/);
+  assert.ok(store.readRequest(request.id)?.ok, "the job is accepted");
+
+  rmSync(join(dir, "ledger.lock"));
+  writeFileSync(ledger.path, "{ not json");
+  assert.match(queueAndWrite({ store, ledger }, request), /the lease ledger is unreadable/);
+
+  rmSync(ledger.path);
+  assert.equal(queueAndWrite({ store, ledger }, request), "");
+  ledger.releaseAll(request.id);
+  const failing = { writeRequest: () => { throw new Error("disk full"); } } as unknown as JobStore;
+  assert.throws(() => queueAndWrite({ store: failing, ledger }, request), /disk full/);
+  assert.deepEqual(ledger.queued(), []);
+  rmSync(dir, { recursive: true, force: true });
 });
