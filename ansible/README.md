@@ -140,13 +140,25 @@ a manifest field and not part of the closing read.
 
 | timer | runs | what it does |
 |---|---|---|
-| `a11y-fleet-drift.timer` | hourly | `src/fleet-drift.ts --record`: reads every box's Windows build, Edge, NVDA and worker code against the manifest and writes `runs/fleet-drift.json`. **Read-only.** A box that is asleep is unread, not a difference. `fleet:watch` mirrors the record for the chairman's announcement channel. |
+| `a11y-fleet-drift.timer` | hourly | `src/fleet-drift.ts --record`: reads every box's Windows build, Edge, NVDA and worker code against the manifest and writes `runs/fleet-drift.json`. **Read-only.** A box that is asleep is unread, not a difference. A parked box is not asked and is named in `parked`; a difference made by an owned trial is marked `trial` and does not fail the unit; drift fails it once it is 2 h old (see below). `fleet:watch` mirrors the record for the chairman's announcement channel. |
 | `a11y-fleet-freeze-daily.timer` | daily | `freeze.yml` on every reachable box: the freeze levers, then the Copilot eviction (`copilot.yml`), idempotent, no installs. Names the boxes it could not reach, so a box that was off is frozen, and loses the apps, the next day it is awake; an app it had to remove is recorded as a put-back and fails that run; `runs/fleet-freeze-last-run.json` is the record. |
 | `a11y-fleet-sweep.timer` | every 15 minutes (:05, :20, :35, :50) | `src/fleet-sweep.ts` (`fleet-sweep-schedule.yml`): a sweep runs when none has, the last is a day old, or a fleet job ended since. It wakes silent boxes, reads the fleet and writes `/var/lib/a11y-fleet-sweep/since.json`, the since-record behind `fleet:status` and `fleet status --json` (`boxAlerts`, A11-784). Installs nothing on a box. |
 
 `pnpm run fleet:status` and `pnpm run fleet:drift` exit 3 on any difference from the manifest, and a box that differs is out of capture: `lab:job` reads the workers it needs just before it dispatches and leaves a
 drifting one out of a whole-fleet pool (a job that names one is refused). The idle-off timer powers workers off and the drift check never wakes one, so a box seen off the manifest that then sleeps keeps its last
 difference in the record until it answers and agrees.
+
+**A box on a trial is not drift (A11-835).** `fleet:deploy --trial` records each box it lands on in `/var/lib/a11y-fleet-trials/trials.json`. The drift check, the sweep, `fleet:status` and `fleet status`
+excuse that box's worker code and NVDA, and nothing else, while all of these hold: the box serves the trial's code; its NVDA is the one `--trial-nvda` named; the trial started, or its owner's last fleet job ended,
+under 2 h ago, or one is queued or running; and the trial is under 48 h old. Anything else, a trial file or a job store that cannot be read included, is drift, and the record's `trialRefusals` says why.
+An excused difference stays in `runs/fleet-drift.json`, marked `trial: "<owner>"`, because the job service reads that list to keep ordinary jobs off the box. `fleet:status`, `lab:job` and the closing read of
+`fleet:patch` stay strict: captures still stop on a trial box.
+
+**When the drift unit fails.** With `--record`: on drift at least 2 h old (each difference carries `since`), on a manifest it cannot read, and on a lost previous record. The 2 h are there because a trial deploy
+writes its records after its last box. `pnpm run fleet:drift` by hand exits 3 at once.
+
+`fleet status --json` carries `trials` (`[{ box, owner, release, startedAt, owned, unownedSince, ... }]`) and `trialsUnread` (why the trial file could not be read, or `null`). A box off the build only for its
+trial is not in `boxAlerts`; when the trial lapses it is there at once, with the time it left the build.
 
 ## Check mode
 
@@ -219,7 +231,7 @@ ansible-playbook park.yml -e box=a11y-worker-2 -e state=ready
 ```
 
 A parked box stays in the inventory (`a11y_parked: "<date>: <reason>"`, written only by `park.yml`). `fleet:status` says it once,
-`fleet status --json` lists it under `parked` and not `boxAlerts`, the sweep, `fleet:wake` with no names and `fleet:converge` do not wake it,
+`fleet status --json` lists it under `parked` and not `boxAlerts`, the drift check does not ask it, `fleet:watch` leaves it out of a build incident, the sweep, `fleet:wake` with no names and `fleet:converge` do not wake it,
 and no fleet or lab job takes it by `ready` or a count. A fleet, facts or lab job that names it is refused with the reason. `wake.yml -l` and
 `fleet:wake -- <box>` still work. The deploy, provision and patch gates are unchanged: `--allow-offline=<box>` stays a deliberate act.
 

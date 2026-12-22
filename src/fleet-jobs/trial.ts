@@ -11,7 +11,7 @@
 export const TRIAL_LAYER = "nvda-worker";
 
 /** The drift field a trial box is allowed to differ in, as `fleet-pins.ts` names it. */
-const WORKER_CODE_FIELD = "Worker code";
+export const WORKER_CODE_FIELD = "Worker code";
 
 const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 
@@ -19,7 +19,7 @@ const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const NVDA_VERSION = /^[0-9]{4}\.[0-9]+(\.[0-9]+)?$/;
 
 /** The drift field a trial that names an NVDA version may also differ in, as `fleet-pins.ts` names it. */
-const NVDA_FIELD = "NVDA";
+export const NVDA_FIELD = "NVDA";
 
 /**
  * What a job and a deploy record of their trial: the layer, its package, the release, and the code that release's own `code-version` answers. `nvda` is the

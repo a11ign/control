@@ -1886,3 +1886,23 @@ test("A11-825: a parked, overdue box leaves `overdue` for `parked`, the one besi
     "a11y-worker-4  parked since 2026-12-22: no answer to Wake on LAN. It answers /health: run `npm run fleet:patch -- --apply --limit=a11y-worker-4`, then unpark it (ansible/park.yml -e state=ready)",
   ]);
 });
+
+test("A11-835: a box off the build only for its owned trial leaves `overdue` for `onTrial`; `drift` and the exit code still stop captures", async () => {
+  const at = Date.UTC(2026, 11, 22, 13);
+  const ago = (hours: number) => new Date(at - hours * 3_600_000).toISOString();
+  const names = ["a11y-worker-15", "a11y-worker-16"];
+  const off = { unreachableSince: null, offBuildSince: ago(9), offBuildFields: ["Worker code" as const] };
+  const trial = (box: string, startedAt: string) => ({ box, owner: "A11-813", release: "r@0.26.0", code: "trial", core: "c", startedAt, nvda: null });
+  const status = await fleetStatus({
+    workers: () => names.map((name) => ({ name, url: `http://${name}:8765` })),
+    probe: async (w) => ({ ...w, reachable: true, health: { ok: true, ready: true, busy: false, code: "trial", environment: { browserVersion: "2", screenReaderVersion: "3", windowsBuild: "1", displayMode: "1920x1080" } } }),
+    expected: () => ({ Windows: "1", Edge: "2", NVDA: "3", "Worker code": "manifest", Display: "1920x1080" }),
+    linkRead: () => new Map(), macRead: () => new Map(), switchRead: () => ({ lines: [] }) as never, now: () => at, ownerJobs: () => [],
+    trialsRead: () => ({ records: [trial(names[0]!, ago(1)), trial(names[1]!, ago(5))] }),
+    sinceRead: () => ({ record: { version: 1, sweptAt: ago(1), boxes: { [names[0]!]: off, [names[1]!]: off } } }),
+  });
+  assert.deepEqual(status.onTrial, [names[0]]);
+  assert.deepEqual(status.since.overdue.map(({ box }) => box), [names[1]], "the trial nobody owns is raised");
+  assert.deepEqual(status.drift.differences.map(({ box }) => box), names);
+  assert.equal(exitCodeOf(status), EXIT.BUILD_SPLIT);
+});

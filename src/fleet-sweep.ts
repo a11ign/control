@@ -19,6 +19,8 @@ import type { Parked } from "./fleet-parked.ts";
 import { inventoryPathFor } from "./control-plane-fleet.ts";
 import { fleetStatus } from "./fleet-status.ts";
 import { workersToRead } from "./fleet-drift.ts";
+import { overdueWithoutTrials } from "./fleet-trials.ts";
+import { ownerJobsHere, readTrialsHere } from "./fleet-trials-here.ts";
 import { wakeFleet, wakeReportLine } from "./fleet-wake.ts";
 import type { WakeResult, WakeTarget } from "./fleet-wake.ts";
 import { JobStore } from "./fleet-jobs/store.ts";
@@ -58,7 +60,8 @@ export function sweepDue({ record, jobs, now }: { record: SinceRecord | null; jo
 }
 
 export type SweepDeps = {
-  status: () => Promise<SinceReading>;
+  /** The fleet now. `onTrial` are the boxes that are off the build only by a trial somebody owns (A11-835). */
+  status: () => Promise<SinceReading & { onTrial?: string[] }>;
   /** The inventory's boxes with their addresses and MACs, for the wake. */
   targets: () => (WakeTarget & { parked?: Parked })[];
   wake: (targets: WakeTarget[], options: { log: (line: string) => void; }) => Promise<WakeResult[]>;
@@ -111,7 +114,7 @@ export async function sweep(deps: SweepDeps, flags: { now?: boolean; dryRun?: bo
   const now = deps.now();
   const record = advanceSince(before, second, now);
   deps.write(record);
-  for (const line of sinceLines(unparked(deps, overdueOf(record, second, now)), record, now)) deps.log(line);
+  for (const line of sinceLines(overdueWithoutTrials(unparked(deps, overdueOf(record, second, now)), second.onTrial ?? []), record, now)) deps.log(line);
   return 0;
 }
 
@@ -119,8 +122,8 @@ function liveDeps(): SweepDeps {
   const inventory = inventoryPathFor();
   return {
     status: async () => {
-      const { rows, drift } = await fleetStatus({ workers: workersToRead, sinceRead: () => ({ missing: true }), trialsRead: () => ({ records: [] }) });
-      return { rows, drift };
+      const { rows, drift, onTrial } = await fleetStatus({ workers: workersToRead, sinceRead: () => ({ missing: true }), trialsRead: () => readTrialsHere(), ownerJobs: (owner) => ownerJobsHere(owner) });
+      return { rows, drift, onTrial };
     },
     targets: () => inventoryHosts(readFileSync(inventory, "utf8")).map(({ name, host, mac, parked }) => ({ name, host, mac, parked })),
     wake: (targets, options) => wakeFleet(targets, options),

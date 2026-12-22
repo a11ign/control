@@ -21,7 +21,15 @@
  * The idle-off timer powers workers off, and the hourly read never wakes one. A box seen off the manifest and unreadable on the next hour has not been shown
  * back on it, so its last differences are CARRIED into the new record (`carried: true`) until it answers and agrees, or the manifest moves. Without this the
  * incident would resolve itself the first night the box slept.
+ *
+ * ## What is not drift, and when a difference fails the unit (A11-835)
+ *
+ * A PARKED box (`fleet-parked.ts`) is not asked and not counted: the record names it in `parked`. A difference made by a trial somebody owns stays in `differences`,
+ * marked `trial: "<owner>"`: the job service reads that list to keep ordinary jobs off the box, from its own older checkout, so it must not move elsewhere. A marked
+ * difference neither fails the check nor starts `firstSeenAt`. Each difference carries `since`. The unit (`--record`) fails for one that is `OFF_BUILD_OVERDUE_MS` old,
+ * because `fleet:deploy --trial` records its trial only after its last box; a person's `fleet:drift` fails at once.
  */
+import { leaveOutParked } from "./fleet-parked.ts";
 import type { Parked } from "./fleet-parked.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -35,6 +43,10 @@ import { DRIFT_FIELDS, readExpectedFleet } from "./fleet-pins.ts";
 import type { ExpectedFleet } from "./fleet-pins.ts";
 import { bookReads, ledgerOnThisHost } from "./fleet-leases/booking.ts";
 import type { LeaseLedger } from "./fleet-leases/ledger.ts";
+import { OFF_BUILD_OVERDUE_MS } from "./fleet-since.ts";
+import { NO_TRIALS, TRIAL_FIELDS, excuseTrials, workerCodeOf } from "./fleet-trials.ts";
+import type { TrialReading } from "./fleet-trials.ts";
+import { trialReadingHere } from "./fleet-trials-here.ts";
 
 refuseUnknownFlags(["--json", "--record"], { entry: import.meta.url, command: "npm run fleet:drift" });
 
@@ -47,8 +59,11 @@ export const FREEZE_RUN_PATH = "runs/fleet-freeze-last-run.json";
 /** The port every worker serves `/health` on (`a11y_port`; `lab-job.yml` asserts the same). */
 const WORKER_PORT = 8765;
 
-/** A difference as the record keeps it: `carried` is true when the box did not answer this hour and the difference is its last known one. */
-export type RecordedDifference = Difference & { carried: boolean; };
+/**
+ * A difference as the record keeps it: `carried` is true when the box did not answer this hour and the difference is its last known one, `since` is when this
+ * check first saw it, and `trial` is the ticket whose trial made it on purpose (absent on drift).
+ */
+export type RecordedDifference = Difference & { carried: boolean; since: string; trial?: string; };
 
 /** The daily freeze's last run, as `ansible/freeze.yml` wrote it, cut to what an announcement needs. */
 export type FreezeRun = {
@@ -59,7 +74,7 @@ export type FreezeRun = {
 
 export type DriftRecord = {
   checkedAt: string;
-  /** When the current run of differences began, or `null` when there is none. Carried from the previous record while the run lasts. */
+  /** When the current run of drift began, or `null` when there is none. Carried from the previous record while the run lasts. A trial's differences do not count. */
   firstSeenAt: string | null;
   /** What the manifest wants of every box, or `null` when it could not be read. */
   expected: ExpectedFleet | null;
@@ -83,6 +98,10 @@ export type DriftRecord = {
    * difference, and their last differences are carried. Empty when nothing was held.
    */
   skipped: Record<string, string>;
+  /** The boxes kept out of the fleet on purpose (`a11y_parked`). They were not asked, and are in no other list or count here. */
+  parked: string[];
+  /** Why a trial excused nothing on a box that differs, or why no trial could be read. Empty when every trial was honoured or there is none. */
+  trialRefusals: string[];
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -115,53 +134,83 @@ export function parseFreezeRun(text: string | null): FreezeRun | null {
   return freezeRunFrom(parsedOrUndefined(text));
 }
 
+/** One recorded difference, or none when it is not one. An entry from before `since` was kept is only known to be as old as its record. */
+function recordedDifferenceFrom(entry: Record<string, unknown>, checkedAt: string): RecordedDifference[] {
+  if (typeof entry.box !== "string" || typeof entry.wants !== "string" || !DRIFT_FIELDS.some((field) => field === entry.field)) return [];
+  return [{ box: entry.box, field: entry.field as RecordedDifference["field"], has: typeof entry.has === "string" ? entry.has : null, wants: entry.wants,
+    carried: entry.carried === true, since: typeof entry.since === "string" ? entry.since : checkedAt,
+    ...(typeof entry.trial === "string" ? { trial: entry.trial } : {}) }];
+}
+
 /** A previous record, or `null` when the file is missing or is not one. Only what carrying needs is checked. */
 export function parseDriftRecord(text: string | null): DriftRecord | null {
   const parsed = parsedOrUndefined(text);
   if (!isObject(parsed) || typeof parsed.checkedAt !== "string" || !Array.isArray(parsed.differences)) return null;
-  const differences = parsed.differences.filter(isObject).flatMap((entry): RecordedDifference[] =>
-    (typeof entry.box === "string" && DRIFT_FIELDS.some((field) => field === entry.field) && typeof entry.wants === "string"
-      ? [{ box: entry.box, field: entry.field as RecordedDifference["field"], has: typeof entry.has === "string" ? entry.has : null,
-        wants: entry.wants, carried: entry.carried === true }]
-      : []));
+  const { checkedAt } = parsed;
+  const differences = parsed.differences.filter(isObject).flatMap((entry) => recordedDifferenceFrom(entry, checkedAt));
   const expected = isObject(parsed.expected) && DRIFT_FIELDS.every((field) => typeof (parsed.expected as Record<string, unknown>)[field] === "string")
     ? parsed.expected as ExpectedFleet : null;
-  return { checkedAt: parsed.checkedAt, firstSeenAt: typeof parsed.firstSeenAt === "string" ? parsed.firstSeenAt : null, expected,
+  return { checkedAt, firstSeenAt: typeof parsed.firstSeenAt === "string" ? parsed.firstSeenAt : null, expected,
     unreadable: typeof parsed.unreadable === "string" ? parsed.unreadable : null,
     reachable: Number(parsed.reachable) || 0, total: Number(parsed.total) || 0, unreachable: stringList(parsed.unreachable), differences,
-    freeze: freezeRunFrom(parsed.freeze), carryLost: stringList(parsed.carryLost), skipped: stringMap(parsed.skipped) };
+    freeze: freezeRunFrom(parsed.freeze), carryLost: stringList(parsed.carryLost), skipped: stringMap(parsed.skipped),
+    parked: stringList(parsed.parked), trialRefusals: stringList(parsed.trialRefusals) };
 }
 
 const sameExpectation = (a: ExpectedFleet | null, b: ExpectedFleet | null): boolean =>
   a !== null && b !== null && DRIFT_FIELDS.every((field) => a[field] === b[field]);
+
+/** The differences no trial made: drift. */
+export const driftIn = (record: Pick<DriftRecord, "differences">): RecordedDifference[] => record.differences.filter(({ trial }) => trial === undefined);
+
+const isFailing = (record: Pick<DriftRecord, "differences" | "unreadable" | "carryLost">): boolean =>
+  driftIn(record).length > 0 || record.unreadable !== null || record.carryLost.length > 0;
+
+/**
+ * When each difference was first seen: the previous record's `since` while the box still differs in that field. A deploy moves a box's worker code, and with it
+ * the two fields a trial may change, so those start again when the code moves: a second trial's deploy would otherwise read as hours of drift until it is recorded.
+ */
+function sinceOf(difference: Difference, { current, expected, previous, checkedAt }: {
+  current: Difference[]; expected: ExpectedFleet | null; previous: DriftRecord | null; checkedAt: string;
+}): string {
+  const before = previous?.differences.find(({ box, field }) => box === difference.box && field === difference.field);
+  if (!previous || !before) return checkedAt;
+  if (!TRIAL_FIELDS.includes(difference.field)) return before.since;
+  const codeNow = workerCodeOf(difference.box, current, expected?.["Worker code"] ?? null);
+  const codeBefore = workerCodeOf(difference.box, previous.differences, previous.expected?.["Worker code"] ?? null);
+  return codeNow === codeBefore ? before.since : checkedAt;
+}
 
 /**
  * The record of one reading. Pure: the clock, the previous record and the freeze run are arguments.
  *
  * - `differences` are this reading's, plus the previous record's for a box that did not answer now (carried), when the manifest has not moved since: a
  *   difference against a manifest that was edited is a different fact, and the box is read again against the new one.
- * - `firstSeenAt` is the previous record's while both readings have a failure (a difference, or a manifest that cannot be read), and `now` when this one
+ * - `firstSeenAt` is the previous record's while both readings have a failure (drift, or a manifest that cannot be read), and `now` when this one
  *   begins a run; `null` when there is no failure.
+ * - `trials` marks what a trial made on purpose. A caller that gives none has nothing excused.
  */
-export function driftRecordOf({ drift, probes, previous, previousUnreadable = false, freeze, now }: {
-  drift: FleetDrift; probes: WorkerProbe[]; previous: DriftRecord | null; previousUnreadable?: boolean; freeze: FreezeRun | null; now: Date;
+export function driftRecordOf({ drift, probes, previous, previousUnreadable = false, freeze, trials = NO_TRIALS, now }: {
+  drift: FleetDrift; probes: WorkerProbe[]; previous: DriftRecord | null; previousUnreadable?: boolean; freeze: FreezeRun | null; trials?: TrialReading; now: Date;
 }): DriftRecord {
   const unreachable = probes.filter((probe) => !probe.reachable).map((probe) => inventoryName(probe.name))
     .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  const current: RecordedDifference[] = drift.differences.map((difference) => ({ ...difference, carried: false }));
-  const carried: RecordedDifference[] = previous !== null && sameExpectation(previous.expected, drift.expected)
-    ? previous.differences.filter(({ box }) => unreachable.includes(box)).map((difference) => ({ ...difference, carried: true }))
-    : [];
-  const differences = [...current, ...carried];
-  const carryLost = previousUnreadable ? unreachable : (previous?.carryLost ?? []).filter((box) => unreachable.includes(box));
-  const failing = differences.length > 0 || drift.unreadable !== null || carryLost.length > 0;
   const checkedAt = now.toISOString();
-  const previousFailing = previous !== null && (previous.differences.length > 0 || previous.unreadable !== null || previous.carryLost.length > 0);
+  const current: RecordedDifference[] = drift.differences.map((difference) => ({ ...difference, carried: false,
+    since: sinceOf(difference, { current: drift.differences, expected: drift.expected, previous, checkedAt }) }));
+  const carried: RecordedDifference[] = previous !== null && sameExpectation(previous.expected, drift.expected)
+    ? previous.differences.filter(({ box }) => unreachable.includes(box)).map(({ trial: _judgedAgain, ...difference }) => ({ ...difference, carried: true }))
+    : [];
+  const { differences, refusals } = excuseTrials({ differences: [...current, ...carried], manifestCode: drift.expected?.["Worker code"] ?? null, reading: trials, now: now.getTime() });
+  const carryLost = previousUnreadable ? unreachable : (previous?.carryLost ?? []).filter((box) => unreachable.includes(box));
+  const failing = isFailing({ differences, unreadable: drift.unreadable, carryLost });
+  const previousFailing = previous !== null && isFailing(previous);
   return {
     checkedAt,
     firstSeenAt: !failing ? null : (previousFailing && previous.firstSeenAt !== null ? previous.firstSeenAt : checkedAt),
     expected: drift.expected, unreadable: drift.unreadable,
     reachable: probes.length - unreachable.length, total: probes.length, unreachable, differences, freeze, carryLost, skipped: {},
+    parked: [], trialRefusals: refusals,
   };
 }
 
@@ -172,10 +221,21 @@ export function driftRecordOf({ drift, probes, previous, previousUnreadable = fa
  */
 export const DRIFT_EXIT = Object.freeze({ ON_MANIFEST: 0, DIFFERS: 3, NOTHING_ANSWERED: 4 });
 
-export function driftExitCode(record: DriftRecord): number {
+/** The drift that has lasted `minAgeMs` at the reading's own time; 0 is all of it. */
+const driftAged = (record: DriftRecord, minAgeMs: number): RecordedDifference[] =>
+  driftIn(record).filter(({ since }) => Date.parse(record.checkedAt) - Date.parse(since) >= minAgeMs);
+
+/** `minAgeMs` is how long a difference must have lasted to fail the check: `OFF_BUILD_OVERDUE_MS` for the hourly unit, and nothing for a person or `fleet:patch`. */
+export function driftExitCode(record: DriftRecord, { minAgeMs = 0 }: { minAgeMs?: number } = {}): number {
   // A manifest that cannot be read is a failure however many boxes answered: with every box asleep it must not read as a quiet night.
-  if (record.unreadable !== null || record.differences.length > 0 || record.carryLost.length > 0) return DRIFT_EXIT.DIFFERS;
+  if (record.unreadable !== null || driftAged(record, minAgeMs).length > 0 || record.carryLost.length > 0) return DRIFT_EXIT.DIFFERS;
   return record.reachable === 0 ? DRIFT_EXIT.NOTHING_ANSWERED : DRIFT_EXIT.ON_MANIFEST;
+}
+
+/** The line that says why the unit passes while it names drift, or none: every difference is younger than the age that fails it. */
+export function youngDriftLines(record: DriftRecord, minAgeMs: number): string[] {
+  const young = driftIn(record).length - driftAged(record, minAgeMs).length;
+  return young === 0 ? [] : [`${young} difference(s) above began less than ${minAgeMs / 3_600_000} h ago and do not fail this check yet`];
 }
 
 /** What the daily freeze's last run put back and could not reach or hold, one line each; none when it has not run on this host. */
@@ -194,6 +254,7 @@ function freezeLines(freeze: FreezeRun | null): string[] {
 /** The boxes this reading did not get an answer from, and why: held by a lease, silent, or all of them. */
 function unreadLines(record: DriftRecord): string[] {
   const lines: string[] = [];
+  if (record.parked.length > 0) lines.push(`parked, so not read: ${record.parked.join(", ")}`);
   const skipped = Object.entries(record.skipped).map(([box, why]) => `${box} (${why})`);
   if (skipped.length > 0) lines.push(`not read this time (a lease held the box; its last differences are carried): ${skipped.join(", ")}`);
   const silent = record.unreachable.filter((box) => !(box in record.skipped));
@@ -204,14 +265,17 @@ function unreadLines(record: DriftRecord): string[] {
   return lines;
 }
 
-/** The lines a person reads, one per fact. A carried difference says so: the box did not answer this hour. */
+/** One difference: the drift line, or the trial's own words for one a trial made. A carried one says so: the box did not answer this hour. */
+function differenceLine({ box, field, has, wants, carried, trial }: RecordedDifference): string {
+  const reads = `${box} ${field} ${has === null ? "unreported" : `has ${has}`}, the manifest wants ${wants}`;
+  return `${trial === undefined ? "fleet OFF THE MANIFEST" : `on trial for ${trial}, not drift`} — ${reads}${carried ? " (last read; the box did not answer this time)" : ""}`;
+}
+
+/** The lines a person reads, one per fact. */
 export function driftLines(record: DriftRecord): string[] {
   const lines: string[] = [];
   if (record.unreadable !== null) lines.push(`fleet OFF THE MANIFEST — cannot compare ${record.reachable} reachable box(es): ${record.unreadable}`);
-  for (const { box, field, has, wants, carried } of record.differences) {
-    lines.push(`fleet OFF THE MANIFEST — ${box} ${field} ${has === null ? "unreported" : `has ${has}`}, the manifest wants ${wants}`
-      + (carried ? " (last read; the box did not answer this time)" : ""));
-  }
+  lines.push(...record.differences.map(differenceLine), ...record.trialRefusals);
   if (record.carryLost.length > 0) {
     lines.push(`fleet CANNOT VOUCH — the previous record could not be read, so what ${record.carryLost.join(", ")} last read as is lost: they did not answer and are not known to be on the manifest`);
   }
@@ -309,12 +373,14 @@ const heldProbe = (worker: Worker, why: string): WorkerProbe => ({ ...worker, re
  * never queues, and lets it go at the end. A person's `fleet:drift` passes none. A read is safe beside a capture: it sends only `GET /health` and
  * `GET /progress` (`probeWorker`), the same two the job runner and auto-off send mid-capture on every tick, and the worker's `busy` flag exists to answer
  * them. A box under `maintain` (the daily freeze, a shutdown) is not asked this hour: it is recorded as unread, with who held it, and its last differences
- * are carried. `unbooked` is why no lease was taken when the ledger could not be read or locked: the boxes are then read anyway.
+ * are carried. A parked box is not asked, leased or counted: it is named in `parked` (A11-835). `unbooked` is why no lease was taken when the ledger could not be read or locked: the boxes are then read anyway.
  */
-export async function bookedReading({ workers, ledger, deps = {}, previous, freeze, now }: {
-  workers: Worker[]; ledger: LeaseLedger | null; deps?: Omit<ReadDeps, "workers">; freeze: FreezeRun | null; now: Date;
+export async function bookedReading({ workers: declared, ledger, deps = {}, previous, freeze, trials, now }: {
+  workers: (Worker & { parked?: Parked })[]; ledger: LeaseLedger | null; deps?: Omit<ReadDeps, "workers">; freeze: FreezeRun | null; trials?: TrialReading; now: Date;
   previous: ReturnType<typeof previousRecordOf>;
 }): Promise<{ record: DriftRecord; unbooked: string | null; }> {
+  const { usable: workers } = leaveOutParked(declared);
+  const parked = declared.filter((worker) => worker.parked).map(({ name }) => inventoryName(name));
   const booking = ledger === null ? null
     : bookReads(ledger, { id: `fleet-drift:${process.pid}`, holder: `fleet-drift:${now.toISOString()}`, label: "a11y-fleet-drift", boxes: workers.map(({ name }) => inventoryName(name)) });
   const skipped = booking?.skipped ?? {};
@@ -322,8 +388,8 @@ export async function bookedReading({ workers, ledger, deps = {}, previous, free
     const held = workers.filter(({ name }) => inventoryName(name) in skipped);
     const { drift, probes } = await readFleetDrift({ ...deps, workers: () => workers.filter((worker) => !held.includes(worker)) });
     const unread = held.map((worker) => heldProbe(worker, skipped[inventoryName(worker.name)] ?? ""));
-    const record = driftRecordOf({ drift, probes: [...probes, ...unread], ...previous, freeze, now });
-    return { record: { ...record, skipped }, unbooked: booking?.unbooked ?? null };
+    const record = driftRecordOf({ drift, probes: [...probes, ...unread], ...previous, freeze, trials, now });
+    return { record: { ...record, skipped, parked }, unbooked: booking?.unbooked ?? null };
   } finally {
     booking?.release();
   }
@@ -331,13 +397,15 @@ export async function bookedReading({ workers, ledger, deps = {}, previous, free
 
 async function main() {
   const recording = process.argv.includes("--record");
+  const minAgeMs = recording ? OFF_BUILD_OVERDUE_MS : 0;
   const { record, unbooked } = await bookedReading({ workers: workersToRead(), previous: readPreviousRecord(FLEET_DRIFT_PATH), now: new Date(),
-    ledger: recording ? ledgerOnThisHost((line) => process.stderr.write(`fleet-drift: ${line}\n`)) : null, freeze: parseFreezeRun(readOrNull(FREEZE_RUN_PATH)) });
+    ledger: recording ? ledgerOnThisHost((line) => process.stderr.write(`fleet-drift: ${line}\n`)) : null, freeze: parseFreezeRun(readOrNull(FREEZE_RUN_PATH)),
+    trials: trialReadingHere() });
   if (unbooked !== null) process.stderr.write(`fleet-drift: no read lease was taken (${unbooked}); the boxes were read without one\n`);
   if (recording) writeDriftRecord(FLEET_DRIFT_PATH, record);
   if (process.argv.includes("--json")) process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
-  else for (const line of driftLines(record)) process.stdout.write(`${line}\n`);
-  process.exitCode = driftExitCode(record);
+  else for (const line of [...driftLines(record), ...youngDriftLines(record, minAgeMs)]) process.stdout.write(`${line}\n`);
+  process.exitCode = driftExitCode(record, { minAgeMs });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();

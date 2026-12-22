@@ -21,7 +21,7 @@ import {
 } from "./fleet-watch.ts";
 import { fleetConsistency } from "./worker-fleet-carried.ts";
 import { controlUnitDrift } from "./control-unit-drift.ts";
-import { NO_INCIDENT_TICK } from "./fleet-build-incident.ts";
+import { NO_INCIDENT_TICK, buildSpread, reconcileIncident } from "./fleet-build-incident.ts";
 import { parseFleetLock } from "./fleet-lock.ts";
 
 export type FleetRow = {name: string, state: string, readiness?: {reason?: string|null}|null};
@@ -976,6 +976,30 @@ test("A11-205: the drift mirror is `{ readAt, record }`, the record verbatim, at
   assert.equal(out.writes[0].path, FLEET_DRIFT_MIRROR_PATH);
   assert.deepEqual(JSON.parse(out.writes[0].data), { readAt: 1_700_000_000_000, record: JSON.parse(DRIFT_RECORD) });
   assert.doesNotMatch(out.writes[0].data, /https?:\/\/|\b\d{1,3}(\.\d{1,3}){3}\b/, "names only: no address reaches the agents host");
+});
+
+test("A11-835: the mirror leaves out a difference a trial made, and keeps the rest of the record", () => {
+  const out = recordingWrite();
+  const record = JSON.parse(DRIFT_RECORD);
+  const onTrial = { box: "a11y-worker-16", field: "Worker code", has: "a", wants: "b", carried: false, trial: "A11-813" };
+  mirrorFleetDriftRecord(JSON.stringify({ ...record, differences: [...record.differences, onTrial] }), { readAt: 5, write: out.write });
+  assert.deepEqual(JSON.parse(out.writes[0].data).record, record);
+});
+
+test("A11-835: a parked box is left out of the build incident's reading, so the incident closes on the boxes that work", async () => {
+  const closed: number[] = [];
+  const incident = { number: 9001, createdAt: "2026-12-21T00:00:00Z", target: "b", laggards: [] };
+  const tick = async (parked: { box: string }[]) => {
+    const rows = [{ ...boxRow(2), url: "http://two" }, { ...boxRow(3), url: "http://three", state: "unreachable" }];
+    await offFleetRun(memoryStore(), { buildIncident: (status) => {
+      reconcileIncident(buildSpread(status), { listOpen: () => [incident], file: () => "", close: (issue) => { closed.push(issue); }, patch: undefined as never });
+      return NO_INCIDENT_TICK;
+    } })({ rows, windowsBuilds: { "http://two": "b" }, parked } as never, 1_000);
+  };
+  await tick([]);
+  assert.deepEqual(closed, [], "negative control: a silent box that is not parked holds it open");
+  await tick([{ box: "a11y-worker-3" }]);
+  assert.deepEqual(closed, [9001]);
 });
 
 test("A11-205: a read that succeeded is mirrored; a read that threw, or a record that is not JSON, writes NOTHING, so the mirror ages", () => {

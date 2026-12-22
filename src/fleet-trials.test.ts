@@ -5,8 +5,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
-import type { OwnerJob, TrialRecord } from "./fleet-trials.ts";
+import { NO_TRIALS, TRIAL_MAX_MS, boxesOnTrial, excuseTrials, overdueWithoutTrials, afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
+import type { OwnerJob, TrialReading, TrialRecord } from "./fleet-trials.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-19T12:00:00Z");
@@ -14,10 +14,10 @@ const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const record = (box: string, startedAt: string, owner = "A11-724"): TrialRecord => ({ box, owner, release: "@a11ign/screenreader-worker@0.19.0", code: "trialcode0019", core: "c".repeat(40), startedAt });
 
 test("records are written then read back, and a second trial on a box replaces its entry", () => {
-  const first = recordsForDeploy({ boxes: ["a11y-worker-12", "a11y-worker-2"], owner: "A11-724", release: "r@1.0.0", code: "x", core: "c".repeat(40), startedAt: ago(HOUR) });
+  const first = recordsForDeploy({ boxes: ["a11y-worker-12", "a11y-worker-2"], owner: "A11-724", release: "r@1.0.0", code: "x", core: "c".repeat(40), nvda: "2026.3.2", startedAt: ago(HOUR) });
   const read = parseTrials(JSON.stringify(first));
   assert.deepEqual(read, { records: first });
-  const second = withTrials(first, recordsForDeploy({ boxes: ["a11y-worker-12"], owner: "A11-731", release: "r@2.0.0", code: "y", core: "d".repeat(40), startedAt: ago(0) }));
+  const second = withTrials(first, recordsForDeploy({ boxes: ["a11y-worker-12"], owner: "A11-731", release: "r@2.0.0", code: "y", core: "d".repeat(40), nvda: null, startedAt: ago(0) }));
   assert.deepEqual(second.map((r) => [r.box, r.owner]), [["a11y-worker-2", "A11-724"], ["a11y-worker-12", "A11-731"]]);
 });
 
@@ -127,4 +127,67 @@ test("a put-back reads the trials file whole or fails: unreadable text is not no
   const after = putBackFromText(text, log);
   assert.ok(!("unreadable" in after));
   assert.deepEqual(after.cleared, ["w2"]);
+});
+
+// --- A11-835: what a trial excuses -------------------------------------------------------------------------------------------------------------
+
+const MANIFEST_CODE = "manifestcode";
+const differs = (field: string, has: string | null, box = "w2") => ({ box, field, has });
+const CODE = differs("Worker code", "trialcode0019");
+const NVDA = differs("NVDA", "2026.3.2");
+const young = (over: Partial<TrialRecord> = {}): TrialRecord => ({ ...record("w2", ago(HOUR)), nvda: "2026.3.2", ...over });
+const owners = (jobList: OwnerJob[] | null, ...records: TrialRecord[]): TrialReading => ({ trials: { records }, jobsOf: () => jobList });
+const judge = (differences: ReturnType<typeof differs>[], reading: TrialReading) => excuseTrials({ differences, manifestCode: MANIFEST_CODE, reading, now: NOW });
+const excusedFields = (differences: ReturnType<typeof differs>[], reading: TrialReading) => judge(differences, reading).differences.filter(({ trial }) => trial).map(({ field }) => field);
+
+test("A11-835: an owned trial excuses its worker code and its NVDA, by its owner's key", () => {
+  assert.deepEqual(judge([CODE, NVDA], owners([], young())), { differences: [{ ...CODE, trial: "A11-724" }, { ...NVDA, trial: "A11-724" }], refusals: [] });
+  assert.deepEqual(excusedFields([CODE, NVDA], NO_TRIALS), [], "negative control: no trial excuses nothing");
+  assert.deepEqual(excusedFields([{ ...CODE, box: "w3" }], owners([], young())), [], "nor does another box's trial");
+});
+
+const NOT_EXCUSED: [string, ReturnType<typeof differs>[], TrialReading, string[], RegExp | null][] = [
+  ["a third field", [CODE, differs("Edge", "157")], owners([], young()), ["Worker code"], null],
+  ["another NVDA than the trial named", [CODE, differs("NVDA", "2025.1")], owners([], young()), ["Worker code"], null],
+  ["an NVDA the box does not report", [CODE, differs("NVDA", null)], owners([], young()), ["Worker code"], null],
+  ["an NVDA when the trial named none", [CODE, NVDA], owners([], young({ nvda: null })), ["Worker code"], null],
+  ["another worker code", [differs("Worker code", "other"), NVDA], owners([], young()), [], /serves worker code other, not the trial's trialcode0019/],
+  ["a box back on the manifest's code", [NVDA], owners([], young()), [], /serves worker code manifestcode/],
+  ["no live owner", [CODE, NVDA], owners([{ state: "done", finishedAt: ago(3 * HOUR) }], young({ startedAt: ago(9 * HOUR) })), [], /A11-724 has had no fleet job for more than 2 h/],
+  ["48 h, with the owner's job still running", [CODE, NVDA], owners([{ state: "running" }], young({ startedAt: ago(TRIAL_MAX_MS) })), [], /more than 48 h ago/],
+  ["jobs that cannot be read", [CODE, NVDA], owners(null, young()), [], /fleet jobs of A11-724 could not be read/],
+  ["a trial file that cannot be read", [CODE, NVDA], { trials: { unreadable: "not JSON" }, jobsOf: () => [] }, [], /^no trial is excused: not JSON$/],
+];
+for (const [name, differences, reading, excused, why] of NOT_EXCUSED) {
+  test(`A11-835: drift, not trial: ${name}`, () => {
+    assert.deepEqual(excusedFields(differences, reading), excused);
+    const { refusals } = judge(differences, reading);
+    if (why === null) assert.deepEqual(refusals, []);
+    else assert.match(refusals.join("\n"), why);
+  });
+}
+
+test("A11-835: a trial just under 48 h with a running job is still excused", () => {
+  assert.deepEqual(excusedFields([CODE], owners([{ state: "running" }], young({ startedAt: ago(TRIAL_MAX_MS - 1) }))), ["Worker code"]);
+});
+
+test("A11-835: a record from before `nvda` is read, and excuses whatever NVDA its box has; a damaged `nvda` is unreadable", () => {
+  const old = parseTrials(JSON.stringify([record("w2", ago(HOUR))]));
+  assert.ok("records" in old);
+  assert.deepEqual(excusedFields([CODE, differs("NVDA", "2025.1")], { trials: old, jobsOf: () => [] }), ["Worker code", "NVDA"]);
+  assert.ok("records" in parseTrials(JSON.stringify([young({ nvda: null })])));
+  assert.ok("unreadable" in parseTrials(JSON.stringify([{ ...young(), nvda: 2026 }])));
+});
+
+test("A11-835: a box is on trial only when every difference is the trial's; its off-build item goes and an unreachable one stays", () => {
+  const judged = [{ box: "w2", trial: "A11-724" }, { box: "w3", trial: "A11-724" }, { box: "w3" }];
+  assert.deepEqual(boxesOnTrial(judged), ["w2"]);
+  const overdue = [{ box: "w2", kind: "off-build" }, { box: "w2", kind: "unreachable" }, { box: "w3", kind: "off-build" }];
+  assert.deepEqual(overdueWithoutTrials(overdue, ["w2"]), overdue.slice(1));
+});
+
+test("A11-835: the TRIAL line says when a trial is too old to excuse its box", () => {
+  const lineAt = (ms: number) => trialLines(trialStatuses({ records: [record("w2", ago(ms))], jobsOf: () => [{ state: "running" }], now: NOW }), NOW)[0]!;
+  assert.match(lineAt(TRIAL_MAX_MS), /^TRIAL w2: .*\(older than 48 h: its box counts as off the manifest\)$/);
+  assert.doesNotMatch(lineAt(TRIAL_MAX_MS - 1), /older than/);
 });

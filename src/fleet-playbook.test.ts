@@ -29,7 +29,7 @@ import { validRef, guestCommitVars, startPlaybookUnit, moveControlPlane, install
   fleetHoldUntil, fleetHoldWorkers, fleetHoldReachesTarget, activeFleetHolds, allowHoldNumbers, sequenceHoldGate,
   fleetHoldReadRefusal, readFleetGatedIssues, readGateSnapshot,
   writeIdentityFor, overrideUnitParts, limitTouches, identityStepFailure, readLocalProtocol, guardProtocolChange,
-  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart, trialFlagsRefusal, trialAsked, trialExtraVars }
+  lockTakeStep, lockEndStep, ANSIBLE_ON_THE_PLANE, planeUnitStart, trialFlagsRefusal, trialAsked, trialExtraVars, trialRecordsOf }
   from "./fleet-playbook.ts";
 import { FLEET_LOCK_PLAYBOOKS, FLEET_LOCK_PATH, LOCK_GRACE_MINUTES, LOCK_GRACE_MS, takeFleetLock, expireFleetLock } from "./fleet-lock.ts";
 import { installedLayersRead, layersFrom, manifestOf } from "./layer-checkouts.ts";
@@ -2466,4 +2466,11 @@ test("A11-813: a trial deploy installs its NVDA through the role's nvda.yml befo
   const role = readFileSync(new URL("../ansible/roles/worker/tasks/nvda.yml", import.meta.url), "utf8");
   assert.match(role, /worker_nvda_wanted: "\{\{ a11y_trial_nvda \| default\(worker_fleet_pins\.nvda\.version\) \}\}"/);
   assert.match(role, /version: "\{\{ worker_nvda_wanted \}\}"/);
+});
+
+test("A11-835: a trial's records carry the NVDA it named, and null when it named none", () => {
+  const trial = { package: "@a11ign/screenreader-worker", version: "0.26.0", code: "5936b67530156a24", core: TRIAL_CORE };
+  const on = { boxes: ["a11y-worker-6"], owner: "A11-813", startedAt: "2026-12-22T10:44:52.714Z" };
+  assert.deepEqual(trialRecordsOf({ ...trial, nvda: "2026.3.2" }, on), [{ box: "a11y-worker-6", owner: "A11-813", release: "@a11ign/screenreader-worker@0.26.0", code: trial.code, core: TRIAL_CORE, nvda: "2026.3.2", startedAt: on.startedAt }]);
+  assert.equal(trialRecordsOf(trial, on)[0]?.nvda, null);
 });

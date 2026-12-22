@@ -9,8 +9,12 @@
  *
  * Ownership is read from fleet job activity under the owner's ticket key, because the control plane cannot read the tracker. A trial is OWNED while any of:
  * it started less than `OWNER_GRACE_MS` ago, the owner has a job queued or running, or the owner had a job end less than `OWNER_GRACE_MS` ago.
+ *
+ * WHAT A TRIAL EXCUSES (A11-835): a box on an owned trial differs from the manifest on purpose, so the difference its trial made is reported as the trial and
+ * not as drift (`excuseTrials`). Only that difference, only while the trial is owned, and for at most `TRIAL_MAX_MS`.
  */
 
+import { NVDA_FIELD, WORKER_CODE_FIELD } from "./fleet-jobs/trial.ts";
 import { trialOutcome } from "./fleet-jobs/trial-recap.ts";
 
 export const TRIALS_DIR = "/var/lib/a11y-fleet-trials";
@@ -19,7 +23,17 @@ export const TRIALS_PATH = `${TRIALS_DIR}/trials.json`;
 /** How long a trial stays owned after its start or after its owner's last job ended, and how long it then stays unowned before `fleet:status` calls it orphaned. */
 export const OWNER_GRACE_MS = 2 * 60 * 60 * 1000;
 
-export type TrialRecord = { box: string; owner: string; release: string; code: string; core: string; startedAt: string };
+/** How long a trial may excuse a box, however busy its owner is. A new trial deploy writes a new record, and starts this again. */
+export const TRIAL_MAX_MS = 48 * 60 * 60 * 1000;
+
+export type TrialRecord = {
+  box: string; owner: string; release: string; code: string; core: string; startedAt: string;
+  /** The NVDA version `--trial-nvda` named, `null` when the trial named none. Absent on a record from before A11-835, which cannot say. */
+  nvda?: string | null;
+};
+
+/** The trial file as read: its records, or why it could not be read. */
+export type TrialsRead = { records: TrialRecord[] } | { unreadable: string };
 
 /** The fields of a job `fleet job list --label <owner>` gives that ownership reads. */
 export type OwnerJob = { state: string; submittedAt?: string | null; finishedAt?: string | null };
@@ -36,11 +50,12 @@ export type Ownership = {
 const isRecord = (value: unknown): value is TrialRecord => {
   if (typeof value !== "object" || value === null) return false;
   const r = value as Record<string, unknown>;
-  return ["box", "owner", "release", "code", "core", "startedAt"].every((key) => typeof r[key] === "string" && r[key] !== "") && !Number.isNaN(Date.parse(r.startedAt as string));
+  const nvdaIsWhole = r.nvda === undefined || r.nvda === null || (typeof r.nvda === "string" && r.nvda !== "");
+  return nvdaIsWhole && ["box", "owner", "release", "code", "core", "startedAt"].every((key) => typeof r[key] === "string" && r[key] !== "") && !Number.isNaN(Date.parse(r.startedAt as string));
 };
 
 /** The records a file holds. An absent file is none; text that is not a list of whole records is `unreadable`, never read as none. */
-export function parseTrials(text: string): { records: TrialRecord[] } | { unreadable: string } {
+export function parseTrials(text: string): TrialsRead {
   if (text.trim() === "") return { records: [] };
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch (error) { return { unreadable: `${TRIALS_PATH} is not JSON (${(error as Error).message})` }; }
@@ -102,6 +117,77 @@ export function trialStatuses({ records, jobsOf, now }: { records: TrialRecord[]
   });
 }
 
+/** What excusing needs: the trial file, and each owner's fleet jobs (null when they could not be read). */
+export type TrialReading = { trials: TrialsRead; jobsOf: (owner: string) => OwnerJob[] | null };
+
+/** A reader that was given no trial records: it excuses nothing. */
+export const NO_TRIALS: TrialReading = { trials: { records: [] }, jobsOf: () => null };
+
+/** A box's difference from the manifest, cut to what excusing reads. */
+type TrialDifference = { box: string; field: string; has: string | null };
+
+/** The two fields a trial may change on a box (`trialBoxRefusal` holds a trial's own jobs to the same two). */
+export const TRIAL_FIELDS: readonly string[] = [WORKER_CODE_FIELD, NVDA_FIELD];
+
+/** The worker code a box serves, told from its differences: a box that does not differ in it serves the manifest's. */
+export function workerCodeOf(box: string, differences: TrialDifference[], manifestCode: string | null): string | null {
+  const difference = differences.find((entry) => entry.box === box && entry.field === WORKER_CODE_FIELD);
+  return difference ? difference.has : manifestCode;
+}
+
+/** Why this trial excuses nothing on its box, or null when it may: the box runs its release, it is young enough, and somebody owns it. */
+function trialRefusal({ record, code, jobsOf, now }: { record: TrialRecord; code: string | null; jobsOf: TrialReading["jobsOf"]; now: number }): string | null {
+  if (code !== record.code) return `the box serves worker code ${code ?? "unreported"}, not the trial's ${record.code}`;
+  if (now - Date.parse(record.startedAt) >= TRIAL_MAX_MS) return `it started ${record.startedAt}, more than ${TRIAL_MAX_MS / 3_600_000} h ago`;
+  const { owned, unownedSince } = ownershipOf({ record, jobs: jobsOf(record.owner), now });
+  if (owned === null) return `the fleet jobs of ${record.owner} could not be read`;
+  return owned ? null : `${record.owner} has had no fleet job for more than 2 h (unowned since ${unownedSince})`;
+}
+
+/** Whether a trial that may excuse its box made THIS difference. A record from before `nvda` was kept cannot name its NVDA, so any value passes; `TRIAL_MAX_MS` ends that. */
+function madeByTrial(record: TrialRecord, { field, has }: TrialDifference): boolean {
+  if (field === WORKER_CODE_FIELD) return true;
+  return field === NVDA_FIELD && (record.nvda === undefined || (record.nvda !== null && has === record.nvda));
+}
+
+export type Excused<T> = {
+  /** Every difference given, in order; one that a trial made carries the trial's owner in `trial`. */
+  differences: (T & { trial?: string })[];
+  /** One line per trial that did not excuse its differing box, or the one reason nothing could be excused. */
+  refusals: string[];
+};
+
+/** Mark the differences that a trial made on purpose (A11-835). What cannot be read excuses nothing, and says so. PURE. */
+export function excuseTrials<T extends TrialDifference>({ differences, manifestCode, reading, now }: {
+  differences: T[]; manifestCode: string | null; reading: TrialReading; now: number;
+}): Excused<T> {
+  const { trials, jobsOf } = reading;
+  if (differences.length === 0) return { differences, refusals: [] };
+  if ("unreadable" in trials) return { differences, refusals: [`no trial is excused: ${trials.unreadable}`] };
+  const refusals: string[] = [];
+  const excusing = new Map<string, TrialRecord>();
+  for (const record of trials.records.filter(({ box }) => differences.some((difference) => difference.box === box))) {
+    const refusal = trialRefusal({ record, code: workerCodeOf(record.box, differences, manifestCode), jobsOf, now });
+    if (refusal === null) excusing.set(record.box, record);
+    else refusals.push(`the trial of ${record.owner} on ${record.box} excuses nothing: ${refusal}`);
+  }
+  return { refusals, differences: differences.map((difference) => {
+    const record = excusing.get(difference.box);
+    return record && madeByTrial(record, difference) ? { ...difference, trial: record.owner } : difference;
+  }) };
+}
+
+/** The boxes whose every difference a trial made: on trial, and not off the build. */
+export function boxesOnTrial(differences: { box: string; trial?: string }[]): string[] {
+  const drifting = new Set(differences.filter(({ trial }) => trial === undefined).map(({ box }) => box));
+  return [...new Set(differences.map(({ box }) => box))].filter((box) => !drifting.has(box));
+}
+
+/** The overdue boxes less those off the build for a trial; a silent one stays. The sweep's record keeps their time, so a box whose trial lapses is overdue at once. */
+export function overdueWithoutTrials<T extends { box: string; kind: string }>(overdue: T[], onTrial: string[]): T[] {
+  return overdue.filter(({ box, kind }) => kind !== "off-build" || !onTrial.includes(box));
+}
+
 const hours = (ms: number): string => {
   const minutes = Math.round(ms / 60_000);
   return minutes >= 120 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
@@ -113,14 +199,18 @@ export function trialLines(statuses: TrialStatus[], now: number): string[] {
     if (status.orphaned) {
       return `TRIAL ORPHANED ${status.box}: ${status.owner} has had no fleet job for ${hours(now - Date.parse(status.lastSeen!))}; put it back with pnpm run fleet:deploy`;
     }
-    const note = status.owned === null ? " (owner unread: the fleet job service could not be asked)" : status.owned ? "" : " (unowned)";
+    const tooOld = now - Date.parse(status.startedAt) >= TRIAL_MAX_MS ? ` (older than ${TRIAL_MAX_MS / 3_600_000} h: its box counts as off the manifest)` : "";
+    const note = `${status.owned === null ? " (owner unread: the fleet job service could not be asked)" : status.owned ? "" : " (unowned)"}${tooOld}`;
     return `TRIAL ${status.box}: ${status.release} for ${status.owner} since ${status.startedAt}${note}`;
   });
 }
 
+/** What stands in for the trial lines when the file could not be read. */
+export const trialsUnreadLine = (why: string): string => `TRIAL records unread: ${why}`;
+
 /** The records one trial deploy writes: one per box that took the release. */
-export function recordsForDeploy({ boxes, owner, release, code, core, startedAt }: { boxes: string[]; owner: string; release: string; code: string; core: string; startedAt: string }): TrialRecord[] {
-  return boxes.map((box) => ({ box, owner, release, code, core, startedAt }));
+export function recordsForDeploy({ boxes, ...trial }: { boxes: string[] } & Omit<TrialRecord, "box" | "nvda"> & { nvda: string | null }): TrialRecord[] {
+  return boxes.map((box) => ({ box, ...trial }));
 }
 
 /**
