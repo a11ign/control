@@ -58,6 +58,9 @@ def main():
     same = os.path.exists(dest) and filecmp.cmp(src, dest, shallow=False)
     if not same:
         shutil.copyfile(src, dest)
+        if dest.endswith('.zip') and os.path.exists(os.path.join(os.environ['HOME'], 'damage-the-copy')):
+            with open(dest, 'ab') as damaged:
+                damaged.write(b'x')
     m.exit_json(changed=not same)
 
 main()
@@ -137,7 +140,7 @@ async function fixture({ busy = false }: FixtureOptions = {}) {
     rmSync(root, { recursive: true, force: true });
   };
   const workerStarts = () => (existsSync(join(root, "win_shell.log")) ? readFileSync(join(root, "win_shell.log"), "utf8").split("Start-ScheduledTask").length - 1 : 0);
-  return { run, installed, profile, fetched, build, pin, workerStarts, close };
+  return { run, installed, profile, fetched, build, pin, workerStarts, damageCopies: () => writeFileSync(join(root, "damage-the-copy"), ""), close };
 }
 
 const ONE_BOX = ["--limit", "box-a"];
@@ -165,7 +168,7 @@ test("the pin names one run's artifact and both hashes", () => {
 });
 
 playTest("the whole fleet and a host that is no worker are refused, and nothing is installed", async (fleet) => {
-  for (const args of [[], ["--limit", "a11y_workers"], ["--limit", "box-a,box-b"], ["--limit", "plane"], ["--limit", "box-a,plane"]]) {
+  for (const args of [[], ["--limit", "a11y_workers"], ["--limit", "box-a,box-b"], ["--limit", "plane"], ["--limit", "box-a,plane"], [...ONE_BOX, "-e", "own_nvda_state=gone"]]) {
     const refused = await fleet.run(...args);
     assert.notEqual(refused.status, 0, JSON.stringify(args));
     assert.match(refused.output, /needs `--limit=<some workers, not all>`/, JSON.stringify(args));
@@ -222,6 +225,14 @@ playTest("it installs the build whole, changes nothing the second time, repairs 
   for (const name of ["own-nvda", "own-nvda-state", "own-nvda.files.sha256"]) assert.equal(existsSync(join(home, name)), false, name);
   const gone = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
   assert.match(gone.output, /box-a +: ok=\d+ +changed=0 /);
+});
+
+playTest("an archive that arrives on the box changed is never unpacked", async (fleet) => {
+  fleet.damageCopies();
+  const refused = await fleet.run(...ONE_BOX);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.output, /the archive on this box has sha256 [0-9A-F]{64}, not [0-9a-f]{64}; nothing was unpacked/);
+  assert.equal(existsSync(fleet.installed), false);
 });
 
 playTest("an archive that does not hold what the file list says never takes the place of the install", async (fleet) => {
