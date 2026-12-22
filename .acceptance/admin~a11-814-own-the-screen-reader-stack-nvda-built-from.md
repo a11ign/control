@@ -1,15 +1,12 @@
-# A play puts our NVDA on named boxes, and takes it off (A11-814, step 7 of 13)
+# The pinned build of our NVDA moves to the one that sends the queued strings (A11-814, pass 2 of step 8)
 
-`ansible/own-nvda.yml` installs one pinned build of our NVDA (`ansible/files/own-nvda.json`) beside guidepup's on the workers `--limit` names, or removes it.
-It refuses the whole fleet, a limit naming a host that is no worker, a busy worker and a build that is not the pinned one; it checks the archive's hash before
-unpacking and every file after. An NVDA of ours that an idle worker still runs is ended by PID and the worker restarted.
-
-The test runs the play whole with ansible against two fake boxes, with `win_powershell`, `win_copy` and `win_shell` stood in; the PowerShell is the play's own,
-run under `pwsh`. It needs `ansible-playbook` and `pwsh`, and says it skipped without them. **It has not run on a Windows box** (see the pull request).
+`ansible/files/own-nvda.json` names run 51164134896 (commit `562b2a9`) in place of run 51092998004. The worker from v0.27.1 on refuses the older build as
+`own-nvda-build-outdated`, because its add-on sends no `strings`. Both sha256 values were computed from that run's downloaded artifact. Nothing on the fleet changes
+until `own-nvda.yml` is run.
 
 Acceptance:
 
 ```bash
 node --test src/own-nvda-play.test.ts
-ansible-playbook -i ansible/inventory.example.yml --syntax-check ansible/own-nvda.yml
+node -e 'const p=require("./ansible/files/own-nvda.json"); if(p.runId!==51164134896||!p.commit.startsWith("562b2a9")) process.exit(1)'
 ```
