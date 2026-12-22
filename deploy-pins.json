@@ -3,8 +3,8 @@
   "layers": {
     "nvda-worker": {
       "package": "@a11ign/screenreader-worker",
-      "version": "0.23.11",
-      "integrity": "sha512-6r/CqvwWLT5jX1GW/ryTgs/Q8C3rplV2LPuKeDMavock4WyvRVkbuiBUtFWaTgC9aRrvAXfFbRNWLht47SUqSA==",
+      "version": "0.26.0",
+      "integrity": "sha512-ynjElll6tMeaRUNIMMTceYpV52eVMc5JCEnIZmvmi6ddepALueswvPOSVakQWIVYt6HL5KrAC4uPg6FeKU3XqA==",
       "path": "packages/nvda-worker",
       "remote": "https://github.com/a11ign/screenreader-worker.git"
     },
@@ -18,7 +18,7 @@
   },
   "core": {
     "remote": "https://github.com/a11ign/a11ign.git",
-    "commit": "b5e32e5e0d357c6be06b9b059fcdd7928fa67140"
+    "commit": "2e6d58551b7df2a6a79cf5532c2c1a310448dbff"
   },
   "lab": {
     "path": "packages/lab",
@@ -44,7 +44,7 @@
     "msiSha256": "324d226c5ade08c2776645cfc2a7b12af9c08214abf18c6499410cd8ed92d1b3"
   },
   "nvda": {
-    "version": "2026.1.1"
+    "version": "2026.3.2"
   },
   "node": {
     "version": "v24.20.0",
