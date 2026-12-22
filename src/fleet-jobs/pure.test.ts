@@ -171,7 +171,7 @@ test("status shows progress per box, counts failed captures as ended, and names 
 test("a finished job states no estimate, and the manifest names its pages, boxes with their builds, versions, times and capture files", () => {
   const readings = { w2: { code: "c2", environment: { windowsBuild: "26300.1", browserVersion: "156.0", screenReaderVersion: "2026.1" }, policy: null },
     w3: { code: "c3", environment: { windowsBuild: "26300.2", browserVersion: "155.0", screenReaderVersion: "2026.1" }, policy: null } };
-  const captures = [{ ...entry("w2", 0, 5000, "done"), page: pages[0]!, file: "a.p1.json" }];
+  const captures = [{ ...entry("w2", 0, 5000, "done"), page: pages[0]!, file: "a.p1.json" }, { ...entry("w3", 0, 5000, "done"), page: pages[0]!, file: "a.p2.json" }];
   const state = running(captures, { state: "done", readings, finishedAt: "2026-10-25T09:05:00.000Z" });
   assert.equal(viewJob({ request: request(), state, cancelled: false, beat: null, now: 0 }).estimate, "ended");
   const manifest = buildManifest({ request: request({ freeze: { commit: "f".repeat(40), namedAt: "2026-10-24T00:00:00Z", objects: { a: 1 } } }), state, pins: { pins: { worker: "0.13.13" } } });
@@ -183,7 +183,7 @@ test("a finished job states no estimate, and the manifest names its pages, boxes
   assert.equal(manifest.agreement.consistent, false, "two boxes on different Edge versions are recorded as not agreeing");
   assert.ok(manifest.agreement.mismatches.some((line) => /browserVersion/i.test(line)), manifest.agreement.mismatches.join("|"));
   assert.ok(manifest.agreement.reportedOnly.some((line) => /windowsBuild/i.test(line)), "a Windows build split is recorded too");
-  assert.deepEqual(manifest.captures.map((c) => c.file), ["a.p1.json"]);
+  assert.deepEqual(manifest.captures.map((c) => c.file), ["a.p1.json", "a.p2.json"]);
   assert.ok(!JSON.stringify(manifest).includes("127.0.0.1"), "boxes are named, never addressed");
 });
 
