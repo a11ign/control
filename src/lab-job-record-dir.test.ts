@@ -43,8 +43,8 @@ test("no source spells the old record folder", () => {
 });
 
 test("run-job.yml asks atomaut before the directory is made, with the ticket's settings", () => {
-  const { name: _name, ...ask } = RUN_JOB[ASK];
-  assert.deepEqual(ask, {
+  assert.deepEqual(RUN_JOB[ASK], {
+    name: "Ask atomaut where job records go: {{ job_name }}",
     when: "row is defined", delegate_to: "localhost", become: false, run_once: true,
     "ansible.builtin.command": { argv: ["atomaut", "state:path", "lab-jobs"] },
     register: "lab_job_record_dir", changed_when: false, ignore_errors: true, timeout: 30,
