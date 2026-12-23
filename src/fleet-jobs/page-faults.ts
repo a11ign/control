@@ -14,6 +14,12 @@ export const PAGE_FAULT = {
   STRUCTURE_SWEEPS_SKIPPED: "structure-sweeps-skipped",
 } as const;
 
+/**
+ * A 5xx the runner hands to another box (A11-910): a window that is not the page's was in front, which another box may not have. Also held to the worker's
+ * codes by `scripts/page-fault-codes.test.ts`.
+ */
+export const HANDED_ON_FAULT = { FOREIGN_WINDOW: "foreign-window" } as const;
+
 /** The page's whatever else the answer says: the same page does it again on a fresh browser. */
 const ALWAYS_THE_PAGES: readonly unknown[] = [PAGE_FAULT.PAGE_JS_DIALOG, PAGE_FAULT.ENDED_ON_ERROR_PAGE];
 
@@ -43,3 +49,6 @@ export function causedByPage(body: unknown): boolean {
   if (fault === PAGE_FAULT.RENDERER_OVER_LIMIT) return measuredOverLimit(diagnostics);
   return ALWAYS_THE_PAGES.includes(fault);
 }
+
+/** Whether this answer body says a window that is not the page's was in front. PURE. */
+export const metForeignWindow = (body: unknown): boolean => fieldsOf(body).fault === HANDED_ON_FAULT.FOREIGN_WINDOW;

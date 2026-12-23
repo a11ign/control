@@ -1,7 +1,7 @@
 import { buildManifest, selfAgreementField } from "./manifest.ts";
 import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
-import { causedByPage } from "./page-faults.ts";
+import { HANDED_ON_FAULT, causedByPage, metForeignWindow } from "./page-faults.ts";
 import { passesRefusal, planCaptures, planCases, planFacts, reassign } from "./plan.ts";
 import type { Availability, BoxClaims } from "./claims.ts";
 import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
@@ -63,9 +63,10 @@ export { SKIPPED };
 /**
  * What a capture came to, as the box's own doing or the page's. `refused` (HTTP 429: the worker answers it only for "a capture is already in progress") and
  * `timed-out` (a client rejection before the hard deadline) say the box is busy or slow: the page is not lost. `box-failed` is a 5xx or no answer, but a
- * 5xx whose body says the page caused it is `page-failed` (`causedByPage`).
+ * 5xx whose body says the page caused it is `page-failed` (`causedByPage`), and one that says a foreign window was in front is `foreign-window`: the box's
+ * fault, and the page is given one more try, on another box when there is one.
  */
-export type Outcome = "done" | "page-failed" | "refused" | "timed-out" | "box-failed";
+export type Outcome = "done" | "page-failed" | "refused" | "timed-out" | "box-failed" | "foreign-window";
 
 const TIMEOUT_CODES: readonly string[] = ["ETIMEDOUT", "CAPTURE_LOST", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"];
 /** The capture client's own hard deadline: the one rejection that abandons a capture. */
@@ -79,23 +80,42 @@ export function outcomeOf(status: number, error?: { code?: unknown; message?: un
   }
   if (status >= 200 && status < 300) return "done";
   if (status === 429) return "refused";
+  if (status >= 500 && metForeignWindow(body)) return "foreign-window";
   return status === 0 || (status >= 500 && !causedByPage(body)) ? "box-failed" : "page-failed";
 }
 
 /** A box's count of consecutive faults after one capture. A page's failure neither adds to it nor resets it: it says nothing about the box. */
 function streakAfter(outcome: Outcome, before: number): number {
   if (outcome === "page-failed") return before;
-  return outcome === "box-failed" ? before + 1 : 0;
+  return outcome === "box-failed" || outcome === "foreign-window" ? before + 1 : 0;
 }
 
-/** Consecutive refusals or timeouts after which a box leaves its job. */
+/** Consecutive refusals, timeouts or foreign windows after which a box leaves its job. */
 const REFUSED_LIMIT = 2;
 
 type Run = {
   id: string; request: JobRequest; state: JobStateFile; boxes: Map<string, Box>; streak: Map<string, number>; released: Set<string>;
-  /** Consecutive refusals and timeouts per box. */
-  refusals: Map<string, number>;
+  /** Each box's consecutive refusals, timeouts and foreign windows. */
+  refusals: Map<string, Refusal[]>;
 };
+
+type Bounce = { outcome: "refused" | "timed-out" | "foreign-window"; reason: string };
+/** One of a box's consecutive refusals. A foreign window keeps its page. */
+type Refusal = { why: string; windowOn?: string };
+
+const WHY: Record<Bounce["outcome"], string> = { refused: "refused", "timed-out": "timed out before the deadline", "foreign-window": "a foreign window" };
+
+/** Whether this capture has already been handed on for a foreign window: it is only once. */
+const handedOnForWindow = (entry: CaptureEntry): boolean => (entry.bounces ?? []).some((b) => b.fault === HANDED_ON_FAULT.FOREIGN_WINDOW);
+
+/** Why a box with a row of these leaves its job. The last window is named: the box's `/health` says nothing of one. */
+function refusingReason(row: Refusal[], health: Health | null): string {
+  const windows = row.filter((refusal) => refusal.windowOn !== undefined);
+  const what = windows.length ? "refused, timed out or met a foreign window" : "refused or timed out";
+  const named = windows.length ? `; the last window: ${windows.at(-1)!.why}` : "";
+  const said = typeof health?.reason === "string" && health.reason ? health.reason : health ? "no reason given" : "no answer";
+  return `${row.length} captures in a row were ${what}; health: ${said}${named}`;
+}
 
 const leftTheFleet = (box: string, why: string): string => `${box} left the fleet: ${why}`;
 
@@ -631,21 +651,11 @@ export class Runner {
     if (isFactsJob(run.request)) return this.readOne(run, name, entry);
     const box = run.boxes.get(name)!;
     if (entry.note === RE_CAPTURED && !(await this.waitIdle(box, run.id))) entry.note = `${RE_CAPTURED}; the box still reported busy after ${Math.round(this.d.busyWaitMs / 1000)}s, so the capture was sent anyway`;
-    const hostname = new URL(box.url).hostname;
-    let status = 0;
-    let capture: unknown;
-    let rejection: Error | undefined;
-    try {
-      const result = await this.d.capture(box, this.bodyFor(run, entry));
-      status = result.status;
-      capture = result.json ?? { error: (result.text ?? "").slice(0, 300) };
-    } catch (error) {
-      rejection = error as Error;
-      // A connection that fails is a record too, and it names the worker, never its address.
-      capture = { error: `${name}: ${String(rejection.message).replaceAll(hostname, name)}` };
-    }
+    const { status, capture, rejection } = await this.send(box, this.bodyFor(run, entry));
     const outcome = outcomeOf(status, rejection, capture);
-    if (outcome === "refused" || outcome === "timed-out") return this.bounce(run, name, entry, { outcome, reason: errorOf(capture, status) });
+    if (outcome === "refused" || outcome === "timed-out" || (outcome === "foreign-window" && !handedOnForWindow(entry))) {
+      return this.bounce(run, name, entry, { outcome, reason: errorOf(capture, status) });
+    }
     const record: CaptureRecord = { capturedAt: this.iso(), worker: name, status, capture, ...(entry.note ? { note: entry.note } : {}) };
     this.d.store.writeRecord(run.id, entry.file, record);
     entry.finishedAt = record.capturedAt;
@@ -654,33 +664,67 @@ export class Runner {
     if (entry.status === "failed") entry.error = errorOf(capture, status);
     this.settleBox(run, name, outcome, entry);
     this.persist(run);
+    // A page's second window counts too: a box that keeps showing one must leave a case job, where the page never moves.
+    if (outcome === "foreign-window") await this.countSecondWindow(run, name, entry);
+  }
+
+  /** One capture sent to one box: its answer, or the rejection when it had none. */
+  private async send(box: Box, body: Record<string, unknown>): Promise<{ status: number; capture: unknown; rejection?: Error }> {
+    try {
+      const result = await this.d.capture(box, body);
+      return { status: result.status, capture: result.json ?? { error: (result.text ?? "").slice(0, 300) } };
+    } catch (error) {
+      const rejection = error as Error;
+      // A connection that fails is a record too, and it names the worker, never its address.
+      return { status: 0, capture: { error: `${box.name}: ${String(rejection.message).replaceAll(new URL(box.url).hostname, box.name)}` }, rejection };
+    }
+  }
+
+  private async countSecondWindow(run: Run, name: string, entry: CaptureEntry): Promise<void> {
+    const row = this.addRefusal(run, name, { why: `${WHY["foreign-window"]}: ${entry.error}`, windowOn: entry.page });
+    if (this.mustLeaveRefusing(run, name, row)) await this.leaveRefusing(run, name, row);
+  }
+
+  /** A box counts one page's window once in a row: the same page showing it again may be the page's own, so two passes of it do not empty the fleet. */
+  private addRefusal(run: Run, name: string, refusal: Refusal): Refusal[] {
+    const before = run.refusals.get(name) ?? [];
+    const counted = refusal.windowOn !== undefined && before.some((r) => r.windowOn === refusal.windowOn);
+    const row = counted ? before : [...before, refusal];
+    run.refusals.set(name, row);
+    return row;
+  }
+
+  private mustLeaveRefusing(run: Run, name: string, row: Refusal[]): boolean {
+    return row.length >= REFUSED_LIMIT && !run.state.dropped.some((d) => d.box === name);
   }
 
   /**
-   * A refusal or a timeout before the deadline is not a capture: no record is written and the page goes back to `pending`, with the bounce kept on the
-   * entry. A page job hands it to another live box; a case job keeps it where it is, because a group is never split. A timeout first waits for the box to
+   * A refusal, a timeout before the deadline, or a capture's first foreign window is not a capture: no record is written and the page goes back to
+   * `pending`, with the bounce kept on the entry. A page job hands it to another live box; a case job keeps it where it is, because a group is never split. A timeout first waits for the box to
    * report idle, so the capture it may still be running is not answered with a second request.
    */
-  private async bounce(run: Run, name: string, entry: CaptureEntry, { outcome, reason }: { outcome: "refused" | "timed-out"; reason: string }): Promise<void> {
-    const why = outcome === "refused" ? `refused: ${reason}` : `timed out before the deadline: ${reason}`;
+  private async bounce(run: Run, name: string, entry: CaptureEntry, { outcome, reason }: Bounce): Promise<void> {
+    const why = `${WHY[outcome]}: ${reason}`;
     entry.status = "pending";
     delete entry.startedAt;
     delete entry.httpStatus;
     delete entry.error;
     // The restart note belongs to the box the page was re-captured on: it is not carried to another.
     if (entry.note?.startsWith(RE_CAPTURED)) delete entry.note;
-    entry.bounces = [...(entry.bounces ?? []), { box: name, at: this.iso(), reason: why }];
-    const count = (run.refusals.get(name) ?? 0) + 1;
-    run.refusals.set(name, count);
-    run.streak.set(name, 0);
+    const fault = outcome === "foreign-window" ? { fault: HANDED_ON_FAULT.FOREIGN_WINDOW } : {};
+    entry.bounces = [...(entry.bounces ?? []), { box: name, at: this.iso(), reason: why, ...fault }];
+    const row = this.addRefusal(run, name, { why, ...(outcome === "foreign-window" ? { windowOn: entry.page } : {}) });
+    // A busy or slow box is not a faulty one. A foreign window says nothing either way about its run of faults.
+    if (outcome !== "foreign-window") run.streak.set(name, 0);
     const dropped = run.state.dropped.find((d) => d.box === name);
-    const leaving = count >= REFUSED_LIMIT && !dropped;
+    const leaving = this.mustLeaveRefusing(run, name, row);
     if (dropped) this.rehome(run, name, entry, dropped.reason);
-    else if (!leaving && !run.request.cases) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
+    // A window's page moves at once, even off a box about to leave: a restart before it has left must not send the page back for its one other try.
+    else if ((!leaving || outcome === "foreign-window") && !run.request.cases) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
-    if (!(await this.waitIdle(run.boxes.get(name)!, run.id))) this.d.log(`${run.id}: ${name} still reported busy after ${outcome === "refused" ? "a refusal" : "a timeout"}`);
-    if (leaving) await this.leaveRefusing(run, name, count);
+    if (!(await this.waitIdle(run.boxes.get(name)!, run.id))) this.d.log(`${run.id}: ${name} still reported busy after it: ${why}`);
+    if (leaving) await this.leaveRefusing(run, name, row);
   }
 
   /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
@@ -711,10 +755,11 @@ export class Runner {
     return back;
   }
 
-  private async leaveRefusing(run: Run, name: string, count: number): Promise<void> {
+  private async leaveRefusing(run: Run, name: string, row: Refusal[]): Promise<void> {
     const health = await this.d.health(run.boxes.get(name)!).catch(() => null);
-    const reason = typeof health?.reason === "string" && health.reason ? health.reason : "no answer";
-    this.leave(run, name, `${count} captures in a row were refused or timed out; health: ${reason}`);
+    // The drift record may have taken the box out while it was being asked.
+    if (run.state.dropped.some((d) => d.box === name)) return;
+    this.leave(run, name, refusingReason(row, health));
     this.persist(run);
   }
 
@@ -766,7 +811,8 @@ export class Runner {
 
   /** Three box faults in a row take the box out of its job. */
   private settleBox(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
-    run.refusals.set(name, 0);
+    // A foreign window neither ends nor adds to the row here: `countSecondWindow` counts it.
+    if (outcome !== "foreign-window") run.refusals.delete(name);
     const streak = streakAfter(outcome, run.streak.get(name) ?? 0);
     run.streak.set(name, streak);
     if (streak < this.d.evictAfter || run.state.dropped.some((d) => d.box === name)) return;

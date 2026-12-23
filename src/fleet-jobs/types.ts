@@ -86,8 +86,11 @@ export type CaptureEntry = {
   httpStatus?: number;
   error?: string;
   note?: string;
-  /** Each time a box refused this capture (429) or timed out on it before the deadline, and it went back to the queue. No record is written for a bounce. */
-  bounces?: { box: string; at: string; reason: string }[];
+  /**
+   * Each time a box refused this capture (429), timed out on it before the deadline, or had a foreign window in front (`fault`), and it went back to the
+   * queue. No record is written for a bounce.
+   */
+  bounces?: { box: string; at: string; reason: string; fault?: string }[];
 };
 
 /** What a box's `/health` said when the job started, kept for the manifest. */
