@@ -18,8 +18,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { followVerdict } from "./fleet-play-unit.ts";
 
-const SOURCE = readFileSync(resolve(import.meta.dirname, "./fleet-playbook.ts"), "utf8")
+// The wrapper and the module that holds its unit rules (A11-901).
+const SOURCE = ["./fleet-playbook.ts", "./fleet-play-unit.ts"]
+  .map((file) => readFileSync(resolve(import.meta.dirname, file), "utf8")).join("\n")
   // Comments stripped: every claim below is also EXPLAINED in prose directly above the code that makes
   // it, so matching raw source would match the explanation and pass with the code removed. Three guards
   // written today had exactly that defect and one passed with its subject deleted.
@@ -49,9 +52,11 @@ test("completion is decided by SubState LEAVING running, never by equalling a te
   // it ended and whether anything reaped it. Two waiters written an hour apart both hung indefinitely on
   // finished jobs by polling for the values their authors thought of. lab-job.test.ts pins the rule; this
   // pins that the fleet path follows it.
-  assert.match(SOURCE, /!==\s*"running"/,
-    "the follower must wait for SubState to LEAVE `running`. Polling for `exited` or `exited|failed` "
-    + "hangs forever on a unit that ended any other way.");
+  for (const [active, sub] of [["active", "exited"], ["failed", "failed"], ["inactive", "dead"], ["active", "something-new"]]) {
+    assert.equal(followVerdict("a", { invocation: "a", active: active!, sub: sub!, status: "1", since: "" }).kind, "finished",
+      `the follower must wait for SubState to LEAVE \`running\`: ${active}/${sub} has ended. Polling for \`exited\` or \`exited|failed\` `
+      + "hangs forever on a unit that ended any other way.");
+  }
   assert.ok(SOURCE.includes("ExecMainStatus"),
     "the deploy's own exit status must be read from the unit, not inferred from the launcher -- "
     + "systemd-run returns 0 the moment it starts something");
