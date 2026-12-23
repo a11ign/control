@@ -246,7 +246,8 @@ test("A11-205: the dispatch hands patch.yml no target, and the gate's budget is 
   const end = PLAYBOOK_SOURCE.indexOf("{ timeoutMs: PLAYBOOK_TIMEOUT_MS[chosen]", start);
   assert.ok(start > 0 && end > start, "the argv builder's anchors have drifted");
   assert.doesNotMatch(PLAYBOOK_SOURCE.slice(start, end), /patch_target/, "no -e target reaches the play: it reads the manifest itself");
-  assert.match(PLAYBOOK_SOURCE, /followUnit\(unit, patchGate\.followBudgetMs\)/);
+  assert.match(PLAYBOOK_SOURCE, /followBudgetMs: patchGate\.followBudgetMs, trial:/);
+  assert.match(PLAYBOOK_SOURCE, /followUnit\(unit, followBudgetMs,/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

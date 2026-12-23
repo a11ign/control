@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { finishRun, followUnit, refuseRunningPlay, startPlaybookUnit, type FollowOutcome } from "./fleet-playbook.ts";
+import { finishRun, followUnit, refuseRunningPlay, runBehindTheGates, startPlaybookUnit, type FollowOutcome } from "./fleet-playbook.ts";
 import { followVerdict, isInProgress, parseUnitState } from "./fleet-play-unit.ts";
 
 const UNIT = "a11y-fleet-deploy";
@@ -192,14 +192,6 @@ test("A11-901: the early check lets an ended or absent unit through, and refuses
   }
 });
 
-test("A11-901: `main` makes the early check before the first thing it writes to the control plane", () => {
-  const source = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
-  const main = source.slice(source.indexOf("async function main() {"));
-  const check = main.indexOf("refuseRunningPlay(chosen);");
-  assert.ok(check > 0);
-  for (const write of ["await enforceWriteIdentity(", "moveControlPlane(", "startPlaybookUnit("]) assert.ok(check < main.indexOf(write), write);
-});
-
 // ---- the follow ------------------------------------------------------------------------------------------
 
 /** `followUnit` over one reading per poll (the last repeats), and the journal as it reads after the unit has ended. */
@@ -311,6 +303,69 @@ test("A11-901: an interrupted trial exits 7, not the partial trial's 6", async (
     limitFlag: "a11y-worker-6,a11y-worker-8", trial }, { exit, ssh: () => "" }));
   assert.equal((await end(2)).status, 6, "the positive control: this trial is partial");
   assert.equal((await end(null)).status, 7);
+});
+
+// ---- everything behind the gates ----------------------------------------------------------------------------
+
+/**
+ * `runBehindTheGates` for real: the early check, the follow and the finish are its own, and each write is a stand-in that logs.
+ * `states` answers the state reads in order (the last repeats); the first is the early check's.
+ */
+async function gated(states: string[], { journal = RECAP, ships = true } = {}) {
+  const steps: string[] = [];
+  const queue = [...states];
+  const moved = [{ name: "a11y-worker-3", movedTo: "192.0.2.99", pin: "192.0.2.3" }];
+  const aim = { addresses: { "a11y-worker-3": "192.0.2.99" }, workers: ["a11y-worker-3"] };
+  let started: Parameters<typeof startPlaybookUnit>[0] | undefined;
+  let polls = 0;
+  const result = await observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "a11y-worker-3", serialFlag: undefined,
+    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, moved, followBudgetMs: 60_000, trial: null }, {
+    exit: (status) => { steps.push(`exit ${status}`); return exit(status); },
+    // A follow these readings never end is a fault: fail at once rather than poll out the budget.
+    wait: async () => { if (++polls > 20) throw new Error("the follow did not end"); },
+    ssh: (command) => {
+      if (command.startsWith("journalctl")) return journal;
+      if (command.startsWith("if ")) return "";
+      steps.push("read state");
+      return queue.length > 1 ? queue.shift()! : queue[0]!;
+    },
+    writeIdentity: async () => { steps.push("identity"); return aim; },
+    putPlaneOnRef: async () => { steps.push("checkout"); return ships; },
+    startUnit: (call) => { steps.push("start"); started = call; return UNIT; },
+    endLock: () => { steps.push("end lock"); },
+  }));
+  return { ...result, steps, started, aim };
+}
+
+test("A11-901: a play already running stops the run at its one read: no host key, checkout, start or lock end", async () => {
+  const { status, steps } = await gated([RUNNING]);
+  assert.equal(status, 2);
+  assert.deepEqual(steps, ["read state", "exit 2"]);
+});
+
+test("A11-901: the order behind the gates, and the identified aim and follow budget reach the unit", async () => {
+  const { status, steps, started, aim } = await gated([GONE, RUNNING, ENDED]);
+  assert.equal(status, 0);
+  assert.deepEqual(steps, ["read state", "identity", "checkout", "start", "read state", "read state", "end lock"]);
+  assert.equal(started!.aim, aim);
+  assert.equal(started!.followBudgetMs, 60_000);
+});
+
+test("A11-901: the lock is kept when another run holds the unit, and shortened after every other ending", async () => {
+  const replaced = await gated([GONE, RUNNING, REPLACED]);
+  assert.equal(replaced.status, 7);
+  assert.equal(replaced.steps.includes("end lock"), false, "that play walks the fleet under this lock");
+  for (const [end, expected] of [[reading({ active: "failed", sub: "failed", status: "2" }), 2], [GONE, 7]] as const) {
+    const { status, steps } = await gated([GONE, RUNNING, end]);
+    assert.equal(status, expected);
+    assert.deepEqual(steps.slice(-2), ["end lock", `exit ${expected}`], "shortened BEFORE the exit");
+  }
+});
+
+test("A11-901: a bootstrap play, run from here, starts and follows no unit", async () => {
+  const { status, steps } = await gated([GONE], { ships: false });
+  assert.equal(status, 0);
+  assert.deepEqual(steps, ["read state", "identity", "checkout"]);
 });
 
 test("A11-901: the in-progress rule and the verdict table", () => {

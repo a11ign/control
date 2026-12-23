@@ -1704,10 +1704,8 @@ test("#2832: the refusal is acted on BEFORE anything is staged or started, in ma
   const source = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const mainBody = source.slice(source.indexOf("async function main() {"));
-  assert.match(mainBody, /const aim = await enforceWriteIdentity\(chosen, \{ moved, limitFlag \}\)/, "a perfect gate that no run reaches refuses nothing");
-  assert.ok(mainBody.indexOf("await enforceWriteIdentity(") < mainBody.indexOf("moveControlPlane({"), "before the control plane's checkout moves");
-  assert.ok(mainBody.indexOf("await enforceWriteIdentity(") < mainBody.indexOf("startPlaybookUnit({"), "and before the unit is started");
-  assert.match(mainBody, /startPlaybookUnit\(\{[^}]*\baim \}\)/, "the override that unit gets is the one the check produced");
+  // The order behind it (identity, then the checkout, then the unit) and the aim the unit gets are RUN in fleet-play-unit.test.ts.
+  assert.match(mainBody, /await runBehindTheGates\(\{[^}]*\bmoved,/, "a perfect gate that no run reaches refuses nothing");
   const enforce = source.slice(source.indexOf("async function enforceWriteIdentity"), source.indexOf("async function enforceWriteIdentity") + 2400);
   assert.match(enforce, /if \(result\.refusal\) \{\s*process\.stderr\.write\(`\$\{result\.refusal\}\\n`\);\s*process\.exit\(2\);/, "a refusal exits");
   assert.match(source, /\$\{override\.install\} \|\| exit 1;/, "a failed override write ends the command instead of starting the unit without it");
@@ -1865,13 +1863,8 @@ test("#5014 the wiring: the lock is taken before the unit starts, from the budge
     && start.indexOf("deps.takeLock(") < start.indexOf("planeUnitStart(unit)"), "taken before the unit's start exists");
   assert.match(source, /function takeFleetLockOrExit[\s\S]*?lockTakeStep\(\{ chosen, followBudgetMs, now: Date\.now\(\) \}\)[\s\S]*?process\.exit\(2\)/,
     "a refusal exits 2, as every other gate here does");
-  assert.match(source, /followBudgetMs: patchGate\.followBudgetMs, aim \}\)/, "main hands it the SAME budget followUnit is given: no run length is copied");
-  const main = source.slice(source.indexOf("async function main() {"));
-  const follow = main.indexOf("const outcome = await followUnit(unit, patchGate.followBudgetMs)");
-  const end = main.indexOf("endFleetLock(chosen)", follow);
-  assert.ok(follow > 0 && end > follow, "the end follows the follow");
-  assert.match(main, /if \(!outcome\.replaced\) endFleetLock\(chosen\);/, "A11-901: not when another run holds the unit, which walks the fleet under this lock");
-  assert.ok(end < main.indexOf("exit(outcome.status)", follow), "and precedes the exit a FAILED run takes, which is the case the lock is for");
+  // The lock's end after the follow, on each ending, is RUN in fleet-play-unit.test.ts.
+  assert.match(source, /followBudgetMs: patchGate\.followBudgetMs, trial:/, "main hands on the SAME budget the gate set: no run length is copied");
   assert.match(start.slice(0, start.indexOf("return unit;")), /catch \(cause\) \{\s*exitUnitFailedToStart\(chosen, cause, deps\);/);
   assert.match(source, /function exitUnitFailedToStart[\s\S]*?endLock = endFleetLock[\s\S]*?FAILED TO START[\s\S]*?endLock\(chosen\);\s*return exit\(failure\.status/,
     "a unit that never started holds nobody awake");

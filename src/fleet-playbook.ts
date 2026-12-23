@@ -2481,12 +2481,63 @@ async function main() {
   // #4446: AFTER the gates that ask least of the control plane, BEFORE anything is written to it. A dry run ends HERE.
   const patchGate = await enforcePatchGate({ chosen, limitFlag, apply, preflight });
   if (patchGate.dryRun) return;
+  await runBehindTheGates({ chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved,
+    followBudgetMs: patchGate.followBudgetMs, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null });
+}
+
+/** What a run that passed every gate goes on to do. */
+export interface GatedRun {
+  chosen: string; ref: string; limitFlag: string | undefined; serialFlag: string | undefined; allowEdgeDowngrade: boolean; apply: boolean;
+  displayMode: string | undefined; layerCommits: Record<string, string>; moved: { name: string; movedTo: string; pin: string; }[];
+  followBudgetMs: number; trial: { staged: DeployedTrial; owner: string } | null;
+}
+
+/** What `runBehindTheGates` reaches outside the process for, so a test can run it. The defaults are the real ones. */
+export interface GatedRunDeps {
+  ssh: Transport;
+  exit: (status: number) => never;
+  wait: (ms: number) => Promise<unknown>;
+  writeIdentity: typeof enforceWriteIdentity;
+  /** Puts the control plane on the run's commit. False when the play ran from here, so no unit is started. */
+  putPlaneOnRef: (run: GatedRun) => Promise<boolean>;
+  startUnit: typeof startPlaybookUnit;
+  endLock: (chosen: string) => void;
+}
+
+/**
+ * Everything that writes: a play already running refuses first, then the host keys, the control plane's checkout, the unit, the follow, the
+ * lock's end and the finish. One function so a test can run that order (A11-901).
+ */
+export async function runBehindTheGates(run: GatedRun, {
+  ssh: remote = ssh, exit = process.exit, wait = sleep, writeIdentity = enforceWriteIdentity, putPlaneOnRef: ship = putPlaneOnRef,
+  startUnit = startPlaybookUnit, endLock = endFleetLock,
+}: Partial<GatedRunDeps> = {}): Promise<void> {
+  const { chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved, followBudgetMs, trial } = run;
   // A11-901: the last read before the first write (the host-key record below, then the checkout).
-  refuseRunningPlay(chosen);
+  refuseRunningPlay(chosen, { ssh: remote, exit });
   // #2832: AFTER every gate that can refuse cheaply, BEFORE the control plane moves: a moved worker is aimed
   // at its new address only once its host key, recorded under its NAME, has been verified strictly.
-  const aim = await enforceWriteIdentity(chosen, { moved, limitFlag });
+  const aim = await writeIdentity(chosen, { moved, limitFlag });
+  if (!await ship(run)) return;
 
+  // A failed deploy must READ like a failed deploy. `execFileSync` throws an Error whose message is the
+  // whole command line and whose stack is node's internals, which buries "which box failed" under twelve
+  // lines of module loader — and the wrapper around it then reported success. Ansible has already printed
+  // its own PLAY RECAP by this point; the job here is to exit with its status and say so in one line.
+  const unit = startUnit({ chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: trial?.staged ?? null,
+    displayMode, layerCommits, followBudgetMs, aim });
+
+  process.stdout.write(startedMessage({ unit, host: CONTROL_PLANE }));
+  const outcome = await followUnit(unit, followBudgetMs, { ssh: remote, wait });
+  // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
+  // Not when another run holds the unit (A11-901): that play walks the fleet under this lock.
+  if (!outcome.replaced) endLock(chosen);
+
+  finishRun({ chosen, outcome, limitFlag, trial }, { ssh: remote, exit });
+}
+
+/** The control plane, put on the commit this run is for and read back. False when the playbook is a bootstrap, which runs from here. */
+async function putPlaneOnRef({ chosen, ref, layerCommits }: GatedRun): Promise<boolean> {
   // What that ref means HERE, resolved before anything is asked of the control plane. Comparing a commit
   // to a commit is the only comparison that settles "is it running my code?" — the first version compared
   // the remote's resolved SHA against the branch NAME, which can never match, and refused a control plane
@@ -2523,23 +2574,9 @@ async function main() {
   // A BOOTSTRAP PLAYBOOK RUNS FROM HERE. The playbook declares it; this reads the declaration.
   if (declaresBootstrap(chosen)) {
     runBootstrapFromHere(chosen);
-    return;
+    return false;
   }
-
-  // A failed deploy must READ like a failed deploy. `execFileSync` throws an Error whose message is the
-  // whole command line and whose stack is node's internals, which buries "which box failed" under twelve
-  // lines of module loader — and the wrapper around it then reported success. Ansible has already printed
-  // its own PLAY RECAP by this point; the job here is to exit with its status and say so in one line.
-  const unit = startPlaybookUnit({ chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: staged?.trial ?? null,
-    displayMode, layerCommits, followBudgetMs: patchGate.followBudgetMs, aim });
-
-  process.stdout.write(startedMessage({ unit, host: CONTROL_PLANE }));
-  const outcome = await followUnit(unit, patchGate.followBudgetMs);
-  // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
-  // Not when another run holds the unit (A11-901): that play walks the fleet under this lock.
-  if (!outcome.replaced) endFleetLock(chosen);
-
-  finishRun({ chosen, outcome, limitFlag, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null });
+  return true;
 }
 
 /** How a finished run is recorded and ended: what was followed, and what it was asked to do. */
