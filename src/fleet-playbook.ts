@@ -104,7 +104,7 @@ import { CONTROL_PLANE_CHECKOUT } from "./control-plane-checkout.ts";
 import { FLEET_LOCK_PLAYBOOKS, LOCK_GRACE_MINUTES, takeFleetLock, expireFleetLock, fleetLockRefusal } from "./fleet-lock.ts";
 import { WAKE_LOCK_OPERATION } from "./fleet-wake.ts";
 // A11-901: one run of a play at a time, and what counts as a finished one.
-import { INTERRUPTED_EXIT_CODE, PLAY_RUNNING_EXIT_CODE, followVerdict, guardedStart, interruptedMessage, isInProgress, parseUnitState,
+import { INTERRUPTED_EXIT_CODE, PLAY_RUNNING_EXIT_CODE, PLAY_UNREADABLE_EXIT_CODE, followVerdict, guardedStart, interruptedMessage, isInProgress, parseUnitState,
   playUnitName, runningRefusal, startedMessage, unitStateCommand, unreadableRefusal, type FollowVerdict, type UnitState } from "./fleet-play-unit.ts";
 // #2832: WHAT PROVES A MOVED WORKER'S IDENTITY BEFORE A WRITE LANDS. A sibling and builtin-only, so ADR 0012's
 // no-`npm install` property is unchanged.
@@ -1063,6 +1063,7 @@ export interface StartPlaybookDeps {
   endLock?: (chosen: string) => void;
   exit?: (status: number) => never;
 }
+type Transport = StartPlaybookDeps["ssh"];
 const REAL_START_DEPS: StartPlaybookDeps = { ssh, takeLock: takeFleetLockOrExit, declaredCore: declaredCoreCommit };
 
 /**
@@ -1242,18 +1243,32 @@ try {
 function exitUnitFailedToStart(chosen: string, cause: unknown, { ssh: remote, endLock = endFleetLock, exit = process.exit }: StartPlaybookDeps): never {
   const failure = (cause as { status?: number });
   // A11-901: the lock is now this run's in name, and the other play still walks the fleet under it. It is left to expire.
-  if (failure.status === PLAY_RUNNING_EXIT_CODE) return refuseAtStart(chosen, remote, exit);
+  if (failure.status === PLAY_RUNNING_EXIT_CODE || failure.status === PLAY_UNREADABLE_EXIT_CODE) {
+    return refuseAtStart({ chosen, status: failure.status }, remote, exit);
+  }
   process.stderr.write(`\n  ${chosen} FAILED TO START (exit ${failure.status ?? "?"}).\n`);
   endLock(chosen);
   return exit(failure.status ?? 1);
 }
 
-/** The control plane refused the start under its `flock`. The state is read once more, to say since when. */
-function refuseAtStart(chosen: string, remote: StartPlaybookDeps["ssh"], exit: (status: number) => never): never {
+/** The control plane refused the start under its `flock`: a play is running, or its state could not be read. */
+function refuseAtStart({ chosen, status }: { chosen: string; status: number }, remote: Transport, exit: (status: number) => never): never {
   const unit = playUnitName(chosen);
-  const { since } = parseUnitState(String(remote(unitStateCommand(unit), { capture: true }) ?? ""));
-  process.stderr.write(`\n  ${runningRefusal({ chosen, unit, since, touched: true })}\n`);
+  const atStart = { locked: FLEET_LOCK_PLAYBOOKS.includes(chosen) };
+  const text = status === PLAY_RUNNING_EXIT_CODE
+    ? runningRefusal({ chosen, unit, since: sinceIfReadable(unit, remote), atStart })
+    : unreadableRefusal({ chosen, unit, why: "the control plane gave no ActiveState", atStart });
+  process.stderr.write(`\n  ${text}\n`);
   return exit(2);
+}
+
+/** Since when the unit runs, or empty: the refusal is already decided, so a failed read only drops that part of it. */
+function sinceIfReadable(unit: string, remote: Transport): string {
+  try {
+    return parseUnitState(String(remote(unitStateCommand(unit), { capture: true }) ?? "")).since;
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -1273,7 +1288,7 @@ export function refuseRunningPlay(chosen: string, { ssh: remote = ssh, exit = pr
     return refuse(unreadableRefusal({ chosen, unit, why: cause instanceof Error ? cause.message : String(cause) }));
   }
   if (!state.active) return refuse(unreadableRefusal({ chosen, unit, why: "the control plane gave no ActiveState" }));
-  if (isInProgress(state)) return refuse(runningRefusal({ chosen, unit, since: state.since, touched: false }));
+  if (isInProgress(state)) return refuse(runningRefusal({ chosen, unit, since: state.since }));
 }
 
 /**
@@ -2366,7 +2381,7 @@ export function trialRecordsOf(trial: DeployedTrial, { boxes, owner, startedAt }
  * A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box. Prints the
  * per-box report and returns 6 when the trial was partial; returns null when the ordinary ending stands (every box took it, or none did).
  */
-function reportTrialDeploy({ trial, limitFlag, log, owner }: { trial: DeployedTrial; limitFlag: string | undefined; log: string; owner: string }, remote: typeof ssh): number | null {
+function reportTrialDeploy({ trial, limitFlag, log, owner }: { trial: DeployedTrial; limitFlag: string | undefined; log: string; owner: string }, remote: Transport): number | null {
   if (!limitFlag) return null;
   const boxes = limitFlag.split(",");
   const ending = trialEnding({ boxes, log, release: `${trial.package}@${trial.version}`, code: trial.code });
@@ -2394,8 +2409,8 @@ function effectiveTarget(parsed: ReturnType<typeof parseArgs>, staged: Awaited<R
  * THE TRIAL RECORDS ON THE CONTROL PLANE, read, changed and written back (A11-732). A record that cannot be read or written ends the command with 1 and says so:
  * a trial nobody recorded is the one `fleet:status` cannot name.
  */
-function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], what: string, remote: typeof ssh): void {
-  const read = parseTrials(remote(readTrialsCommand(), { capture: true }));
+function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], what: string, remote: Transport): void {
+  const read = parseTrials(String(remote(readTrialsCommand(), { capture: true })));
   if ("unreadable" in read) {
     process.stderr.write(`\n  NOT ${what}: ${read.unreadable}. Fix the file, then re-run.\n`);
     process.exit(1);
@@ -2436,8 +2451,8 @@ export function notReadBackMessage({ log, records }: { log: string; records: Pic
  * A DEPLOY WITHOUT --trial IS THE PUT-BACK (A11-732): each box read back (`afterPutBack`) is on the manifest's core and its worker code, so its trial
  * record goes. A box that failed, was stopped before it reported, or was outside `--limit` keeps its record, and the first two are named.
  */
-function putBackRecords(log: string, remote: typeof ssh): void {
-  const text = remote(readTrialsCommand(), { capture: true });
+function putBackRecords(log: string, remote: Transport): void {
+  const text = String(remote(readTrialsCommand(), { capture: true }));
   const read = parseTrials(text);
   const records = "unreadable" in read ? [] : read.records;
   const notReadBack = notReadBackMessage({ log, records });
@@ -2527,22 +2542,29 @@ async function main() {
   finishRun({ chosen, outcome, limitFlag, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null });
 }
 
+/** How a finished run is recorded and ended: what was followed, and what it was asked to do. */
+interface FinishedRun {
+  chosen: string; outcome: FollowOutcome; limitFlag: string | undefined; trial: { staged: DeployedTrial; owner: string } | null;
+}
+
+/** The trial's report and records, or the put-back's. Returns the exit status a partial trial asks for, else null. */
+function recordTrialBoxes({ chosen, outcome, limitFlag, trial }: FinishedRun, remote: Transport): number | null {
+  if (trial) return reportTrialDeploy({ trial: trial.staged, limitFlag, log: outcome.log, owner: trial.owner }, remote);
+  if (chosen === "deploy.yml") putBackRecords(outcome.log, remote); // also after a failed run: the log says which boxes did reach the manifest
+  return null;
+}
+
 /**
  * HOW A FINISHED RUN ENDS: the trial report and records (or the put-back's), then whether it was interrupted (A11-901), then Ansible's own
  * status, the no-hosts refusal and the missing recap. Exits non-zero on any of them: `completed` is printed only over a `PLAY RECAP`.
  */
-export function finishRun({ chosen, outcome, limitFlag, trial }: {
-  chosen: string; outcome: FollowOutcome; limitFlag: string | undefined; trial: { staged: DeployedTrial; owner: string } | null;
-}, { ssh: remote = ssh, exit = process.exit }: Partial<Pick<StartPlaybookDeps, "ssh" | "exit">> = {}): void {
-  let partialTrial: number | null = null;
-  if (trial) partialTrial = reportTrialDeploy({ trial: trial.staged, limitFlag, log: outcome.log, owner: trial.owner }, remote as typeof ssh);
-  else if (chosen === "deploy.yml") putBackRecords(outcome.log, remote as typeof ssh); // also after a failed run: the log says which boxes did reach the manifest
-  const interrupted = (why: string) => {
-    process.stderr.write(interruptedMessage({ chosen, unit: playUnitName(chosen), limitFlag, why }));
-    return exit(INTERRUPTED_EXIT_CODE);
-  };
-
-  if (outcome.status === null) return interrupted("the play was stopped or replaced before its result could be read");
+export function finishRun(run: FinishedRun, { ssh: remote = ssh, exit = process.exit }: Partial<Pick<StartPlaybookDeps, "ssh" | "exit">> = {}): void {
+  const { chosen, outcome, limitFlag } = run;
+  const sayInterrupted = (why: string) => process.stderr.write(interruptedMessage({ chosen, unit: playUnitName(chosen), limitFlag, why }));
+  // Said before the bookkeeping: that asks the control plane, which may be what stopped answering.
+  if (outcome.status === null) sayInterrupted("the play was stopped or replaced before its result could be read");
+  const partialTrial = recordTrialBoxes(run, remote);
+  if (outcome.status === null) return exit(INTERRUPTED_EXIT_CODE);
   if (partialTrial !== null) return exit(partialTrial);
   if (outcome.status !== 0) {
     process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${outcome.status}). The PLAY RECAP above `
@@ -2556,7 +2578,10 @@ export function finishRun({ chosen, outcome, limitFlag, trial }: {
       + "  Verify with `npm run worker:code` before trusting any capture.\n");
     return exit(5);
   }
-  if (!new RegExp(RECAP_HEADING, "m").test(outcome.log)) return interrupted("it ended with status 0 but its journal holds no PLAY RECAP");
+  if (!RECAP_HEADING.test(outcome.log)) {
+    sayInterrupted("it ended with status 0 but its journal holds no PLAY RECAP");
+    return exit(INTERRUPTED_EXIT_CODE);
+  }
   process.stdout.write(`\n  ${chosen} completed; the PLAY RECAP above is the per-host result.\n`);
 }
 
@@ -2616,14 +2641,14 @@ export function deployedToNothing(log: string): string | null {
 }
 
 /** Ansible's closing heading. The journal is read with `-o cat`, so it starts its line. */
-const RECAP_HEADING = "^PLAY RECAP\\b.*$";
+const RECAP_HEADING = /^PLAY RECAP\b.*$/m;
 
 /**
  * True when a host line UNDER a `PLAY RECAP` heading shows `ok=` above 0. The `ok=` text alone proves nothing:
  * any journal line shaped `name: ok=1` would otherwise lift the no-hosts refusal (reviewer-control-117).
  */
 function recapHostRan(text: string): boolean {
-  const recap = text.split(new RegExp(RECAP_HEADING, "m")).slice(1).join("\n");
+  const recap = text.split(RECAP_HEADING).slice(1).join("\n");
   return /^\S+\s*:\s*ok=[1-9]\d*\b/m.test(recap);
 }
 
@@ -2656,7 +2681,7 @@ function recapHostRan(text: string): boolean {
  * SAYS SO, because showing nothing where there is plenty is worse than showing too much.
  */
 export async function followUnit(unit: string, budgetMs: number,
-  { ssh: remote = ssh, wait = sleep }: { ssh?: StartPlaybookDeps["ssh"]; wait?: (ms: number) => Promise<unknown> } = {}): Promise<FollowOutcome> {
+  { ssh: remote = ssh, wait = sleep }: { ssh?: Transport; wait?: (ms: number) => Promise<unknown> } = {}): Promise<FollowOutcome> {
   const deadline = Date.now() + budgetMs;
   const read = () => parseUnitState(String(remote(unitStateCommand(unit), { capture: true })));
   const journal = (invocation: string) => String(remote(`journalctl ${journalScope(unit, invocation)} --no-pager -o cat 2>/dev/null || true`, { capture: true }));
@@ -2667,16 +2692,18 @@ export async function followUnit(unit: string, budgetMs: number,
     if (lines.length > shown) { process.stdout.write(lines.slice(shown).join("\n")); shown = lines.length; }
   };
   let state = read();
-  const invocation = state.invocation;
-  if (!invocation) {
+  let invocation = "";
+  if (state.active && !state.invocation) {
     process.stdout.write("  (this unit has no InvocationID, so the journal below is its WHOLE history, "
       + "not just this run — read the timestamps)\n");
   }
   let verdict: FollowVerdict;
   for (;;) {
     verdict = followVerdict(invocation, state);
+    invocation ||= state.invocation;
     if (verdict.kind !== "follow") break;
-    show(journal(invocation));
+    // An unread state names no invocation yet, and the unit's whole history must not be printed for it.
+    if (state.active) show(journal(invocation));
     if (Date.now() > deadline) {
       process.stderr.write(`\n  ${unit} is STILL RUNNING past its ${Math.round(budgetMs / 60000)} min `
         + `budget. It has NOT been stopped — this command gave up watching, which is not the same thing. `

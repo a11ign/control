@@ -10,6 +10,8 @@
 
 /** A second run of a play that is still running, refused inside the control plane's start command. `EX_TEMPFAIL`: try again later. */
 export const PLAY_RUNNING_EXIT_CODE = 75;
+/** The start command could not read the unit's state, so it started and stopped nothing. `EX_UNAVAILABLE`. */
+export const PLAY_UNREADABLE_EXIT_CODE = 69;
 /** The play was stopped or replaced before its result could be read, or ended 0 with no `PLAY RECAP`. */
 export const INTERRUPTED_EXIT_CODE = 7;
 
@@ -51,7 +53,7 @@ export function guardedStart({ unit, then }: { unit: string; then: string }): st
   return `exec 9>/run/${unit}.start.lock || exit 1; flock 9 || exit 1; `
     + `state=$(systemctl show -p ActiveState -p SubState ${unit} 2>/dev/null); `
     // The running states first; an answer with no ActiveState is one that could not be read, and could not ask is not may proceed.
-    + `case "$state" in ${running}) exit ${PLAY_RUNNING_EXIT_CODE};; *ActiveState=?*) ;; *) exit ${PLAY_RUNNING_EXIT_CODE};; esac; `
+    + `case "$state" in ${running}) exit ${PLAY_RUNNING_EXIT_CODE};; *ActiveState=?*) ;; *) exit ${PLAY_UNREADABLE_EXIT_CODE};; esac; `
     + then;
 }
 
@@ -73,18 +75,22 @@ export function followVerdict(known: string, state: UnitState): FollowVerdict {
   return { kind: "finished", status: Number(state.status) };
 }
 
-/** The early refusal, and the atomic one: `touched` says what this command had already done by then. */
-export function runningRefusal({ chosen, unit, since, touched }: { chosen: string; unit: string; since: string; touched: boolean }): string {
-  const did = touched
-    ? "This command started no play and stopped none. It had already moved the control plane's checkout and taken the fleet lock."
-    : "This command changed nothing.";
+/** What a command had done by the time the start itself refused it; `locked` for a play that takes the fleet lock. */
+function doneBeforeStart(locked: boolean): string {
+  return "This command started no play and stopped none. It had already moved the control plane's checkout"
+    + `${locked ? " and taken the fleet lock" : ""}.`;
+}
+
+/** The early refusal (no `atStart`), and the start's own. */
+export function runningRefusal({ chosen, unit, since, atStart }: { chosen: string; unit: string; since: string; atStart?: { locked: boolean } }): string {
+  const did = atStart ? doneBeforeStart(atStart.locked) : "This command changed nothing.";
   return `REFUSING ${chosen}: it is already running as ${unit}${since ? `, since ${since}` : ""}. ${did}\n`
     + `  Watch it on the control plane with: journalctl -fu ${unit}\n  Run this command again once it has ended.`;
 }
 
-export function unreadableRefusal({ chosen, unit, why }: { chosen: string; unit: string; why: string }): string {
-  return `REFUSING ${chosen}: could not read whether ${unit} is running (${why}). This command changed nothing. `
-    + "Could not ask is not may proceed.";
+export function unreadableRefusal({ chosen, unit, why, atStart }: { chosen: string; unit: string; why: string; atStart?: { locked: boolean } }): string {
+  const did = atStart ? doneBeforeStart(atStart.locked) : "This command changed nothing.";
+  return `REFUSING ${chosen}: could not read whether ${unit} is running (${why}). ${did} Could not ask is not may proceed.`;
 }
 
 export function startedMessage({ unit, host }: { unit: string; host: string }): string {

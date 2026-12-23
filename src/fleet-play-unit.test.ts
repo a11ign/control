@@ -106,7 +106,8 @@ test("A11-901: a second start that passed the early check is refused on the cont
 });
 
 test("A11-901: the remote command itself exits 75 for every in-progress state, and for a state it cannot read", async () => {
-  for (const state of [RUNNING, STOPPING, reading({ active: "activating", sub: "start" }), reading({ active: "reloading", sub: "reload" }), ""]) {
+  const inProgress = [RUNNING, STOPPING, reading({ active: "activating", sub: "start" }), reading({ active: "reloading", sub: "reload" })];
+  for (const [state, expected] of [...inProgress.map((state) => [state, 75] as const), ["", 69] as const]) {
     const control = plane();
     try {
       control.set(state);
@@ -117,7 +118,7 @@ test("A11-901: the remote command itself exits 75 for every in-progress state, a
           throw error;
         }
       });
-      assert.equal(status, 75, state || "unreadable");
+      assert.equal(status, expected, state || "unreadable");
       assert.deepEqual(stopsAndStarts(control.calls()), [], state || "unreadable");
     } finally { control.dispose(); }
   }
@@ -142,6 +143,26 @@ test("A11-901: a start that fails for any other reason still shortens the lock",
   const result = await start(() => { throw Object.assign(new Error("ssh"), { status: 255 }); });
   assert.equal(result.status, 255);
   assert.deepEqual(result.shortened, ["deploy.yml"]);
+});
+
+test("A11-901: a start that cannot read the state says so, never that the play is running, and leaves the lock", async () => {
+  const control = plane();
+  try {
+    control.set("");
+    const result = await start(control.ssh);
+    assert.equal(result.status, 2);
+    assert.match(result.out, /REFUSING deploy\.yml: could not read whether a11y-fleet-deploy is running/);
+    assert.doesNotMatch(result.out, /already running/);
+    assert.deepEqual(result.shortened, []);
+  } finally { control.dispose(); }
+});
+
+test("A11-901: the refusal at the start survives a second read that fails", async () => {
+  const result = await start((command) => {
+    throw Object.assign(new Error("ssh"), { status: command.startsWith("exec 9>") ? 75 : 255 });
+  });
+  assert.equal(result.status, 2);
+  assert.match(result.out, /already running as a11y-fleet-deploy\. .*taken the fleet lock/);
 });
 
 // ---- the early check -------------------------------------------------------------------------------------
@@ -221,6 +242,22 @@ test("A11-901: a unit that disappears while it is followed is interrupted, not r
 test("A11-901: a unit already gone at the first reading has no journal of its own, so none is taken as evidence", async () => {
   const outcome = await follow([GONE], RECAP);
   assert.deepEqual(outcome, { status: null, replaced: false, log: "" });
+});
+
+test("A11-901: an unread first reading does not turn a successful run into an interrupted one", async () => {
+  const outcome = await follow(["", RUNNING, ENDED], RECAP);
+  assert.deepEqual(outcome, { status: 0, replaced: false, log: RECAP });
+});
+
+test("A11-901: a run replaced after an unread first reading is still seen as replaced", async () => {
+  assert.equal((await follow(["", RUNNING, REPLACED])).replaced, true);
+});
+
+test("A11-901: an interrupted run is said before the trial file is asked for, so a control plane that stopped answering cannot hide it", async () => {
+  const result = await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: null, replaced: false, log: "" }, limitFlag: undefined, trial: null },
+    { exit, ssh: () => { process.stdout.write("<asked>"); return ""; } }));
+  assert.ok(result.out.indexOf("INTERRUPTED") >= 0 && result.out.indexOf("INTERRUPTED") < result.out.indexOf("<asked>"), result.out);
+  assert.equal(result.status, 7);
 });
 
 test("A11-901: an empty or non-numeric status is never read as 0", async () => {
