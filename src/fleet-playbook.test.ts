@@ -1870,9 +1870,9 @@ test("#5014 the wiring: the lock is taken before the unit starts, from the budge
   const follow = main.indexOf("const outcome = await followUnit(unit, patchGate.followBudgetMs)");
   const end = main.indexOf("endFleetLock(chosen)", follow);
   assert.ok(follow > 0 && end > follow, "the end follows the follow");
-  assert.ok(end < main.indexOf("process.exit(outcome.status)", follow), "and precedes the exit a FAILED run takes, which is the case the lock is for");
-  assert.match(start.slice(0, start.indexOf("return unit;")), /catch \(cause\) \{\s*exitUnitFailedToStart\(chosen, cause\);/);
-  assert.match(source, /function exitUnitFailedToStart[\s\S]*?FAILED TO START[\s\S]*?endFleetLock\(chosen\);\s*return process\.exit\(failure\.status/,
+  assert.ok(end < main.indexOf("exit(outcome.status)", follow), "and precedes the exit a FAILED run takes, which is the case the lock is for");
+  assert.match(start.slice(0, start.indexOf("return unit;")), /catch \(cause\) \{\s*exitUnitFailedToStart\(chosen, cause, deps\);/);
+  assert.match(source, /function exitUnitFailedToStart[\s\S]*?endLock = endFleetLock[\s\S]*?FAILED TO START[\s\S]*?endLock\(chosen\);\s*return exit\(failure\.status/,
     "a unit that never started holds nobody awake");
 });
 
