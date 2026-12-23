@@ -47,7 +47,7 @@ test("run-job.yml asks atomaut before the directory is made, with the ticket's s
   assert.deepEqual(ask, {
     when: "row is defined", delegate_to: "localhost", become: false, run_once: true,
     "ansible.builtin.command": { argv: ["atomaut", "state:path", "lab-jobs"] },
-    register: "lab_job_record_dir", changed_when: false, ignore_errors: true,
+    register: "lab_job_record_dir", changed_when: false, ignore_errors: true, timeout: 30,
   });
   assert.ok(ASK < MAKE && MAKE < TELL);
 });
@@ -59,7 +59,9 @@ test("both tasks take the registered path, and only when it is one", () => {
   for (const task of [RUN_JOB[MAKE], RUN_JOB[TELL]]) assert.deepEqual(task.when, ["row is defined", ...HAS_PATH]);
 });
 
-const HAS_ANSIBLE = spawnSync("ansible-playbook", ["--version"]).status === 0;
+/** Run by its full path, so the play still starts when the folder it shares with a real `atomaut` is taken off `PATH`. */
+const ANSIBLE_PLAYBOOK = (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, "ansible-playbook")).find((path) => existsSync(path));
+const HAS_ANSIBLE = ANSIBLE_PLAYBOOK !== undefined;
 const SKIP = HAS_ANSIBLE ? undefined : "ansible-playbook is not on PATH -- an honest skip, not a pass";
 
 /** The four real record tasks in a scratch play, with `atomaut` (a fake one, or none) as the only one on `PATH` and a scratch `HOME`. */
@@ -79,7 +81,7 @@ function playRecordTasks({ atomaut, row = 3289 }: { atomaut?: (tmp: string) => s
       tasks: [ASK, NOTE, MAKE, TELL].map((index) => RUN_JOB[index]),
     }]));
     const others = (process.env.PATH ?? "").split(delimiter).filter((dir) => !existsSync(join(dir, "atomaut")));
-    const run = spawnSync("ansible-playbook", ["-i", "localhost,", join(tmp, "play.yml")], {
+    const run = spawnSync(ANSIBLE_PLAYBOOK as string, ["-i", "localhost,", join(tmp, "play.yml")], {
       cwd: tmp, encoding: "utf8",
       env: {
         ...process.env, PATH: [bin, ...others].join(delimiter), HOME: home, ANSIBLE_HOME: join(tmp, "ansible-home"),

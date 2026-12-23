@@ -93,7 +93,8 @@ export function defaultRecordDir({ ask = askAtomautOnPath, say = (text: string) 
   const { status, stdout, stderr, error } = ask(RECORD_DIR_ARGV);
   const answer = (stdout ?? "").trim();
   if (status === 0 && answer.startsWith("/")) return answer;
-  say(`qualification: \`atomaut ${RECORD_DIR_ARGV.join(" ")}\` did not answer with a path (${error?.message ?? `exit ${status}, answered ${JSON.stringify(answer)}, ${(stderr ?? "").trim()}`}); no record is read\n`);
+  const why = error?.message ?? `exit ${status}, answered ${JSON.stringify(answer)}, ${(stderr ?? "").trim()}`;
+  say(`qualification: \`atomaut ${RECORD_DIR_ARGV.join(" ")}\` did not answer with a path (${why}); no record is read\n`);
   return undefined;
 }
 
