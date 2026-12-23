@@ -55,7 +55,6 @@
  */
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandboxGitEnv } from "./git-safe-env.ts";
@@ -79,9 +78,23 @@ const LAB_PATH = "packages/lab";
 /** How much of a sha a refusal quotes: enough to find it, short enough to read. */
 const ABBREVIATED_SHA = 12;
 
-/** Where `run-job.yml` writes one JSON record per finished run, on the host that ran the playbook. */
-export function defaultRecordDir(home = homedir()) {
-  return join(home, ".cache", "a11ign", "lab-jobs");
+const RECORD_DIR_ARGV = ["state:path", "lab-jobs"];
+const RECORD_DIR_TIMEOUT_MS = 30_000;
+
+export type AskAtomaut = (args: string[]) => { status: number | null, stdout: string, stderr: string, error?: Error };
+
+const askAtomautOnPath: AskAtomaut = (args) => spawnSync("atomaut", args, { encoding: "utf8", timeout: RECORD_DIR_TIMEOUT_MS });
+
+/**
+ * Where `run-job.yml` writes one JSON record per finished run, on the host that ran the playbook: the same question it asks (A11-864).
+ * NO FALLBACK: any answer but an absolute path is said, and is `undefined`, which the caller reads as no record.
+ */
+export function defaultRecordDir({ ask = askAtomautOnPath, say = (text: string) => { process.stderr.write(text); } }: { ask?: AskAtomaut, say?: (text: string) => void } = {}): string | undefined {
+  const { status, stdout, stderr, error } = ask(RECORD_DIR_ARGV);
+  const answer = (stdout ?? "").trim();
+  if (status === 0 && answer.startsWith("/")) return answer;
+  say(`qualification: \`atomaut ${RECORD_DIR_ARGV.join(" ")}\` did not answer with a path (${error?.message ?? `exit ${status}, answered ${JSON.stringify(answer)}, ${(stderr ?? "").trim()}`}); no record is read\n`);
+  return undefined;
 }
 
 export type JobRecord = { schema?: unknown, job?: unknown, row?: unknown, invocation?: unknown, outcome?: unknown, exit?: unknown, commit?: unknown };
@@ -90,6 +103,12 @@ export type Post = (input: { sha: string, outcome?: Outcome, run?: string }) => 
 export type Poster = { post: Post, readRecord: ReadRecord, layerRefs: LayerRefsAt, now?: () => number, say?: (text: string) => void };
 export type LayerRefsAt = (sha: string) => { layer_refs: Record<string, string> } | { refusal: string };
 export type Git = (args: string[]) => { status: number | null, stdout: string, stderr: string };
+
+/** `readRecordFrom` over the folder atomaut names, asked here and not before: a `lab:job` that reads no record needs no atomaut. */
+export function readRecordWhereAtomautSays(query: { job: string, row: number, since: number }, { ask, say }: { ask?: AskAtomaut, say: (text: string) => void }): JobRecord | undefined {
+  const dir = defaultRecordDir({ ask, say });
+  return dir === undefined ? undefined : readRecordFrom(dir, query, say);
+}
 
 /**
  * The newest record THIS run wrote: the right job, the right row, written after `since`. Two runs of one
