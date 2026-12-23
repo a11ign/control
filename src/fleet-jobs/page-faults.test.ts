@@ -36,6 +36,10 @@ test("the last structureSelfCheck mark decides", () => {
   assert.equal(causedByPage(skipped(selfCheck(null), held)), true);
 });
 
+test("a read-through of only `blank` lines is the box's: the worker throws it before it counts anything of the page (worker 0.30.0, A11-906)", () => {
+  assert.equal(causedByPage({ fault: "read-only-blank", diagnostics: [{ event: "readOnlyBlank", transcript: 2 }] }), false);
+});
+
 test("an unknown code, no code, and a missing or malformed body are the box's", () => {
   for (const body of [{ fault: "page-unreachable" }, { fault: "low-memory" }, { fault: "page-typed-into" }, { fault: "new-code" }, { fault: null }, {}, null, undefined, "page-js-dialog", 500]) {
     assert.equal(causedByPage(body), false, JSON.stringify(body));

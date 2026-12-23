@@ -8,5 +8,5 @@ bash -c 'set -euo pipefail; test "$(npm view @a11ign/screenreader-worker@0.30.0 
 bash -c 'set -euo pipefail; for k in windows edge nvda node lab "layers[\"screenreader-fleet\"]"; do s="const j=(p)=>JSON.stringify(p.$k); const o=require(\"child_process\").execSync(\"git show origin/main:deploy-pins.json\"); if(j(JSON.parse(o))!==j(require(\"./deploy-pins.json\")))process.exit(1)"; node -e "$s"; done'
 bash -c 'set -euo pipefail; gh api -H "Accept: application/vnd.github.raw" "repos/a11ign/a11ign/contents/pnpm-lock.yaml?ref=$(node -p "require(\"./deploy-pins.json\").core.commit")" | grep "@a11ign/screenreader-worker@0\.30\.0.:" >/dev/null'
 bash -c 'set -euo pipefail; test "$(node --input-type=module -e "const {layerCodeVersion}=await import(\"./src/layer-checkouts.ts\"); console.log(await layerCodeVersion(\"nvda-worker\"))")" = 8f13ea1a2968b657'
-bash -c 'set -euo pipefail; node --test src/control-has-no-dependencies.test.ts src/worker-release-gate.test.ts'
+bash -c 'set -euo pipefail; node --test src/control-has-no-dependencies.test.ts src/worker-release-gate.test.ts src/fleet-jobs/page-faults.test.ts'
 ```
