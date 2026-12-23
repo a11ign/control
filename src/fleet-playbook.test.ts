@@ -1870,6 +1870,7 @@ test("#5014 the wiring: the lock is taken before the unit starts, from the budge
   const follow = main.indexOf("const outcome = await followUnit(unit, patchGate.followBudgetMs)");
   const end = main.indexOf("endFleetLock(chosen)", follow);
   assert.ok(follow > 0 && end > follow, "the end follows the follow");
+  assert.match(main, /if \(!outcome\.replaced\) endFleetLock\(chosen\);/, "A11-901: not when another run holds the unit, which walks the fleet under this lock");
   assert.ok(end < main.indexOf("exit(outcome.status)", follow), "and precedes the exit a FAILED run takes, which is the case the lock is for");
   assert.match(start.slice(0, start.indexOf("return unit;")), /catch \(cause\) \{\s*exitUnitFailedToStart\(chosen, cause, deps\);/);
   assert.match(source, /function exitUnitFailedToStart[\s\S]*?endLock = endFleetLock[\s\S]*?FAILED TO START[\s\S]*?endLock\(chosen\);\s*return exit\(failure\.status/,

@@ -304,6 +304,15 @@ test("A11-901: an interrupted put-back keeps the box's trial record", async () =
   assert.equal((await finish(await follow([RUNNING, ENDED], back), records)).written.length, 1);
 });
 
+test("A11-901: an interrupted trial exits 7, not the partial trial's 6", async () => {
+  const log = `${RECAP}a11y-worker-8 : ok=2 changed=0 unreachable=0 failed=1\n`;
+  const trial = { staged: { package: "@a11ign/nvda-worker", version: "0.19.0", code: "d1c98aa032198754", core: "7".repeat(40) }, owner: "A11-732" };
+  const end = (status: number | null) => observed(() => finishRun({ chosen: "deploy.yml", outcome: { status, replaced: false, log },
+    limitFlag: "a11y-worker-6,a11y-worker-8", trial }, { exit, ssh: () => "" }));
+  assert.equal((await end(2)).status, 6, "the positive control: this trial is partial");
+  assert.equal((await end(null)).status, 7);
+});
+
 test("A11-901: the in-progress rule and the verdict table", () => {
   assert.equal(isInProgress(parseUnitState(STOPPING)), true);
   assert.equal(isInProgress(parseUnitState(ENDED)), false);
