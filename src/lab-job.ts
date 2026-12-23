@@ -66,7 +66,7 @@ import { leaveOutParked } from "./fleet-parked.ts";
 import type { Parked } from "./fleet-parked.ts";
 import { wakeFailed, wakeFleet, wakeReportLine } from "./fleet-wake.ts";
 // #3289: `--qualify-sha` says the fleet part's verdict on a sha. The sequence lives beside the poster it calls.
-import { announcingDispatch, layerRefsFromLockfile, qualificationRequest, readRecordFrom, defaultRecordDir, runQualified, withLayerRefs } from "./qualification-run.ts";
+import { announcingDispatch, layerRefsFromLockfile, qualificationRequest, readRecordWhereAtomautSays, runQualified, withLayerRefs } from "./qualification-run.ts";
 import { postQualificationStatus } from "./post-qualification-status.ts";
 // #2803: the SAME two-read-plus-`/health` rule `doctor` and `worker:code` use (#2790), imported rather than
 // restated -- a second copy of "when is a neighbour-table address to be trusted" is the one that drifts.
@@ -660,12 +660,11 @@ async function wakeOrRefuse({ needed, selected }: { needed: Worker[]; selected: 
 // `wake` is passed HERE and defaults to nothing in `run`, so a test that drives `run` with fakes cannot
 // reach a real socket by leaving a dependency out. `lab-job.test.ts`-style tests read this line (#2655).
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const recordDir = defaultRecordDir();
   const qualify = {
     post: postQualificationStatus,
     layerRefs: layerRefsFromLockfile,
     readRecord: (query: { job: string; row: number; since: number; }) =>
-      readRecordFrom(recordDir, query, (text) => process.stderr.write(text)),
+      readRecordWhereAtomautSays(query, { say: (text) => process.stderr.write(text) }),
   };
   process.exit(await run(process.argv.slice(2), { wake: wakeNeeded, resolvePool: resolvePoolAtUseTime, readDrift: driftingBoxes, qualify, openIncident: openFleetBuildIncident }) ?? 0);
 }

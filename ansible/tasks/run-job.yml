@@ -646,23 +646,57 @@
 #
 # A DISPATCH KILLED BEFORE THIS TASK WRITES NOTHING. That is the known hole: the unit is left `exited` on the
 # lab and only `lab:status` sees it.
-- name: "Make the directory the gate reads: {{ job_name }}"
+# WHERE THE RECORD GOES IS ATOMAUT'S ANSWER, never a path spelled here (A11-864). NO FALLBACK: a failed ask, or an
+# answer that does not start with `/`, writes no record, is said below, and leaves the job's own verdict alone.
+# `qualification-run.ts` asks the same command.
+- name: "Ask atomaut where job records go: {{ job_name }}"
   when: row is defined
   delegate_to: localhost
   become: false
   run_once: true
+  ansible.builtin.command:
+    argv: [atomaut, state:path, lab-jobs]
+  register: lab_job_record_dir
+  changed_when: false
+  ignore_errors: true
+  timeout: 30
+
+- name: "No record will be written, row {{ row | default('-') }}: {{ job_name }}"
+  when:
+    - row is defined
+    - lab_job_record_dir is failed or (lab_job_record_dir.stdout | default('') | trim) is not match('/')
+  delegate_to: localhost
+  become: false
+  run_once: true
+  ansible.builtin.debug:
+    msg: >-
+      `atomaut state:path lab-jobs` did not answer with a path, so the gate is not told this job ended.
+      It answered {{ (lab_job_record_dir.stdout | default('') | trim) | to_json }}, exit {{ lab_job_record_dir.rc | default('none') }}:
+      {{ lab_job_record_dir.stderr | default('') or lab_job_record_dir.msg | default('') }}
+
+- name: "Make the directory the gate reads: {{ job_name }}"
+  when:
+    - row is defined
+    - lab_job_record_dir is succeeded
+    - (lab_job_record_dir.stdout | default('') | trim) is match('/')
+  delegate_to: localhost
+  become: false
+  run_once: true
   ansible.builtin.file:
-    path: "{{ lookup('env', 'HOME') }}/.cache/a11ign/lab-jobs"
+    path: "{{ lab_job_record_dir.stdout | trim }}"
     state: directory
     mode: "0755"
   ignore_errors: true
 
 - name: "Tell the gate this job ended, for row {{ row | default('-') }}: {{ job_name }}"
-  when: row is defined
+  when:
+    - row is defined
+    - lab_job_record_dir is succeeded
+    - (lab_job_record_dir.stdout | default('') | trim) is match('/')
   delegate_to: localhost
   become: false
   ansible.builtin.copy:
-    dest: "{{ lookup('env', 'HOME') }}/.cache/a11ign/lab-jobs/{{ job_name }}-{{ job_invocation.stdout | trim }}.json"
+    dest: "{{ lab_job_record_dir.stdout | trim }}/{{ job_name }}-{{ job_invocation.stdout | trim }}.json"
     mode: "0644"
     content: >-
       {{ {
