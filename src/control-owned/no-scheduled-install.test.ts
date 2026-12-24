@@ -9,7 +9,7 @@
  *   1. EVERY SYSTEMD UNIT control ships (`ansible/files/*.service`, and any `[Service]` text inside a playbook such as the old `patch-schedule.yml`) runs commands
  *      from an ALLOWLIST of read-only or freeze-only ones, each with the reason it is safe. A command the list does not name FAILS, so the next timer someone adds is
  *      classified by an argument, not by luck. The old patch window's `ExecStart` is a fixture below and is refused.
- *   2. NO FILE THAT THE FREEZE RUNS reaches an install module: `freeze.yml` (the play, the role's freeze and Copilot eviction files, and the eviction's module)
+ *   2. NO FILE THAT THE FREEZE RUNS reaches an install module: `freeze.yml` (the play, the role's freeze, attempt and Copilot eviction files, and the eviction's module)
  *      and `freeze-proof.yml`.
  *   3. NO SCHEDULED TASK ON A BOX runs an installer or an updater.
  *
@@ -263,7 +263,8 @@ test("control-unit-drift derives the freeze and drift pairs as shipped, and the 
 const INSTALLERS = /\b(win_updates|win_package|win_get_url|win_chocolatey|win_hotfix|win_feature|win_dsc|a11y_nvda(?!_updates)|msiexec(\.exe)?["']?\s+\/[a-z]|choco(latey)?\b|winget|Install-WindowsUpdate|Install-Package|Install-Module|Start-BitsTransfer|Invoke-WebRequest|wuauclt|UsoClient[^\n]*Start(Download|Install))\b/;
 const code = (text: string) => text.split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
 
-const FREEZE_FILES = ["ansible/freeze.yml", "ansible/freeze-proof.yml", "ansible/roles/worker/tasks/freeze.yml", "ansible/roles/worker/tasks/copilot.yml",
+const FREEZE_FILES = ["ansible/freeze.yml", "ansible/freeze-proof.yml", "ansible/roles/worker/tasks/freeze.yml", "ansible/roles/worker/tasks/freeze-attempt.yml",
+  "ansible/roles/worker/tasks/copilot.yml",
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_copilot.ps1"];
 
 test("freeze.yml, freeze-proof.yml and the role files and module the daily run reaches use no install module", () => {

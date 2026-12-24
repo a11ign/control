@@ -6,7 +6,7 @@
  * installer that re-registers the tasks and the service does not remove it. A11-183 blocked the ROOT `MicrosoftEdgeUpdate.exe`; that was not enough, because the
  * versioned folders (`1.3.299.15\`, `1.3.303.7\`) hold copies of the same image and which exist differs per box.
  *
- * So the rule is laid by `tasks/freeze.yml` (which runs on every provision AND daily), one for each binary it DISCOVERS, a renamed one found by its suffix and
+ * So the rule is laid by `tasks/freeze.yml` (in `freeze-attempt.yml`; the freeze runs on every provision AND daily), one for each binary it DISCOVERS, a renamed one found by its suffix and
  * blocked at its ORIGINAL path, because the install restores the original name and the rule must already be there. It is a PROGRAM rule, not an FQDN rule: a
  * program rule blocks every endpoint the updater would use, and FQDN dynamic keywords resolve through Defender's network protection, which these boxes cannot be
  * relied on to run. `firewall.yml` no longer carries the root-only rule.
@@ -25,16 +25,16 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
-const FREEZE_PATH = fileURLToPath(new URL("../../ansible/roles/worker/tasks/freeze.yml", import.meta.url));
+const ATTEMPT_PATH = fileURLToPath(new URL("../../ansible/roles/worker/tasks/freeze-attempt.yml", import.meta.url));
 const FIREWALL = read("../../ansible/roles/worker/tasks/firewall.yml");
 const DEFAULTS = read("../../ansible/roles/worker/defaults/main.yml");
 const EDGE_VERSION = read("../../ansible/roles/worker/tasks/edge-version.yml");
-const FREEZE_TEXT = read("../../ansible/roles/worker/tasks/freeze.yml");
+const ATTEMPT_TEXT = read("../../ansible/roles/worker/tasks/freeze-attempt.yml");
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Task = Record<string, any>;
 const FREEZE_TASKS: Task[] = JSON.parse(execFileSync("python3", ["-I", "-c",
-  "import sys, json, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))[0]['block']))", FREEZE_PATH], { encoding: "utf8" }));
+  "import sys, json, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))", ATTEMPT_PATH], { encoding: "utf8" }));
 
 const RULE_TASK = "The Edge updater's network is blocked";
 const READ_BACK = "Refuse to call this box frozen";
@@ -42,7 +42,7 @@ const UPDATER_EXE = "C:\\Program Files (x86)\\Microsoft\\EdgeUpdate\\MicrosoftEd
 
 const scriptOf = (tasks: Task[], prefix: string): string => {
   const task = tasks.find((candidate) => String(candidate.name).startsWith(prefix));
-  assert.ok(task, `freeze.yml has no task starting "${prefix}": this test examines nothing`);
+  assert.ok(task, `freeze-attempt.yml has no task starting "${prefix}": this test examines nothing`);
   return String(task["ansible.windows.win_powershell"].script);
 };
 const parametersOf = (tasks: Task[], prefix: string): Record<string, string> =>
@@ -144,7 +144,7 @@ test("control: a read-back that stops checking any of those FAILS", () => {
 
 test("the rule is laid by the freeze, which runs on every provision and daily, and no longer by firewall.yml", () => {
   assert.doesNotMatch(FIREWALL.replace(/^\s*#.*$/gm, ""), /Edge updater|worker_edge_updater_exe|win_firewall_rule:\n\s+name: "a11ign block/, "firewall.yml keeps the worker's own inbound rules only");
-  assert.ok(FREEZE_TEXT.includes(`- name: ${RULE_TASK}`));
+  assert.ok(ATTEMPT_TEXT.includes(`- name: ${RULE_TASK}`));
   assert.ok(FREEZE_TASKS.some((task) => String(task.name).startsWith(RULE_TASK)));
 });
 

@@ -62,7 +62,8 @@ The UTM VMs keep their own lifecycle through `worker-ctl.sh` and are **not** man
 | `policy.yml` | Edge, notifications, OneDrive, screensaver (Windows Update is `freeze.yml`'s, A11-205) |
 | `firewall.yml` | the worker port, SSH, and the allow-app alert that would block the whole desktop; its last task (`firewall_readback`, A11-803) only reads, and fails when a profile is off or allows inbound by default or an enabled inbound allow rule could admit NVDA's relay (TCP 6837). It lays no block rule: one broke capture on a box, for a reason not known |
 | `edge-version.yml` | the pinned Edge (from `deploy-pins.json`), installed in a block whose `always:` freezes, and the detector that reports when the updater is not frozen |
-| `freeze.yml` | **every lever that stops a self-updater**, values included: Windows Update, Medic, the Store, Defender's signatures, the Edge updater. Run on every provision, daily by `ansible/freeze.yml` (which then runs `copilot.yml`), and in `always:` of `patch.yml`. Installs nothing (A11-205) |
+| `freeze.yml` | **every lever that stops a self-updater**, values included: Windows Update, Medic, the Store, Defender's signatures, the Edge updater. Run on every provision, daily by `ansible/freeze.yml` (which then runs `copilot.yml`), and in `always:` of `patch.yml`. A lever read back wrong is frozen again, up to three attempts in all, before the box fails (A11-936). Installs nothing (A11-205) |
+| `freeze-attempt.yml` | one attempt at the freeze: every lever applied, then read back. Imported only by `freeze.yml` |
 | `nvda.yml` | pnpm install, guidepup, NVDA (refused unless it is the manifest's), the Speech Viewer, and NVDA's update checks off |
 | `tasks.yml` | `a11ycheck`, the display-mode logon task, and removing `a11ybootstrap`; imports `worker-task.yml` first |
 | `worker-task.yml` | `a11ysrv` on the published launcher. `deploy.yml` runs this same file before it restarts the task, then reads the action back (A11-204) |
@@ -162,8 +163,10 @@ writes its records after its last box. `pnpm run fleet:drift` by hand exits 3 at
 are up, then wakes the silent ones and freezes those; auto-off powers them down again. What it could not freeze is left to the next firing. `runs/fleet-freeze-day.json` holds the day: `frozen`, `putBack`, the boxes still
 to do (`unreachable`, `failed`, `leased`, `unfinished`), `parked`, and `missed`. The unit fails:
 
-- at once, and until the box is frozen, when a lever or the Copilot eviction did not hold;
+- at once, and until the box is frozen, when a lever (after three attempts, A11-936) or the Copilot eviction did not hold;
 - from 20:00 UTC, when a working box has not been frozen that day. Earlier it is only named, because a later firing may still freeze it.
+
+A lever the freeze's own read-back finds wrong is frozen again in the same run, up to three attempts, and each is printed as `attempt N of 3`.
 
 A lever that was put back and held is not a failure, nor is a Copilot app that was removed. `putBackTally` counts them, per lever and per box, by the day. Two are expected, because Windows undoes them itself after a
 restart: `PcaPatchDbTask` is enabled again within minutes, and `wuauserv` is sometimes set back to manual about 13 minutes later. Any other is printed as `not on the expected list`.

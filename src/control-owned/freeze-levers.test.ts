@@ -2,7 +2,7 @@
  * THE FREEZE: EVERY LEVER THAT STOPS A BOX UPGRADING ITSELF IS IN `tasks/freeze.yml`, WITH ITS VALUE, AND IS READ BACK (A11-205, docs/adr/0001).
  *
  * `freeze.yml` holds the levers as data (`freeze_registry_values`, `freeze_services`, `freeze_tasks_disabled`, `freeze_tasks_unregistered`) and four
- * scripts that apply them and one that reads every one back from the box. This file holds an INDEPENDENT COPY of what each lever must be, as literals, so a
+ * scripts that apply them and one that reads every one back from the box (those five in `freeze-attempt.yml`, A11-936). This file holds an INDEPENDENT COPY of what each lever must be, as literals, so a
  * change to a value, or a lever dropped, is what fails here: the role's own read-back only proves the box matches the role, not that the role still
  * asks for the right thing (the shape `update-deferral-policy.test.ts` and `worker-port.test.ts` use).
  *
@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const path = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 const FREEZE_PATH = path("../../ansible/roles/worker/tasks/freeze.yml");
+const ATTEMPT_PATH = path("../../ansible/roles/worker/tasks/freeze-attempt.yml");
 const DEFAULTS = readFileSync(path("../../ansible/roles/worker/defaults/main.yml"), "utf8");
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -28,18 +29,25 @@ type Yaml = any;
 type Lever = { path: string; name: string; value?: string | number; type?: string; lift?: string; soft?: boolean; state?: string };
 type Service = { name: string; lift_start?: number };
 type TaskSpec = { path: string; name: string };
-type Freeze = { vars: { registry: Lever[]; services: Service[]; disabled: TaskSpec[]; unregistered: TaskSpec[]; raw: Record<string, Yaml> }; tasks: Yaml[]; text: string };
+type Freeze = {
+  vars: { registry: Lever[]; services: Service[]; disabled: TaskSpec[]; unregistered: TaskSpec[]; raw: Record<string, Yaml> };
+  /** One attempt's tasks (`freeze-attempt.yml`), and the block of `freeze.yml` that imports them. */
+  tasks: Yaml[]; block: Yaml[]; text: string;
+};
+
+const parseYaml = (file: string): Yaml => JSON.parse(execFileSync("python3", ["-I", "-c",
+  "import sys, json, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))", file], { encoding: "utf8" }));
 
 function parseFreeze(): Freeze {
-  const parsed = JSON.parse(execFileSync("python3", ["-I", "-c",
-    "import sys, json, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))", FREEZE_PATH], { encoding: "utf8" }));
+  const parsed = parseYaml(FREEZE_PATH);
   assert.equal(parsed.length, 1, "freeze.yml is one block task");
   const raw = parsed[0].vars as Record<string, Yaml>;
   return {
     vars: { registry: raw.freeze_registry_values, services: raw.freeze_services, disabled: raw.freeze_tasks_disabled,
       unregistered: raw.freeze_tasks_unregistered, raw },
-    tasks: parsed[0].block,
-    text: readFileSync(FREEZE_PATH, "utf8"),
+    tasks: parseYaml(ATTEMPT_PATH),
+    block: parsed[0].block,
+    text: [FREEZE_PATH, ATTEMPT_PATH].map((file) => readFileSync(file, "utf8")).join("\n"),
   };
 }
 const FREEZE = parseFreeze();
@@ -207,7 +215,7 @@ test("the Edge updater's two services come from the role's list, and the role de
 
 const taskNamed = (prefix: string): Yaml => {
   const found = FREEZE.tasks.find((task) => typeof task.name === "string" && task.name.startsWith(prefix));
-  assert.ok(found, `freeze.yml has no task starting "${prefix}"`);
+  assert.ok(found, `freeze-attempt.yml has no task starting "${prefix}"`);
   return found;
 };
 const parametersOf = (task: Yaml): Record<string, string> => task["ansible.windows.win_powershell"].parameters;
@@ -279,24 +287,44 @@ test("Medic is handled: its service and tasks are frozen, and what SYSTEM is ref
   assert.match(tasks, /\$refused \+= "Disable-ScheduledTask /, "a refused task is handed on, not lost");
 });
 
-test("a box whose connection dropped mid-freeze is not marked frozen: the fact that says so is set only when no step was unreachable", () => {
-  const remember = taskNamed("Remember what this run had to put back");
-  assert.deepEqual([...remember.when].sort(), ["freeze_edge_levers", "freeze_firewall_levers", "freeze_proof", "freeze_registry", "freeze_service_levers", "freeze_task_levers"]
+const inBlock = (prefix: string): Yaml => {
+  const found = FREEZE.block.find((task) => String(task.name).startsWith(prefix));
+  assert.ok(found, `freeze.yml has no task starting "${prefix}"`);
+  return found;
+};
+
+test("a box whose connection dropped mid-freeze is not marked frozen: an attempt counts only when no step was unreachable, and only a held one marks the box", () => {
+  const keep = taskNamed("Keep this attempt's read-back");
+  assert.deepEqual([...keep.when].sort(), ["freeze_edge_levers", "freeze_firewall_levers", "freeze_proof", "freeze_registry", "freeze_service_levers", "freeze_task_levers"]
     .map((name) => `${name} is not unreachable`).sort(),
   "the daily play runs with ignore_unreachable, which lets an unreachable task fall through: each registered result is asked");
+  assert.equal(FREEZE.tasks.at(-1), keep, "set LAST: the next import's `when` is asked at each of its tasks, so the answer may not change part way");
+  const remember = inBlock("Remember what this run had to put back");
+  assert.equal(remember.when, "freeze_read_back == 'held'");
+  assert.equal(remember["ansible.builtin.set_fact"].worker_freeze_done, true);
+  const reset = FREEZE.block[0]["ansible.builtin.set_fact"];
+  assert.deepEqual([reset.freeze_read_back, reset.freeze_levers_changed, reset.worker_freeze_put_back, reset.worker_freeze_done], ["", [], [], false],
+    "one upgrade freezes a box several times, and an earlier freeze's result may not stand for a later one");
 });
 
 test("what only TrustedInstaller could change is recorded as put back, so Medic re-arming a lever is named by the daily run", () => {
-  const remember = taskNamed("Remember what this run had to put back");
-  const facts = JSON.stringify(remember["ansible.builtin.set_fact"]);
+  const facts = JSON.stringify(taskNamed("Keep this attempt's read-back")["ansible.builtin.set_fact"]);
   for (const source of ["freeze_registry.result.changed_levers", "freeze_service_levers.output", "freeze_task_levers.output", "freeze_edge_levers.output", "freeze_firewall_levers.output",
     "freeze_service_levers.result.refused", "freeze_task_levers.result.refused"]) {
     assert.ok(facts.includes(source), `${source} is not in what the box reports as put back`);
   }
   assert.match(facts, /as TrustedInstaller: /);
-  assert.equal(remember["ansible.builtin.set_fact"].worker_freeze_done, true, "set LAST, after the read-back: a box that failed part way has neither fact");
-  const names = FREEZE.tasks.map((task) => String(task.name));
-  assert.ok(names.indexOf(remember.name) > names.findIndex((name) => name.startsWith("Refuse to call this box frozen")), "after the read-back");
+  assert.equal(inBlock("Remember what this run had to put back")["ansible.builtin.set_fact"].worker_freeze_put_back, "{{ freeze_levers_changed }}");
+});
+
+test("A11-936: there is one import of the attempt for each of `freeze_attempts`, in order, and each after the first runs only on a wrong lever", () => {
+  const imports = FREEZE.block.filter((task) => task["ansible.builtin.import_tasks"] === "freeze-attempt.yml");
+  assert.equal(FREEZE.vars.raw.freeze_attempts, 3);
+  assert.deepEqual(imports.map((task) => task.vars.freeze_attempt), [1, 2, 3]);
+  assert.deepEqual(imports.map((task) => task.when), [undefined, "freeze_read_back == 'wrong'", "freeze_read_back == 'wrong'"]);
+  assert.equal(taskNamed("Refuse to call this box frozen").failed_when,
+    "freeze_proof is failed and (freeze_attempt | int >= freeze_attempts | int or freeze_proof.result.wrong | default([]) | length == 0)",
+    "only a listed lever before the last attempt is forgiven");
 });
 
 // ---- the Edge updater, the Store, and the image ------------------------------------------------------------------------------------------------
