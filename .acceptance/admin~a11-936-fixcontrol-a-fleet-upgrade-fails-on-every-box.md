@@ -8,7 +8,7 @@ with the Windows modules faked.
 
 Acceptance:
 ```bash
-command -v ansible-playbook
+ansible-playbook --version
 node --test src/control-owned/freeze-play.test.ts
 node --test src/control-owned/freeze-levers.test.ts src/control-owned/edge-updater-firewall.test.ts src/control-owned/no-scheduled-install.test.ts src/control-owned/provision-stamp-inputs.test.ts
 pnpm run typecheck
