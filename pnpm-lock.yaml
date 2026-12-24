@@ -12,8 +12,8 @@ importers:
         specifier: 0.11.0
         version: 0.11.0(@a11ign/scorer@0.3.3)(@rstest/core@0.12.6)(typescript@7.0.2)
       '@a11ign/screenreader-worker':
-        specifier: 0.30.0
-        version: 0.30.0
+        specifier: 0.30.7
+        version: 0.30.7
     devDependencies:
       '@a11ign/toolchain':
         specifier: ^0.17.3
@@ -66,8 +66,8 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  '@a11ign/screenreader-worker@0.30.0':
-    resolution: {integrity: sha512-m3eeG7tx/jXSxnV+jOObb8+SA/r31LWwzmvO9kJ1sG+bHSqduKsYk9qsz7S+82TXlbIPR3gaRB65atMJLD7AWA==}
+  '@a11ign/screenreader-worker@0.30.7':
+    resolution: {integrity: sha512-aHpZkgGJdmzcgXxV4EfJrfOuXXkv/48ANIFBskbLUHOrq2UXbVwIGY9UmQ2FmdHNF7LSDx83nU+DDLAlHB5Rgg==}
     engines: {node: '>=24'}
     hasBin: true
 
@@ -798,7 +798,7 @@ snapshots:
       - '@rstest/coverage-v8'
       - typescript
 
-  '@a11ign/screenreader-worker@0.30.0':
+  '@a11ign/screenreader-worker@0.30.7':
     dependencies:
       '@guidepup/guidepup': 0.41.1
     transitivePeerDependencies:
