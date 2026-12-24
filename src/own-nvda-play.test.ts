@@ -32,6 +32,17 @@ $given = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $Ansible = [pscustomobject]@{ Changed = $true; Failed = $false }
 $params = @{}
 if ($given.parameters) { foreach ($p in $given.parameters.PSObject.Properties) { $params[$p.Name] = $p.Value } }
+# A helper that ends with its parent, made to happen every time: the PID the fixture named ends after the task listed it and before the task's first stop.
+function Stop-Process {
+  $named = Join-Path $env:HOME 'exit-before-stop'
+  if (Test-Path -LiteralPath $named) {
+    $leaving = [Diagnostics.Process]::GetProcessById([int](Get-Content -LiteralPath $named))
+    $leaving.Kill()
+    if (-not $leaving.WaitForExit(30000)) { throw "the process the test named does not end" }
+    Remove-Item -LiteralPath $named
+  }
+  Microsoft.PowerShell.Management\\Stop-Process @args
+}
 $output = @(& ([scriptblock]::Create($given.script)) @params)
 ConvertTo-Json -Depth 6 -Compress @{ output = $output; changed = $Ansible.Changed; failed = $Ansible.Failed }
 '''
@@ -140,7 +151,11 @@ async function fixture({ busy = false }: FixtureOptions = {}) {
     rmSync(root, { recursive: true, force: true });
   };
   const workerStarts = () => (existsSync(join(root, "win_shell.log")) ? readFileSync(join(root, "win_shell.log"), "utf8").split("Start-ScheduledTask").length - 1 : 0);
-  return { run, installed, profile, fetched, build, pin, workerStarts, damageCopies: () => writeFileSync(join(root, "damage-the-copy"), ""), close };
+  const damageCopies = () => writeFileSync(join(root, "damage-the-copy"), "");
+  const named = join(root, "exit-before-stop");
+  const exitsBeforeStop = (pid: number) => writeFileSync(named, String(pid));
+  const stillToExit = () => existsSync(named);
+  return { run, installed, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit, close };
 }
 
 const ONE_BOX = ["--limit", "box-a"];
@@ -249,9 +264,9 @@ playTest("an archive that does not hold what the file list says never takes the 
 });
 
 /** A process whose executable is inside the install, as an NVDA the worker kept would be. */
-async function runFromInstall(installed: string) {
+async function runFromInstall(installed: string, name = "running") {
   // Node's own binary: `sleep` is one program for every coreutils name on some hosts, and a copy under another name exits at once.
-  const executable = join(installed, "running");
+  const executable = join(installed, name);
   copyFileSync(process.execPath, executable);
   chmodSync(executable, 0o755);
   const running = spawn(executable, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -274,5 +289,23 @@ playTest("an NVDA the idle worker still runs from our folder is ended, and the w
     } finally {
       running.kill();
     }
+  }
+});
+
+playTest("a process that exits after it was listed does not fail the removal", async (fleet) => {
+  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  const staying = await runFromInstall(fleet.installed);
+  const leaving = await runFromInstall(fleet.installed, "leaving");
+  try {
+    fleet.exitsBeforeStop(leaving.pid as number);
+    const result = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
+    assert.equal(result.status, 0, result.output);
+    assert.equal(fleet.stillToExit(), false, "the named process was ended between the listing and the stop");
+    assert.equal(staying.signalCode, "SIGKILL", "the other process was ended");
+    assert.equal(fleet.workerStarts(), 1, "the worker was restarted once");
+    assert.equal(existsSync(fleet.installed), false);
+  } finally {
+    staying.kill();
+    leaving.kill();
   }
 });

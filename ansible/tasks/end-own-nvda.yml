@@ -14,7 +14,8 @@
       $ours = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
       $Ansible.Changed = $ours.Count -gt 0
       foreach ($process in $ours) {
-        Stop-Process -Id $process.Id -Force
+        # The listed object, not its PID looked up again: a helper can end with its parent after it was listed, and that is success.
+        Stop-Process -InputObject $process -Force
         if (-not $process.WaitForExit(30000)) { throw "PID $($process.Id) from $Install does not end; nothing was changed" }
         $process.Id
       }
