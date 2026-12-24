@@ -1,0 +1,354 @@
+---
+# ONE ATTEMPT AT THE FREEZE: apply every lever, then read every lever back. Imported only by `freeze.yml`, `freeze_attempts` times, each import passing its own
+# `freeze_attempt`; the levers, their values and `become` are there. A later attempt runs only when the one before it read back a lever that was wrong
+# (A11-936: Windows restarted `wuauserv` between the freeze and its read-back on a whole batch).
+- name: Windows Update, the Store and Defender's signatures may not fetch anything — policy values
+  ansible.windows.win_powershell:
+    parameters:
+      Values: "{{ freeze_registry_values }}"
+      Lift: "{{ freeze_lift_windows }}"
+    script: |
+      param($Values, $Lift)
+      $Ansible.Changed = $false
+      $changed = @()
+      $soft = @()
+      foreach ($v in $Values) {
+        $remove = ($v.state -eq 'absent') -or ($Lift -and $v.lift -eq 'absent')
+        try {
+          $cur = $null
+          try { $cur = (Get-ItemProperty -LiteralPath $v.path -Name $v.name -ErrorAction Stop).($v.name) } catch { $cur = $null }
+          if ($remove) {
+            if ($null -ne $cur) {
+              if (-not $Ansible.CheckMode) { Remove-ItemProperty -LiteralPath $v.path -Name $v.name -Force -ErrorAction Stop }
+              $changed += "$($v.name) removed"
+            }
+          } elseif ($null -eq $cur -or "$cur" -ne "$($v.value)") {
+            if (-not $Ansible.CheckMode) {
+              if (-not (Test-Path -LiteralPath $v.path)) { New-Item -Path $v.path -Force -ErrorAction Stop | Out-Null }
+              $kind = if ($v.type -eq 'string') { 'String' } else { 'DWord' }
+              $value = if ($kind -eq 'DWord') { [int]$v.value } else { [string]$v.value }
+              New-ItemProperty -LiteralPath $v.path -Name $v.name -Value $value -PropertyType $kind -Force -ErrorAction Stop | Out-Null
+            }
+            $changed += "$($v.name)=$($v.value)"
+          }
+        } catch {
+          if ($v.soft) { $soft += "$($v.name): $($_.Exception.Message)" } else { throw }
+        }
+      }
+      $Ansible.Changed = $changed.Count -gt 0
+      $Ansible.Result = @{ changed_levers = $changed; soft_refused = $soft }
+      $changed
+  register: freeze_registry
+
+- name: Services are frozen — the start type in the service manager AND the registry, and stopped
+  ansible.windows.win_powershell:
+    parameters:
+      Services: "{{ freeze_services }}"
+      EdgeServices: "{{ worker_edge_updater_services }}"
+      Lift: "{{ freeze_lift_windows }}"
+    script: |
+      param($Services, $EdgeServices, $Lift)
+      $Ansible.Changed = $false
+      $changed = @()
+      $refused = @()
+      # The service manager's own word for each registry start type. It keeps its OWN copy of the start type and reads the registry's again only at the next
+      # boot, so a registry write alone leaves a service startable until then (the guard's own comment in edge-version.yml recorded this, A11-183).
+      $mode = @{ 2 = 'Automatic'; 3 = 'Manual'; 4 = 'Disabled' }
+      foreach ($s in (@($Services) + @($EdgeServices | ForEach-Object { @{ name = $_ } }))) {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.name)"
+        if (-not (Test-Path -LiteralPath $key)) { continue }
+        $lifting = $Lift -and ($null -ne $s.lift_start)
+        $want = if ($lifting) { [int]$s.lift_start } else { 4 }
+        $svc = Get-Service -Name $s.name -ErrorAction SilentlyContinue
+        $cur = (Get-ItemProperty -LiteralPath $key -Name Start -ErrorAction SilentlyContinue).Start
+        $differs = $cur -ne $want -or ($svc -and "$($svc.StartType)" -ne $mode[$want])
+        if (-not $Ansible.CheckMode) {
+          # EVERY RUN, whether or not what `sc qc` and the registry say already matches. Measured live (a11y-worker-13, 2026-10-24): after a registry-only change the service
+          # manager reported DISABLED and the registry said 4, and `sc start wuauserv` STILL succeeded; one `sc config start= disabled` made it refuse (1058). Its own copy of the
+          # start type is what is enforced, and only a call through it is sure to set that. It costs one call and is idempotent.
+          # The service manager first. SYSTEM is withheld SERVICE_CHANGE_CONFIG on some of these (edgeupdate, A11-183), so a refusal falls back to the registry.
+          try { Set-Service -Name $s.name -StartupType $mode[$want] -ErrorAction Stop } catch { $null = $_ }
+          if ((Get-ItemProperty -LiteralPath $key -Name Start -ErrorAction SilentlyContinue).Start -ne $want) {
+            try { Set-ItemProperty -LiteralPath $key -Name Start -Value $want -Type DWord -ErrorAction Stop } catch {
+              # Owned by TrustedInstaller (WaaSMedicSvc): handed to the one-shot task below, as the same commands.
+              $refused += "Set-Service -Name '$($s.name)' -StartupType $($mode[$want]) -ErrorAction SilentlyContinue; Set-ItemProperty -LiteralPath '$key' -Name Start -Value $want -Type DWord"
+            }
+          }
+        }
+        if ($differs) { $changed += "$($s.name) Start=$want" }
+        if (-not $lifting -and $svc -and $svc.Status -ne 'Stopped') {
+          if (-not $Ansible.CheckMode) {
+            try { Stop-Service -Name $s.name -Force -ErrorAction Stop } catch { $refused += "Stop-Service -Name '$($s.name)' -Force -ErrorAction SilentlyContinue" }
+          }
+          $changed += "$($s.name) stopped"
+        }
+      }
+      $Ansible.Changed = $changed.Count -gt 0
+      $Ansible.Result = @{ refused = $refused }
+      $changed
+  register: freeze_service_levers
+
+- name: Scheduled tasks are frozen — Update Orchestrator, Medic, the Store scans and the other self-updaters disabled, the Edge updater's unregistered
+  ansible.windows.win_powershell:
+    parameters:
+      Disabled: "{{ freeze_tasks_disabled }}"
+      Unregistered: "{{ freeze_tasks_unregistered }}"
+    script: |
+      param($Disabled, $Unregistered)
+      $Ansible.Changed = $false
+      $changed = @()
+      $refused = @()
+      function Find-Task($spec) {
+        $found = @()
+        foreach ($t in @(Get-ScheduledTask -TaskPath $spec.path -ErrorAction SilentlyContinue)) {
+          if ($t.TaskName -like $spec.name) { $found += $t }
+        }
+        return $found
+      }
+      foreach ($spec in $Disabled) {
+        foreach ($t in @(Find-Task $spec)) {
+          if ($t.State -eq 'Disabled') { continue }
+          try {
+            if (-not $Ansible.CheckMode) {
+              # Stop before disable: Disable-ScheduledTask does not end an instance that is already running.
+              if ($t.State -eq 'Running') { Stop-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue }
+              Disable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop | Out-Null
+            }
+            $changed += "$($t.TaskPath)$($t.TaskName) disabled"
+          } catch {
+            $refused += "Disable-ScheduledTask -TaskPath '$($t.TaskPath)' -TaskName '$($t.TaskName -replace "'", "''")' | Out-Null"
+          }
+        }
+      }
+      foreach ($spec in $Unregistered) {
+        foreach ($t in @(Find-Task $spec)) {
+          if (-not $Ansible.CheckMode) {
+            if ($t.State -eq 'Running') { Stop-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue }
+            Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false -ErrorAction Stop
+          }
+          $changed += "$($t.TaskPath)$($t.TaskName) unregistered"
+        }
+      }
+      $Ansible.Changed = $changed.Count -gt 0
+      $Ansible.Result = @{ refused = $refused }
+      $changed
+  register: freeze_task_levers
+
+- name: What SYSTEM was refused is changed as TrustedInstaller, through a task that is removed again
+  when:
+    - not ansible_check_mode
+    - (freeze_service_levers.result.refused | default([]) + freeze_task_levers.result.refused | default([])) | length > 0
+  ansible.windows.win_powershell:
+    parameters:
+      Commands: "{{ freeze_service_levers.result.refused | default([]) + freeze_task_levers.result.refused | default([]) }}"
+    script: |
+      param($Commands)
+      $Ansible.Changed = $true
+      $name = 'a11y-freeze-trustedinstaller-once'
+      $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($Commands -join "`n")))
+      $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+      $principal = New-ScheduledTaskPrincipal -UserId 'NT SERVICE\TrustedInstaller' -LogonType ServiceAccount -RunLevel Highest
+      try {
+        Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
+        Start-ScheduledTask -TaskName $name
+        $deadline = (Get-Date).AddSeconds(60)
+        do { Start-Sleep -Seconds 1 } while ((Get-ScheduledTask -TaskName $name).State -eq 'Running' -and (Get-Date) -lt $deadline)
+        "TrustedInstaller ran $($Commands.Count) command(s), result $((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult)"
+      } finally {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+      }
+
+- name: The Edge updater is frozen — no process, no binary under its own name
+  ansible.windows.win_powershell:
+    parameters:
+      Dir: "{{ freeze_edge_updater_dir }}"
+      Suffix: "{{ freeze_frozen_suffix }}"
+    script: |
+      param($Dir, $Suffix)
+      $Ansible.Changed = $false
+      $changed = @()
+      # NOT WHILE THE ROLE'S OWN EDGE INSTALL IS RUNNING: the pinned MSI runs `MicrosoftEdgeUpdate.exe /install` itself, and stopping that fails the install.
+      $installing = @(Get-CimInstance Win32_Process -Filter "Name = 'msiexec.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'MicrosoftEdgeEnterprise' })
+      if ($installing.Count -eq 0) {
+        foreach ($p in @(Get-Process -Name 'MicrosoftEdgeUpdate*', 'MicrosoftEdge_X64_*' -ErrorAction SilentlyContinue)) {
+          if (-not $Ansible.CheckMode) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          $changed += "$($p.ProcessName) stopped"
+        }
+        if ($changed.Count -gt 0 -and -not $Ansible.CheckMode) { Start-Sleep -Seconds 2 }
+        # Recursive: the versioned folders (`1.3.299.15\`, `1.3.303.7\`) and `Download\` hold copies of the same image.
+        if (Test-Path -LiteralPath $Dir) {
+          foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'MicrosoftEdgeUpdate*.exe' })) {
+            if (-not $Ansible.CheckMode) { Move-Item -LiteralPath $f.FullName -Destination "$($f.FullName)$Suffix" -Force -ErrorAction Stop }
+            $changed += "$($f.FullName) renamed"
+          }
+        }
+      }
+      $Ansible.Changed = $changed.Count -gt 0
+      $changed
+  register: freeze_edge_levers
+
+- name: The Edge updater's network is blocked, one outbound rule for each updater binary
+  # A PROGRAM rule on every path, not an FQDN rule: a program rule blocks every endpoint the updater would use, and FQDN dynamic keywords resolve
+  # through Defender's network protection, which these boxes cannot be relied on to run. The paths are re-discovered on every freeze because the
+  # versioned folder names differ per box (A11-183 found the root binary alone was not enough). A renamed binary is found by its suffix.
+  ansible.windows.win_powershell:
+    parameters:
+      Dir: "{{ freeze_edge_updater_dir }}"
+      Suffix: "{{ freeze_frozen_suffix }}"
+      Prefix: "{{ freeze_edge_firewall_prefix }}"
+      Root: "{{ worker_edge_updater_exe }}"
+    script: |
+      param($Dir, $Prefix, $Suffix, $Root)
+      $Ansible.Changed = $false
+      $changed = @()
+      $paths = @($Root)
+      if (Test-Path -LiteralPath $Dir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue)) {
+          $original = if ($f.Name.EndsWith($Suffix)) { $f.FullName.Substring(0, $f.FullName.Length - $Suffix.Length) } else { $f.FullName }
+          if ((Split-Path -Leaf $original) -like 'MicrosoftEdgeUpdate*.exe') { $paths += $original }
+        }
+      }
+      foreach ($path in ($paths | Sort-Object -Unique)) {
+        $rule = "$Prefix $path"
+        $have = @(Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue)
+        $right = $have.Count -eq 1 -and $have[0].Enabled -eq 'True' -and $have[0].Direction -eq 'Outbound' -and $have[0].Action -eq 'Block' -and ($have[0] | Get-NetFirewallApplicationFilter).Program -eq $path
+        if ($right) { continue }
+        if (-not $Ansible.CheckMode) {
+          if ($have.Count -gt 0) { $have | Remove-NetFirewallRule }
+          New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Block -Program $path -Protocol Any -Profile Any -Enabled True | Out-Null
+        }
+        $changed += $rule
+      }
+      # The first version of this rule had one name for the root binary alone.
+      $old = @(Get-NetFirewallRule -DisplayName $Prefix -ErrorAction SilentlyContinue)
+      if ($old.Count -gt 0) {
+        if (-not $Ansible.CheckMode) { $old | Remove-NetFirewallRule }
+        $changed += "$Prefix (the root-only rule) removed"
+      }
+      $Ansible.Changed = $changed.Count -gt 0
+      $changed
+  register: freeze_firewall_levers
+
+- name: Refuse to call this box frozen unless every lever reads back
+  # Read from the box, not from the values just written. Under --check nothing was written, so there is nothing to read back.
+  when: not ansible_check_mode
+  ansible.windows.win_powershell:
+    parameters:
+      Values: "{{ freeze_registry_values }}"
+      Services: "{{ freeze_services }}"
+      EdgeServices: "{{ worker_edge_updater_services }}"
+      Disabled: "{{ freeze_tasks_disabled }}"
+      Unregistered: "{{ freeze_tasks_unregistered }}"
+      Lift: "{{ freeze_lift_windows }}"
+      Dir: "{{ freeze_edge_updater_dir }}"
+      Prefix: "{{ freeze_edge_firewall_prefix }}"
+      Suffix: "{{ freeze_frozen_suffix }}"
+      Root: "{{ worker_edge_updater_exe }}"
+    script: |
+      param($Values, $Services, $EdgeServices, $Disabled, $Unregistered, $Lift, $Dir, $Prefix, $Suffix, $Root)
+      $Ansible.Changed = $false
+      $wrong = @()
+      $soft = @()
+      $mode = @{ 2 = 'Automatic'; 3 = 'Manual'; 4 = 'Disabled' }
+      foreach ($v in $Values) {
+        $cur = $null
+        try { $cur = (Get-ItemProperty -LiteralPath $v.path -Name $v.name -ErrorAction Stop).($v.name) } catch { $cur = $null }
+        $remove = ($v.state -eq 'absent') -or ($Lift -and $v.lift -eq 'absent')
+        $bad = if ($remove) { $null -ne $cur } else { $null -eq $cur -or "$cur" -ne "$($v.value)" }
+        if ($bad) {
+          $line = "$($v.path)\$($v.name) is '$cur', wanted " + $(if ($remove) { 'absent' } else { "'$($v.value)'" })
+          if ($v.soft) { $soft += $line } else { $wrong += $line }
+        }
+      }
+      foreach ($s in (@($Services) + @($EdgeServices | ForEach-Object { @{ name = $_ } }))) {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.name)"
+        if (-not (Test-Path -LiteralPath $key)) { continue }
+        $lifting = $Lift -and ($null -ne $s.lift_start)
+        $want = if ($lifting) { [int]$s.lift_start } else { 4 }
+        $start = (Get-ItemProperty -LiteralPath $key -Name Start -ErrorAction SilentlyContinue).Start
+        if ($start -ne $want) { $wrong += "service $($s.name) Start is '$start', wanted $want" }
+        $svc = Get-Service -Name $s.name -ErrorAction SilentlyContinue
+        # The service manager's copy, which is what decides whether `Start-Service` works. A registry value it has not read yet is a lever that does not hold.
+        if ($svc -and "$($svc.StartType)" -ne $mode[$want]) { $wrong += "service $($s.name) is $($svc.StartType) in the service manager, wanted $($mode[$want]) (the registry's Start=$start is read again at the next boot)" }
+        if (-not $lifting -and $svc -and $svc.Status -ne 'Stopped') { $wrong += "service $($s.name) is $($svc.Status), wanted Stopped" }
+      }
+      foreach ($spec in $Disabled) {
+        foreach ($t in @(Get-ScheduledTask -TaskPath $spec.path -ErrorAction SilentlyContinue)) {
+          if ($t.TaskName -like $spec.name -and $t.State -ne 'Disabled') { $wrong += "task $($t.TaskPath)$($t.TaskName) is $($t.State), wanted Disabled" }
+        }
+      }
+      foreach ($spec in $Unregistered) {
+        foreach ($t in @(Get-ScheduledTask -TaskPath $spec.path -ErrorAction SilentlyContinue)) {
+          if ($t.TaskName -like $spec.name) { $wrong += "task $($t.TaskPath)$($t.TaskName) still exists, wanted it unregistered" }
+        }
+      }
+      $installing = @(Get-CimInstance Win32_Process -Filter "Name = 'msiexec.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'MicrosoftEdgeEnterprise' })
+      if ($installing.Count -eq 0) {
+        foreach ($p in @(Get-Process -Name 'MicrosoftEdgeUpdate*', 'MicrosoftEdge_X64_*' -ErrorAction SilentlyContinue)) { $wrong += "process $($p.ProcessName) is running" }
+      }
+      # A rule must exist, enabled, outbound, blocking and on EXACTLY that program, for the root image always and for every other updater binary found.
+      function Test-BlockRule($path) {
+        $rule = @(Get-NetFirewallRule -DisplayName "$Prefix $path" -ErrorAction SilentlyContinue)
+        $ok = $rule.Count -eq 1 -and $rule[0].Enabled -eq 'True' -and $rule[0].Direction -eq 'Outbound' -and $rule[0].Action -eq 'Block' -and ($rule[0] | Get-NetFirewallApplicationFilter).Program -eq $path
+        if (-not $ok) { return "no enabled outbound block rule for $path" }
+      }
+      $wrong += @(Test-BlockRule $Root)
+      if (Test-Path -LiteralPath $Dir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue)) {
+          if ($f.Name -like 'MicrosoftEdgeUpdate*.exe') { $wrong += "updater binary $($f.FullName) has its own name" }
+          if ($f.Name -like "MicrosoftEdgeUpdate*.exe$Suffix") { $wrong += @(Test-BlockRule ($f.FullName.Substring(0, $f.FullName.Length - $Suffix.Length))) }
+        }
+      }
+      if ($soft.Count -gt 0) { "NOT HELD (reported, not fought): " + ($soft -join '; ') }
+      $Ansible.Result = @{ wrong = $wrong }
+      if ($wrong.Count -gt 0) { $Ansible.Failed = $true; "freeze did not hold: " + ($wrong -join '; ') }
+      else { "frozen: $($Values.Count) policy values, $(@($Services).Count + @($EdgeServices).Count) services, the self-updater tasks, the Edge updater and its network" }
+  register: freeze_proof
+  # A lever found wrong before the last attempt is frozen again. The last attempt, and a failure that lists no lever (the script itself failed), fail the box.
+  failed_when: freeze_proof is failed and (freeze_attempt | int >= freeze_attempts | int or freeze_proof.result.wrong | default([]) | length == 0)
+
+- name: Say that a lever was put back, and that this box is frozen again
+  when:
+    - freeze_proof is not unreachable
+    - freeze_proof.result.wrong | default([]) | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: attempt {{ freeze_attempt }} of {{ freeze_attempts }}: {{ freeze_proof.output | default([]) | join(' ') }}.
+      Freezing this box again.
+
+- name: A lever read back wrong is said, and frozen again
+  when:
+    - freeze_proof is not unreachable
+    - freeze_proof.result.wrong | default([]) | length > 0
+  block:
+    - name: Say that a lever was put back, and that this box is frozen again
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: attempt {{ freeze_attempt }} of {{ freeze_attempts }}: {{ freeze_proof.output | default([]) | join(' ') }}.
+          Freezing this box again.
+
+    # `failed_when` has forgiven it, so the next attempt has to run even when a write of this one lost its connection: the last task records nothing then.
+    - name: The next attempt runs
+      ansible.builtin.set_fact:
+        freeze_read_back: wrong
+
+- name: Keep this attempt's read-back and what it changed
+  # LAST IN THIS FILE: `freeze_read_back` decides the next import, whose `when` is asked again at each of its tasks. Facts and not the registered results,
+  # which a skipped later attempt overwrites. The daily play runs with `ignore_unreachable`, which lets a task that lost its connection (measured live: "Data
+  # could not be sent to remote host ... #< CLIXML" during the read-back) fall through to here, so each result is asked: an attempt that lost one records nothing.
+  when:
+    - freeze_registry is not unreachable
+    - freeze_service_levers is not unreachable
+    - freeze_task_levers is not unreachable
+    - freeze_edge_levers is not unreachable
+    - freeze_firewall_levers is not unreachable
+    - freeze_proof is not unreachable
+  ansible.builtin.set_fact:
+    freeze_read_back: "{{ 'wrong' if freeze_proof.result.wrong | default([]) | length > 0 else 'held' }}"
+    freeze_read_back_output: "{{ freeze_proof.output | default([]) }}"
+    freeze_levers_changed: >-
+      {{ (freeze_levers_changed
+          + freeze_registry.result.changed_levers | default([]) + freeze_service_levers.output | default([]) + freeze_task_levers.output | default([])
+          + freeze_edge_levers.output | default([]) + freeze_firewall_levers.output | default([])
+          + (freeze_service_levers.result.refused | default([]) + freeze_task_levers.result.refused | default([])) | map('regex_replace', '^', 'as TrustedInstaller: ') | list)
+         | unique }}

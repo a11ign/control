@@ -94,6 +94,8 @@ const EXEMPT: Record<string, string> = {
     "Installs guidepup/NVDA (screenReaderVersion and guidepupVersion are live-measured cache-key fields, "
     + "same reasoning as edge-version.yml) and invokes a11y_speech_viewer, which IS hashed (HASHED_HERE), and "
     + "a11y_nvda_updates, which is exempt below.",
+  "ansible/roles/worker/tasks/freeze-attempt.yml":
+    "One attempt at THE FREEZE (A11-936): the scripts that apply freeze.yml's levers and read them back. Exempt for the reason freeze.yml is.",
   "ansible/roles/worker/tasks/freeze.yml":
     "THE FREEZE (A11-205): every lever that stops a self-updater, with its values, deliberately NOT in defaults/main.yml so that "
     + "none of them moves provisionRevision. It changes what a box may INSTALL, never what a capture observes: the versions it holds "
