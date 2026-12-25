@@ -559,10 +559,9 @@ function ssh(command: string, { capture = false, timeoutMs = DEFAULT_PLAYBOOK_TI
 /**
  * The current BRANCH, not the commit, and that distinction is load-bearing.
  *
- * `deploy.yml` fast-forwards each guest with `git merge --ff-only origin/{{ a11y_git_ref }}`, so the ref
- * has to be something `origin/<ref>` resolves to. A commit does not: this repo has already spent a run on
- * `-e ref=<sha>` becoming an unresolvable `origin/<sha>`, and two of the uses had `failed_when: false`, so
- * the empty read was taken for a zero.
+ * It names the branch the CONTROL PLANE checks out, and `--ref`'s checks ask origin for `origin/<ref>`. It never reaches a box (A11-948). A commit does not
+ * resolve that way: this repo has already spent a run on `-e ref=<sha>` becoming an unresolvable `origin/<sha>`, and two of the uses had
+ * `failed_when: false`, so the empty read was taken for a zero.
  */
 /**
  * #971: what a revision resolves to in THIS checkout, or `null` when it does not resolve at all.
@@ -1024,21 +1023,16 @@ function endFleetLock(chosen: string) {
 }
 
 /**
- * THE PLAYS WHOSE GUEST CHECKOUT IS THE CORE'S, NOT CONTROL'S (#5512). `ref` and `expected` are resolved in THIS repository
- * (control), and a guest's `a11y-witness` checkout is a clone of the core, whose history holds no control commit: asked to
- * `merge --ff-only` one, `provision-role.yml` failed inside a one-shell script whose exit status was its last command's, and
- * all 15 boxes said `provisioning from 5fcf95e0a` while sitting on a checkout five days stale (read 2026-10-15).
+ * A GUEST'S CHECKOUT IS THE CORE'S, NOT CONTROL'S (#5512). `ref` and control's commits are resolved in THIS repository, and a guest's `a11y-witness` checkout
+ * is a clone of the core, whose history holds no control commit: asked to `merge --ff-only` one, `provision-role.yml` failed inside a one-shell script whose
+ * exit status was its last command's, and all 15 boxes said `provisioning from 5fcf95e0a` while sitting on a checkout five days stale (read 2026-10-15).
  *
- * So a play that fast-forwards the CORE is never handed a control commit. Until #5515 it was handed nothing, and the guest
- * resolved its own `origin/main`, which moves while a `--serial` run is in flight. Now both core plays are handed the core commit
- * `deploy-pins.json` declares, so every guest in a run lands on the same one (`deploy.yml` also gets `a11y_git_ref`, which it checks out first).
+ * So a guest is never handed a control commit, or a control branch name (A11-948: a control-only branch is no pathspec there, and a detached control checkout
+ * gave `HEAD`, which `git branch --force` refuses). Every play is handed the core commit `deploy-pins.json` declares, so every guest in a run lands on the
+ * same one (#5515).
  */
-const CORE_FAST_FORWARD_PLAYBOOKS = ["provision-role.yml"];
-
-/** The `-e` pair a guest's core checkout is put on: the DECLARED core commit (#5515), and the ref only for a play that checks one out. */
-export function guestCommitVars({ chosen, ref, core }: { chosen: string; ref: string; core: string; }): string {
-  const expected = ` -e a11y_expected_commit=${core}`;
-  return CORE_FAST_FORWARD_PLAYBOOKS.includes(chosen) ? expected : ` -e a11y_git_ref=${ref}${expected}`;
+export function guestCommitVars({ core }: { core: string; }): string {
+  return ` -e a11y_expected_commit=${core}`;
 }
 
 /** The core commit `deploy-pins.json` declares: read at the start of a run, and refused by name when it declares none. */
@@ -1145,9 +1139,9 @@ function installLayersAndReread(deps: Pick<StartPlaybookDeps, "ssh"> & Pick<Plan
  *   `aim` is where each MOVED worker is aimed this run, already identity-checked (#2832); empty for a healthy fleet.
  * @returns {string} the unit name
  */
-export function startPlaybookUnit({ chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply,
+export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply,
   displayMode, layerCommits, aim, followBudgetMs, trial = null }: {
-        chosen: string; ref: string; limitFlag: string | undefined;
+        chosen: string; limitFlag: string | undefined;
         serialFlag: string | undefined; allowEdgeDowngrade: boolean; apply: boolean;
         displayMode: string | undefined; layerCommits: Record<string, string>;
         aim: { addresses: Record<string, string>; workers: string[]; };
@@ -1183,11 +1177,6 @@ deps.takeLock({ chosen, followBudgetMs }); // #5014: before the unit exists; exi
 const override = overrideUnitParts({ unit, aim,
   ansibleCfgText: readFileSync(resolve(ANSIBLE_DIR, "ansible.cfg"), "utf8") });
 try {
-  // `-e a11y_git_ref` is what the GUESTS fetch. Without it they default to `main` and stay exactly where
-  // they were, while the control plane sits on the branch you asked for — so `expected_code` is computed
-  // from your code and `served_code` from theirs, and the deploy fails with a mismatch that reads like a
-  // corrupted guest checkout. Measured 2026-08-24: all four workers held 1f7cb7e88070235d against an
-  // expected c6e66caa481b76c0, having faithfully fetched a branch nobody had changed.
   deps.ssh(guardedStart({ unit, then: `${override.install} || exit 1; systemctl stop ${unit} 2>/dev/null; systemctl reset-failed ${unit} 2>/dev/null; `
     + planeUnitStart(unit)
     + `--setenv=ANSIBLE_CONFIG=ansible.cfg${override.setenv} `
@@ -1206,9 +1195,8 @@ try {
     // at the new path: one source of truth, in the file every playbook already honours.
     // The CORE commit `deploy-pins.json` declares (#5515), not the one control's checkout resolves the ref to: control's
     // sha is not an object in the core's repository. Each guest asserts it landed on this one rather than inferring
-    // success from a shell that exited 0. The 2026-08-24 note above fixed WHICH ref the guests fetch; this catches the
-    // fetch silently not taking.
-    + `ansible-playbook ${chosen}${guestCommitVars({ chosen, ref, core })}`
+    // success from a shell that exited 0, which catches a fetch silently not taking.
+    + `ansible-playbook ${chosen}${guestCommitVars({ core })}`
     // The pair's second half: each layer that lives in its own repository, pinned to ITS commit (#3395).
     + layerCommitsExtraVars(layerCommits) + trialExtraVars(trial)
     // The control-plane address ALREADY resolved above (env var or its installed file, #285), so
@@ -1319,7 +1307,7 @@ export function refuseRunningPlay(chosen: string, { ssh: remote = ssh, exit = pr
  * compared, and `--ff-only` still refuses anything that is not a fast-forward.
  *
  * This is CLAUDE.md's `lab:pipeline` rule -- "ONE ref, resolved once and given to both halves" -- reaching
- * a second pair of halves. The first pair was `fleet:deploy`'s `a11y_git_ref` and `lab:job`'s `ref`
+ * a second pair of halves. The first pair was `fleet:deploy`'s `--ref` and `lab:job`'s `ref`
  * defaulting independently, which put the fleet and the lab on different commits and read as a corrupted
  * guest checkout.
  *
@@ -2174,8 +2162,8 @@ async function enforceSequenceHold(chosen: string, { readIssues = readFleetGated
 /**
  * A SHA IS NOT A REF THIS CAN DEPLOY, AND THE COMMENT SAYING SO WAS NOT A GUARD.
  *
- * `deploy.yml` fast-forwards each guest with `git merge --ff-only origin/{{ a11y_git_ref }}`, so the ref
- * must be something `origin/<ref>` resolves to. `localBranch()`'s comment has recorded that since the run
+ * The control plane checks the ref out, and `--ref`'s checks ask for `origin/<ref>`, so the ref must be something
+ * `origin/<ref>` resolves to. `localBranch()`'s comment has recorded that since the run
  * it cost -- "this repo has already spent a run on `-e ref=<sha>` becoming an unresolvable `origin/<sha>`"
  * -- and it guarded only the DEFAULT. Passing `--ref=<sha>` explicitly walks straight past it, and
  * 2026-09-06 spent another run doing exactly that: the checkout SUCCEEDS, the merge fails with a git
@@ -2190,9 +2178,7 @@ function refuseCommitShapedRef(ref: string) {
 if (/^[0-9a-f]{7,40}$/i.test(ref)) {
   process.stderr.write([
     `REFUSING: --ref=${ref} looks like a COMMIT.`,
-    "This deploys by fast-forwarding each guest to `origin/<ref>`, which a commit does not resolve to.",
-    "The checkout would succeed and the merge would fail on a message that names neither the flag nor",
-    "the reason.",
+    "The control plane is put on a branch, checked against `origin/<ref>`, which a commit does not resolve to.",
     "  Pass a BRANCH name. To deploy one commit, push it as a branch first.",
     "",
   ].join("\n"));
@@ -2512,7 +2498,7 @@ export async function runBehindTheGates(run: GatedRun, {
   ssh: remote = ssh, exit = process.exit, wait = sleep, writeIdentity = enforceWriteIdentity, putPlaneOnRef: ship = putPlaneOnRef,
   startUnit = startPlaybookUnit, endLock = endFleetLock,
 }: Partial<GatedRunDeps> = {}): Promise<void> {
-  const { chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved, followBudgetMs, trial } = run;
+  const { chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved, followBudgetMs, trial } = run;
   // A11-901: the last read before the first write (the host-key record below, then the checkout).
   refuseRunningPlay(chosen, { ssh: remote, exit });
   // #2832: AFTER every gate that can refuse cheaply, BEFORE the control plane moves: a moved worker is aimed
@@ -2524,7 +2510,7 @@ export async function runBehindTheGates(run: GatedRun, {
   // whole command line and whose stack is node's internals, which buries "which box failed" under twelve
   // lines of module loader — and the wrapper around it then reported success. Ansible has already printed
   // its own PLAY RECAP by this point; the job here is to exit with its status and say so in one line.
-  const unit = startUnit({ chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: trial?.staged ?? null,
+  const unit = startUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: trial?.staged ?? null,
     displayMode, layerCommits, followBudgetMs, aim });
 
   process.stdout.write(startedMessage({ unit, host: CONTROL_PLANE }));

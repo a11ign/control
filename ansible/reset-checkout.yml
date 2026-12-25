@@ -24,11 +24,11 @@
 # `checkout --detach <sha>`, never `merge --ff-only` and never `pull`. It reads `HEAD` back, and a box whose
 # `HEAD` is not `sha` fails the run by name.
 #
-# ON A WORKER THE LOCAL BRANCH MOVES TOO. `deploy.yml` later runs `checkout {{ a11y_git_ref | default('main') }}`
-# and then `merge --ff-only origin/<that branch>`. A worker left on a detached `sha` while its local `main`
-# still points into the OLD history would put that old history back on the next deploy, and the fast-forward
-# would refuse again. So after the detach, `branch --force` puts the local branch on `sha` and the worker
-# checks it out: HEAD is `sha`, on the branch the next deploy expects.
+# ON A WORKER THE LOCAL BRANCH MOVES TOO. `deploy.yml` keeps a box on its local `main`, and refuses one whose
+# `main` holds commits that exist nowhere else. A worker left on a detached `sha` while its local `main`
+# still points into the OLD history would be refused on the next deploy. So after the detach, `branch --force`
+# puts the local branch on `sha` and the worker checks it out: HEAD is `sha`, on `main`, the branch the next deploy expects. (A hand run that names
+# another branch with `a11y_git_ref` leaves `main` behind, and the next deploy refuses that box.)
 #
 # It does NOT restart the worker process. The purge rewrites commits, not the worker's source (its pattern
 # matches no worker file), so the code the worker serves is unchanged. Step 9's `fleet:deploy` restarts

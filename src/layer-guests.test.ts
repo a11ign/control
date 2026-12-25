@@ -44,7 +44,7 @@ const LAYER_FILES = ["tasks/layer-checkouts.yml", "tasks/layer-origins.yml", "ta
   "tasks/require-layer-origin-names.yml"];
 
 /** A git verb that MOVES a guest's core checkout or its `origin`: a read (`rev-parse`) leaves nothing to pin. */
-const MOVES_THE_CORE = /merge --ff-only|remote set-url|clone /;
+const MOVES_THE_CORE = /merge --ff-only|branch --force|remote set-url|clone /;
 const NAMES_THE_CORE_PATH = /a11y_repo_path|worker_repo_path/;
 
 /** Derived from the tree, not listed, so a play added later that moves the core is a failure here until it declares a block. */

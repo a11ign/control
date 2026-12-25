@@ -6,6 +6,8 @@
  * `convergeMove` is the pure decision, run on the control plane by `ansible/tasks/converge-checkout.yml` so the rule is tested without a Windows guest.
  * A converge goes only to a NAMED commit: the manifest's pin (`deploy-pins.json` `core.commit`) or the tip of a branch on the core's origin. And never
  * from a HEAD that exists nowhere else, which keeps `--ff-only`'s old guarantee that a guest somebody committed on fails loudly.
+ *
+ * Every allowed move forces the box's local `main` onto the target (A11-948), so a `main` holding commits that exist nowhere else refuses all three.
  */
 
 export type ConvergeFacts = {
@@ -20,6 +22,8 @@ export type ConvergeFacts = {
   headOnOrigin: boolean;
   /** `merge-base --is-ancestor HEAD target` on the guest. */
   targetDescendsFromHead: boolean;
+  /** Every commit of the guest's local `main` is in the target or an `origin/*` ref; true when it has no local `main`. */
+  mainHeld: boolean;
 };
 
 export type ConvergeMove =
@@ -38,7 +42,10 @@ export function namedCommit({ target, pin, branchTips }: Pick<ConvergeFacts, "ta
 const short = (sha: string): string => sha.slice(0, 12);
 
 export function convergeMove(facts: ConvergeFacts): ConvergeMove {
-  const { box, head, target, headOnOrigin, targetDescendsFromHead } = facts;
+  const { box, head, target, headOnOrigin, targetDescendsFromHead, mainHeld } = facts;
+  if (!mainHeld) {
+    return { refusal: `${box}'s local main holds commits that exist nowhere else, so it is not moved to ${short(target)}. Look at \`git -C <checkout> log main --not --remotes=origin\` on it` };
+  }
   if (head === target) return { move: "stay" };
   if (targetDescendsFromHead) return { move: "fast-forward" };
   const named = namedCommit(facts);

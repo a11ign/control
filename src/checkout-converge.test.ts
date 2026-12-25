@@ -7,7 +7,7 @@ import type { ConvergeFacts } from "./checkout-converge.ts";
 const sha = (c: string) => c.repeat(40);
 const PIN = sha("1");
 const TIP = sha("a");
-const BASE: ConvergeFacts = { box: "w12", head: sha("b"), target: TIP, pin: PIN, branchTips: { main: TIP }, headOnOrigin: true, targetDescendsFromHead: true };
+const BASE: ConvergeFacts = { box: "w12", head: sha("b"), target: TIP, pin: PIN, branchTips: { main: TIP }, headOnOrigin: true, targetDescendsFromHead: true, mainHeld: true };
 
 test("a target that descends from HEAD is a fast-forward, and nothing named is needed for it", () => {
   assert.deepEqual(convergeMove({ ...BASE, target: sha("c"), branchTips: {} }), { move: "fast-forward" });
@@ -44,6 +44,21 @@ test("a fast-forward does not need HEAD on origin: that is the ordinary deploy, 
   assert.deepEqual(convergeMove({ ...BASE, headOnOrigin: false }), { move: "fast-forward" });
 });
 
+test("A11-948: a local main holding commits found nowhere else is refused, whichever move it would have been", () => {
+  const moves: [string, ConvergeFacts][] = [
+    ["stay", { ...BASE, head: TIP }],
+    ["fast-forward", BASE],
+    ["converge", { ...BASE, target: PIN, targetDescendsFromHead: false }],
+  ];
+  for (const [move, facts] of moves) {
+    const allowed = convergeMove(facts);
+    assert.equal("move" in allowed && allowed.move, move, "control: with main held this is that move");
+    const out = convergeMove({ ...facts, mainHeld: false });
+    assert.ok("refusal" in out, move);
+    assert.match(out.refusal, /w12's local main holds commits that exist nowhere else/);
+  }
+});
+
 test("the converge line names the move and what names the target", () => {
   assert.equal(convergeLine({ box: "w12", head: sha("b"), target: PIN, named: "manifest pin" }), "w12: converging bbbbbbbbbbbb -> 111111111111 (manifest pin)");
 });
@@ -51,7 +66,7 @@ test("the converge line names the move and what names the target", () => {
 test("ls-remote output is read as branch to tip, and the JSON entry decides with it", () => {
   const text = `${TIP}\trefs/heads/main\n${sha("9")}\trefs/heads/feature/x\n${sha("8")}\trefs/tags/v1\n`;
   assert.deepEqual(parseLsRemoteHeads(text), { main: TIP, "feature/x": sha("9") });
-  const out = JSON.parse(decideFromJson(JSON.stringify({ box: "w12", head: sha("e"), target: PIN, headOnOrigin: true, targetDescendsFromHead: false }), text, PIN));
+  const out = JSON.parse(decideFromJson(JSON.stringify({ box: "w12", head: sha("e"), target: PIN, headOnOrigin: true, targetDescendsFromHead: false, mainHeld: true }), text, PIN));
   assert.equal(out.move, "converge");
   assert.equal(out.line, "w12: converging eeeeeeeeeeee -> 111111111111 (manifest pin)");
 });

@@ -1606,7 +1606,7 @@ test("#1955 CONTROL: the argv region really is the argv, not an empty slice", ()
   assert.ok(argv.length > SHORTEST_CREDIBLE_ARGV,
     `the argv region is ${argv.length} chars, which is not an argv builder`);
   // Two neighbours this row did not add, so the region is pinned by code that was already here.
-  assert.match(argv, /-e a11y_git_ref=\$\{ref\}/);
+  assert.match(argv, /\+ layerCommitsExtraVars\(layerCommits\)/);
   assert.match(argv, /\+ \(allowEdgeDowngrade \? " -e worker_edge_allow_downgrade=true" : ""\)/);
 });
 
@@ -1967,20 +1967,12 @@ test("#5030 2: the take-over is BOUNDED: a wake lock that is somehow always fres
 // does not hold, and nothing asserted the guest landed on anything.
 
 // #5515: the core commit both core plays are handed is the one deploy-pins.json DECLARES, not control's own `rev-parse`.
-test("#5512/#5515: both core plays are handed the declared core commit, never control's; every other play still gets the pair", () => {
+test("#5512/#5515/A11-948: a guest is handed the declared core commit, and no control commit or branch name", () => {
   const core = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
-  // The control sha the pre-#5515 helper was handed: a control object is not in a guest's repository, so it must never reach a guest.
-  const control = "aa3db0764634f8ea3d0112ace0f90c4223dabfd4";
-  assert.equal(guestCommitVars({ chosen: "provision-role.yml", ref: "HEAD", core }), ` -e a11y_expected_commit=${core}`,
-    "provision-role.yml reads the SAME pin deploy.yml does, so the two cannot land different core commits (#5515)");
-  // The positive control: the assertion above would also pass if the helper ignored `core` and returned a fixed string.
-  assert.equal(guestCommitVars({ chosen: "deploy.yml", ref: "HEAD", core }),
-    ` -e a11y_git_ref=HEAD -e a11y_expected_commit=${core}`);
-  assert.equal(guestCommitVars({ chosen: "deploy.yml", ref: "HEAD", core }).includes(control), false,
-    "control's sha is never handed to a guest");
+  assert.equal(guestCommitVars({ core }), ` -e a11y_expected_commit=${core}`);
   const source = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
   assert.equal(source.split("-e a11y_expected_commit=").length - 1, 1,
-    "the dispatcher builds that pair in ONE place (guestCommitVars), so no play can bypass the rule");
+    "the dispatcher builds it in ONE place (guestCommitVars), so no play can bypass the rule");
   // `main` carries no core value onward: the one that reaches the guests is read where it is used. (The ORDER of the pin's
   // refusal and the first write is run, not read, in the `moveControlPlane` test below.)
   const main = source.slice(source.indexOf("async function main() {"));
@@ -2006,7 +1998,7 @@ test("#5515: a missing core pin refuses BEFORE the control plane is written to (
 /** Runs `startPlaybookUnit` for real with the three outside reaches replaced, and returns what it asked of each, in order. */
 function startUnitObserved({ chosen, pin }: { chosen: string; pin: string }) {
   const calls: string[] = [];
-  const unit = startPlaybookUnit({ chosen, ref: "HEAD", limitFlag: undefined, serialFlag: undefined, allowEdgeDowngrade: false,
+  const unit = startPlaybookUnit({ chosen, limitFlag: undefined, serialFlag: undefined, allowEdgeDowngrade: false,
     apply: false, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000 },
   { ssh: (command) => { calls.push(`ssh ${command}`); return ""; },
     takeLock: ({ chosen: held }) => { calls.push(`lock ${held}`); },
@@ -2023,6 +2015,13 @@ test("#5515: the command the dispatcher sends carries the DECLARED core commit f
     assert.equal(unit, `a11y-fleet-${chosen.replace(/\.yml$/, "")}`);
     assert.deepEqual(calls.map((call) => call.split(" ")[0]), ["pin", "lock", "ssh"], "pin read, then the lock, then the control plane is asked");
   }
+});
+
+test("A11-948: the deploy command sends the pin and no ref name, so no control branch (or detached `HEAD`) reaches a guest", () => {
+  const pin = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
+  const { command } = startUnitObserved({ chosen: "deploy.yml", pin });
+  assert.match(command, new RegExp(`ansible-playbook deploy\\.yml .*-e a11y_expected_commit=${pin}( |$)`));
+  assert.doesNotMatch(command, /a11y_git_ref/);
 });
 
 test("#5515: a DIFFERENT pin gives a different command (positive control: the pin is what reaches the guests, not a constant or control's sha)", () => {
@@ -2320,7 +2319,7 @@ test("A11-673: the trial's extra vars reach the play, its core commit stands in 
   const declared = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
   const run = (withTrial: typeof trial | null) => {
     const calls: string[] = [];
-    startPlaybookUnit({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "a11y-worker-6,a11y-worker-13", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
+    startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-6,a11y-worker-13", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
       displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, trial: withTrial },
     { ssh: (command) => { calls.push(command); return ""; }, takeLock: () => {}, declaredCore: () => declared });
     return calls.find((call) => call.includes("ansible-playbook")) ?? "";
