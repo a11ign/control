@@ -81,7 +81,7 @@ function plane() {
 /** `startPlaybookUnit` for real against that control plane: what it exited with, what it said, and whether it shortened the lock. */
 async function start(ssh: (command: string) => string) {
   const shortened: string[] = [];
-  const result = await observed(() => startPlaybookUnit({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "a11y-worker-8", serialFlag: undefined,
+  const result = await observed(() => startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-8", serialFlag: undefined,
     allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000 },
   { ssh, takeLock: () => {}, declaredCore: () => "7".repeat(40), endLock: (chosen) => { shortened.push(chosen); }, exit }));
   return { ...result, shortened };

@@ -37,7 +37,7 @@
  * ## What this adds beyond running the stages in order
  *
  * ONE ref, resolved once and passed to both halves. That is not tidiness: `fleet:deploy` takes
- * `a11y_git_ref` and `lab:job` takes `ref`, they default independently, and on 2026-08-24 that put the
+ * `--ref` and `lab:job` takes `ref`, they default independently, and on 2026-08-24 that put the
  * fleet on `main` while the lab ran a branch — `expected_code` computed from one commit and `served_code`
  * from another, failing with a mismatch that reads like a corrupted guest checkout.
  *
@@ -341,8 +341,7 @@ export function validRef(ref: string) {
 /**
  * The current BRANCH, not the commit.
  *
- * `deploy.yml` fast-forwards each guest with `git merge --ff-only origin/{{ a11y_git_ref }}`, so the ref
- * has to be something `origin/<ref>` resolves to. A commit does not — this repo has already spent a run on
+ * Both halves look the ref up on origin, so it has to be something `origin/<ref>` resolves to. A commit does not — this repo has already spent a run on
  * `-e ref=<sha>` becoming an unresolvable `origin/<sha>`.
  */
 const localBranch = () =>
@@ -418,7 +417,7 @@ const labJob = (job: string, ref: string, extra: string[] = []) =>
   stage(job, ["run", "lab:job", "--", "-e", `job=${job}`, "-e", `ref=${ref}`, ...extra]);
 
 const fleetDeploy = (ref: string) =>
-  stage("fleet:deploy — ship this ref to the workers and PROVE it",
+  stage("fleet:deploy — control plane on this ref, workers on the pinned core, and PROVE it",
     ["run", "fleet:deploy", "--", `--ref=${ref}`]);
 
 /**

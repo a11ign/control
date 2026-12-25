@@ -158,9 +158,9 @@
         sleep: 10
 
     - name: Fetch, and move the guest checkout to the commit it was told to be on
-      # `tasks/converge-checkout.yml` holds the move and the reasoning (A11-731). It is a fast-forward when the commit is ahead of the box, as it always was,
-      # and a CONVERGE (`checkout --detach` + `branch --force`) when it is not ahead and is the manifest's pin or a branch tip on the core's origin: the
-      # put-back of a trial, and a box that diverged. A box holding commits that exist nowhere else is still refused, loudly. It registers `guest_head`.
+      # `tasks/converge-checkout.yml` holds the move and the reasoning (A11-731). The box ends on the core's `main` at the commit: allowed when the commit is
+      # ahead of the box, or is the manifest's pin or a branch tip on the core's origin (the put-back of a trial, and a box that diverged). A box holding
+      # commits that exist nowhere else is still refused, loudly. It registers `guest_head`.
       ansible.builtin.include_tasks: tasks/converge-checkout.yml
 
     - name: The guest is ON the commit it was told to be on
@@ -171,9 +171,8 @@
         that: guest_head.stdout_lines | last | trim == a11y_expected_commit
         fail_msg: >-
           {{ inventory_hostname }} is on {{ guest_head.stdout_lines | last | trim }}, not
-          {{ a11y_expected_commit }}. The fetch reported success, so this is the checkout or the
-          fast-forward being refused — usually a guest committed on locally, or the branch does not
-          exist there. `git -C {{ a11y_repo_path }} status` on the box says which.
+          {{ a11y_expected_commit }}. The fetch and the move reported success, so the checkout did not
+          take. `git -C {{ a11y_repo_path }} status` on the box says why.
 
     - name: Put each layer that has its own repository on its pinned commit
       # The expected commit is a PAIR (core, layer), and the layer's half is its own fetch, merge and assert in
