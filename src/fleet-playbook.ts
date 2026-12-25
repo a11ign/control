@@ -84,6 +84,7 @@ import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, with
 import type { TrialRecord } from "./fleet-trials.ts";
 import { recapBoxes, trialEnding, trialOutcome } from "./fleet-jobs/trial-recap.ts";
 import { lastRunOf, readBackBoxes } from "./deploy-read-back.ts";
+import { retakeDriftRecord } from "./fleet-drift-refresh.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
 import type { Trial } from "./fleet-jobs/trial.ts";
 import { readFleetDrift } from "./fleet-drift.ts";
@@ -2436,8 +2437,9 @@ export function notReadBackMessage({ log, records }: { log: string; records: Pic
 /**
  * A DEPLOY WITHOUT --trial IS THE PUT-BACK (A11-732): each box read back (`afterPutBack`) is on the manifest's core and its worker code, so its trial
  * record goes. A box that failed, was stopped before it reported, or was outside `--limit` keeps its record, and the first two are named.
+ * Then the drift record is re-taken (A11-951), after the trial records are written because the check reads them.
  */
-function putBackRecords(log: string, remote: Transport): void {
+function putBackRecords(log: string, remote: Transport, exit: (status: number) => never): void {
   const text = String(remote(readTrialsCommand(), { capture: true }));
   const read = parseTrials(text);
   const records = "unreadable" in read ? [] : read.records;
@@ -2445,12 +2447,15 @@ function putBackRecords(log: string, remote: Transport): void {
   if (notReadBack) process.stderr.write(`\n  ${notReadBack}\n`);
   const after = putBackFromText(text, log);
   if ("unreadable" in after) {
+    retakeDriftRecord(log, remote);
     process.stderr.write(`\n  NOT clearing trial records after the put-back: ${after.unreadable}. Fix the file, then re-run.\n`);
-    process.exit(1);
+    return exit(1);
   }
-  if (after.cleared.length === 0) return;
-  remote(writeTrialsCommand(after.records));
-  process.stdout.write(`  trial put back: ${after.cleared.join(", ")} read back on the manifest; their trial records are cleared\n`);
+  if (after.cleared.length > 0) {
+    remote(writeTrialsCommand(after.records));
+    process.stdout.write(`  trial put back: ${after.cleared.join(", ")} read back on the manifest; their trial records are cleared\n`);
+  }
+  retakeDriftRecord(log, remote);
 }
 
 async function main() {
@@ -2571,9 +2576,9 @@ interface FinishedRun {
 }
 
 /** The trial's report and records, or the put-back's. Returns the exit status a partial trial asks for, else null. */
-function recordTrialBoxes({ chosen, outcome, limitFlag, trial }: FinishedRun, remote: Transport): number | null {
+function recordTrialBoxes({ chosen, outcome, limitFlag, trial }: FinishedRun, remote: Transport, exit: (status: number) => never): number | null {
   if (trial) return reportTrialDeploy({ trial: trial.staged, limitFlag, log: outcome.log, owner: trial.owner }, remote);
-  if (chosen === "deploy.yml") putBackRecords(outcome.log, remote); // also after a failed run: the log says which boxes did reach the manifest
+  if (chosen === "deploy.yml") putBackRecords(outcome.log, remote, exit); // also after a failed run: the log says which boxes did reach the manifest
   return null;
 }
 
@@ -2586,7 +2591,7 @@ export function finishRun(run: FinishedRun, { ssh: remote = ssh, exit = process.
   const sayInterrupted = (why: string) => process.stderr.write(interruptedMessage({ chosen, unit: playUnitName(chosen), limitFlag, why }));
   // Said before the bookkeeping: that asks the control plane, which may be what stopped answering.
   if (outcome.status === null) sayInterrupted("the play was stopped or replaced before its result could be read");
-  const partialTrial = recordTrialBoxes(run, remote);
+  const partialTrial = recordTrialBoxes(run, remote, exit);
   if (outcome.status === null) return exit(INTERRUPTED_EXIT_CODE);
   if (partialTrial !== null) return exit(partialTrial);
   if (outcome.status !== 0) {

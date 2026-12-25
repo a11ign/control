@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finishRun, followUnit, refuseRunningPlay, runBehindTheGates, startPlaybookUnit, type FollowOutcome } from "./fleet-playbook.ts";
 import { followVerdict, isInProgress, parseUnitState } from "./fleet-play-unit.ts";
+import { driftFrom } from "./fleet-jobs/drift.ts";
 
 const UNIT = "a11y-fleet-deploy";
 const FIRST = "1".repeat(32);
@@ -293,7 +294,8 @@ test("A11-901: an interrupted put-back keeps the box's trial record", async () =
   assert.deepEqual(cut.written, [], "nothing is written over the record");
   // The positive control: the same record IS cleared by a put-back that read the box back.
   const back = `ok: [a11y-worker-6] => { "msg": "a11y-worker-6 at abc serving aaaa (expected aaaa)" }\n${RECAP}`;
-  assert.equal((await finish(await follow([RUNNING, ENDED], back), records)).written.length, 1);
+  const { written } = await finish(await follow([RUNNING, ENDED], back), records);
+  assert.equal(written.filter((command) => command.includes("trials.json")).length, 1);
 });
 
 test("A11-901: an interrupted trial exits 7, not the partial trial's 6", async () => {
@@ -303,6 +305,90 @@ test("A11-901: an interrupted trial exits 7, not the partial trial's 6", async (
     limitFlag: "a11y-worker-6,a11y-worker-8", trial }, { exit, ssh: () => "" }));
   assert.equal((await end(2)).status, 6, "the positive control: this trial is partial");
   assert.equal((await end(null)).status, 7);
+});
+
+// ---- the put-back re-takes the drift record (A11-951) ------------------------------------------------------
+
+const PUT_BACK = `PLAY [deploy] ***\nok: [a11y-worker-14] => { "msg": "a11y-worker-14 at abc serving aaaa (expected aaaa)" }\n`
+  + "PLAY RECAP *********\na11y-worker-14 : ok=12 changed=3 unreachable=0 failed=0\n";
+const TRIAL_OF_14 = JSON.stringify([{ box: "a11y-worker-14", owner: "A11-903", release: "@a11ign/nvda-worker@0.19.0",
+  code: "7402cf4ac0a4e69f", core: "7".repeat(40), startedAt: "2026-12-23T03:00:00Z" }]);
+const driftRecord = (checkedAt: string, boxes: string[]) => JSON.stringify({ checkedAt, differences: boxes.map((box) =>
+  ({ box, field: "Worker code", has: "7402cf4ac0a4e69f", wants: "5936b67530156a24", carried: false, since: checkedAt })) });
+
+/**
+ * `finishRun` with the drift record in a directory: the remote command runs under a real `sh`, and a stand-in `systemctl` is the unit. It writes
+ * `after` over the record and ends with `unitStatus`.
+ */
+async function putBack({ log = PUT_BACK, records = "", after = driftRecord("2999-01-01T00:00:00.000Z", []), unitStatus = 0, status = 0,
+  chosen = "deploy.yml", trial = null as Parameters<typeof finishRun>[0]["trial"] } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "put-back-"));
+  const record = join(root, "fleet-drift.json");
+  const before = driftRecord("2000-01-01T00:00:00.000Z", ["a11y-worker-14"]);
+  writeFileSync(record, before);
+  writeFileSync(join(root, "after.json"), after);
+  writeFileSync(join(root, "systemctl"), `#!/bin/sh\ncp '${root}/after.json' '${record}'\nexit ${unitStatus}\n`);
+  chmodSync(join(root, "systemctl"), 0o755);
+  const asked: string[] = [];
+  const ssh = (command: string) => {
+    if (command.startsWith("if ")) return records;
+    if (command.includes("trials.json")) { asked.push("write trials"); return ""; }
+    asked.push("start the drift unit");
+    return execFileSync("sh", ["-c", command.replaceAll("/root/control/runs", root)],
+      { encoding: "utf8", stdio: "pipe", env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
+  };
+  try {
+    const result = await observed(() => finishRun({ chosen, outcome: { status, replaced: false, log }, limitFlag: "a11y-worker-14", trial }, { exit, ssh }));
+    return { ...result, asked, before, record: readFileSync(record, "utf8") };
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+test("A11-951: the incident replayed: the put-back re-takes the record after the trial records are written, and the box is no longer refused", async () => {
+  const { status, out, asked, before, record } = await putBack({ records: TRIAL_OF_14 });
+  assert.equal(status, 0);
+  assert.deepEqual(asked, ["write trials", "start the drift unit"]);
+  assert.ok("a11y-worker-14" in driftFrom(before), "the control: the record from the trial refuses the box");
+  assert.equal("a11y-worker-14" in driftFrom(record), false);
+  assert.match(out, /a11y-worker-14 on the manifest/);
+});
+
+test("A11-951: a box with no trial record that the deploy read back also re-takes the record", async () => {
+  assert.deepEqual((await putBack()).asked, ["start the drift unit"]);
+});
+
+test("A11-951: a trial deploy, another playbook, an interrupted run and a deploy that read no box back start nothing", async () => {
+  const trial = { staged: { package: "@a11ign/nvda-worker", version: "0.19.0", code: "7402cf4ac0a4e69f", core: "7".repeat(40) }, owner: "A11-903" };
+  for (const run of [{ trial }, { chosen: "sleep.yml" }, { log: PUT_BACK.split("PLAY RECAP")[0]! }, { log: RECAP }]) {
+    assert.equal((await putBack(run)).asked.includes("start the drift unit"), false, JSON.stringify(run));
+  }
+});
+
+test("A11-951: a failed deploy that read back one box of two re-takes the record and keeps Ansible's status", async () => {
+  const log = `${PUT_BACK}a11y-worker-16 : ok=2 changed=0 unreachable=0 failed=1\n`;
+  const { status, asked, out } = await putBack({ log, status: 2 });
+  assert.equal(status, 2);
+  assert.deepEqual(asked, ["start the drift unit"]);
+  assert.match(out, /a11y-worker-14 on the manifest/);
+});
+
+test("A11-951: a unit that fails for old drift on another box still says the box put back is on the manifest", async () => {
+  const { status, out } = await putBack({ unitStatus: 3, after: driftRecord("2999-01-01T00:00:00.000Z", ["a11y-worker-3"]) });
+  assert.equal(status, 0);
+  assert.match(out, /a11y-worker-14 on the manifest/);
+});
+
+test("A11-951: a record that could not be re-taken leaves the exit status alone", async () => {
+  const { status, out } = await putBack({ after: "not JSON" });
+  assert.equal(status, 0);
+  assert.match(out, /NOT re-taken/);
+  assert.match(out, /deploy\.yml completed/);
+});
+
+test("A11-951: an unreadable trial file still exits 1, after the drift record was re-taken", async () => {
+  const { status, out, asked } = await putBack({ records: "{oops" });
+  assert.equal(status, 1);
+  assert.deepEqual(asked, ["start the drift unit"]);
+  assert.ok(out.indexOf("drift record re-taken") >= 0 && out.indexOf("drift record re-taken") < out.indexOf("NOT clearing trial records"), out);
 });
 
 // ---- everything behind the gates ----------------------------------------------------------------------------

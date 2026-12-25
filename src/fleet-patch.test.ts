@@ -16,7 +16,7 @@ import { PLAYBOOKS, patchRefusal, patchOutcome, patchPlan, patchBoxOf, patchTarg
   PLAYBOOK_TIMEOUT_MS, sequenceHoldGate, activeFleetHolds, linkGateFor, osRollbackRefusal } from "./fleet-playbook.ts";
 import type { PatchBox, PatchTarget } from "./fleet-playbook.ts";
 import { readFleetPins } from "./fleet-pins.ts";
-import { upgradeStepsOf, limitedBoxesOf, failedBoxesOf, stoppedLine, closingRefusal, runUpgrade, CLOSING_READ_RETRIES } from "./fleet-upgrade.ts";
+import { upgradeStepsOf, limitedBoxesOf, failedBoxesOf, stoppedLine, closingRefusal, runUpgrade, retakeAfterUpgrade, CLOSING_READ_RETRIES } from "./fleet-upgrade.ts";
 import type { StepResult, UpgradeStep } from "./fleet-upgrade.ts";
 import { driftRecordOf } from "./fleet-drift.ts";
 import type { WorkerProbe } from "./fleet-status.ts";
@@ -275,6 +275,7 @@ async function chain(args: string[], results: Record<string, StepResult>, probes
   const ran: string[] = [];
   const said: string[] = [];
   const asked: (string[] | null)[] = [];
+  const retaken: (string[] | null)[] = [];
   let pauses = 0;
   const code = await runUpgrade(args, {
     run: async (step: UpgradeStep) => {
@@ -289,8 +290,9 @@ async function chain(args: string[], results: Record<string, StepResult>, probes
     }),
     say: (line) => said.push(line),
     sleep: async () => { pauses += 1; },
+    retake: (boxes) => { retaken.push(boxes); said.push("<re-take>"); },
   });
-  return { code, ran, said: said.join(""), read: asked.length, asked, pauses };
+  return { code, ran, said: said.join(""), read: asked.length, asked, pauses, retaken };
 }
 
 test("A11-205: without --apply only patch.yml runs, to print its plan, and no box is read", async () => {
@@ -403,4 +405,43 @@ test("A11-205: a closing read that cannot be made fails the run in words, not wi
   assert.equal(run.code, 3);
   assert.match(run.said, /The closing read could not be made \(No fleet to report on: A11Y_WORKERS is unset\): the upgrade is not shown to have reached the manifest\. `pnpm run fleet:drift` reads it again/);
   assert.doesNotMatch(run.said, /completed/);
+});
+
+test("A11-951: once patch.yml has run the drift record is re-taken, after the closing read and however the run ended", async () => {
+  const done = await chain(["--apply", "--limit=a11y-worker-2"], {});
+  assert.deepEqual(done.retaken, [["a11y-worker-2"]]);
+  assert.match(done.said, /on the manifest\.\n<re-take>$/);
+  const stopped = await chain(["--apply"], { "patch.yml --apply": { status: 2, output: "" } });
+  assert.equal(stopped.code, 2);
+  assert.deepEqual(stopped.retaken, [null]);
+  const unread = await chain(["--apply"], {}, [reading(2)], { read: async () => { throw new Error("no inventory"); } });
+  assert.equal(unread.code, 3);
+  assert.deepEqual(unread.retaken, [null]);
+});
+
+test("A11-951: a plan, a refused preflight and a failed deploy.yml leave the re-take alone: patch.yml upgraded nothing", async () => {
+  for (const [args, results] of [[[], {}], [["--apply"], { "patch.yml --apply --preflight": { status: 2, output: "" } }],
+    [["--apply"], { "deploy.yml": { status: 2, output: "" } }]] as [string[], Record<string, StepResult>][]) {
+    assert.deepEqual((await chain(args, results)).retaken, [], args.join(" "));
+  }
+});
+
+test("A11-951: after an upgrade the re-take asks for every box that is not parked, and an inventory that cannot be read is said, not thrown", () => {
+  const written: string[] = [];
+  const asked: string[] = [];
+  const real = { out: process.stdout.write, err: process.stderr.write };
+  const keep = ((chunk: unknown) => { written.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  process.stdout.write = keep;
+  process.stderr.write = keep;
+  try {
+    const declared = () => [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765" }, { name: "a11y-worker-3", url: "http://192.0.2.3:8765", parked: { since: "2026-12-22", why: "off" } }];
+    retakeAfterUpgrade(null, (command) => { asked.push(command); return "now\nnot a record"; }, declared as never);
+    retakeAfterUpgrade(null, () => { throw new Error("never asked"); }, () => { throw new Error("no inventory"); });
+  } finally {
+    process.stdout.write = real.out;
+    process.stderr.write = real.err;
+  }
+  assert.equal(asked.length, 1);
+  assert.match(written.join(""), /re-taking the drift record for a11y-worker-2 \(/);
+  assert.match(written.join(""), /the boxes could not be listed \(no inventory\)/);
 });
