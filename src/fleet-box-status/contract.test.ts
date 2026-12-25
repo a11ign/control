@@ -113,7 +113,7 @@ const SINCE_LONG_AGO = new Date(T0).toISOString();
 const missedDay = (why: MissWhy, box = BOX): FreezeDay => ({ day: "2026-12-21", startedAt: SINCE, checkedAt: SINCE, frozen: [], putBack: {}, putBackTally: { since: "2026-12-21", levers: {} }, unreachable: [], failed: [],
   leased: {}, unfinished: {}, parked: [], missed: { [box]: { why, reason: "said why", since: SINCE } } });
 const driftOf = (over: { since?: string; trial?: string } = {}): DriftRecord => ({ checkedAt: NOW.toISOString(), firstSeenAt: SINCE, expected: null, unreadable: null, reachable: 1, total: 1, unreachable: [],
-  differences: [{ box: BOX, field: "Edge", has: "157", wants: "156", carried: false, since: SINCE, ...over }], freeze: null, carryLost: [], skipped: {}, parked: [], trialBoxes: [], trialRefusals: [] });
+  differences: [{ box: BOX, field: "Edge", has: "157", wants: "156", carried: false, since: SINCE, ...over }], freeze: null, carryLost: [], skipped: {}, asked: [], parked: [], trialBoxes: [], trialRefusals: [] });
 const live = (differences: Reading["drift"]["differences"], list: typeof overdue = []): Reading => ({ ...reading(list), drift: { unreadable: null, differences } });
 const EDGE = { box: `${BOX}  192.0.2.16`, field: "Edge" as const };
 /** What the board makes of a reading and the two checks' records. */

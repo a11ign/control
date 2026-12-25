@@ -214,14 +214,19 @@ export function recordsForDeploy({ boxes, ...trial }: { boxes: string[] } & Omit
   return boxes.map((box) => ({ box, ...trial }));
 }
 
+/** Those of `boxes` the last run deployed to AND read back (A11-846): a recap alone is not proof. */
+export function deployedAndReadBack(boxes: string[], log: string): string[] {
+  const served = new Set(readBackBoxes(log));
+  return trialOutcome({ boxes, log: lastRunOf(log) }).deployed.filter((box) => served.has(box));
+}
+
 /**
  * THE PUT-BACK (A11-732): a deploy without `--trial` reads each box back on the manifest's core and worker code, so a box it read back has left the trial.
  * Read back means the recap shows it deployed AND the log holds what it served (A11-846): a box stopped by another box's failure has a clean recap.
  * Every other record stays, so a partial put-back names exactly what is still on trial.
  */
 export function afterPutBack(records: TrialRecord[], log: string): { records: TrialRecord[]; cleared: string[] } {
-  const served = new Set(readBackBoxes(log));
-  const cleared = trialOutcome({ boxes: records.map((record) => record.box), log: lastRunOf(log) }).deployed.filter((box) => served.has(box));
+  const cleared = deployedAndReadBack(records.map((record) => record.box), log);
   return { records: withoutBoxes(records, cleared), cleared };
 }
 

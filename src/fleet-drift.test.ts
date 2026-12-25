@@ -137,7 +137,7 @@ test("a manifest that cannot be read FAILS the reading with its reason, because 
 
 test("the record's shape: names and versions only, the fields the announcement reads, and no address", async () => {
   const record = await recordOf([answering(2), answering(5, { edge: "157.0.1.1" }), silent(9)]);
-  assert.deepEqual(Object.keys(record).sort(), ["carryLost", "checkedAt", "differences", "expected", "firstSeenAt", "freeze", "parked", "reachable", "skipped", "total", "trialBoxes", "trialRefusals", "unreachable", "unreadable"]);
+  assert.deepEqual(Object.keys(record).sort(), ["asked", "carryLost", "checkedAt", "differences", "expected", "firstSeenAt", "freeze", "parked", "reachable", "skipped", "total", "trialBoxes", "trialRefusals", "unreachable", "unreadable"]);
   assert.deepEqual(record.expected, EXPECTED);
   assert.equal(record.checkedAt, NOW.toISOString());
   assert.deepEqual(Object.keys(record.differences[0]).sort(), ["box", "carried", "field", "has", "since", "wants"]);
@@ -372,7 +372,7 @@ test("`skipped` survives a round trip, and a record from before booking has none
 });
 
 function recordWith(freeze: FreezeRun | null): DriftRecord {
-  return { checkedAt: NOW.toISOString(), firstSeenAt: null, expected: EXPECTED, unreadable: null, reachable: 1, total: 1, unreachable: [], differences: [], freeze, carryLost: [], skipped: {}, parked: [], trialBoxes: [], trialRefusals: [] };
+  return { checkedAt: NOW.toISOString(), firstSeenAt: null, expected: EXPECTED, unreadable: null, reachable: 1, total: 1, unreachable: [], differences: [], freeze, carryLost: [], skipped: {}, asked: [], parked: [], trialBoxes: [], trialRefusals: [] };
 }
 
 test("when every box is under a lease the line says so, not that no box answered", async () => {
@@ -527,4 +527,12 @@ test("A11-835: the program itself: a new difference passes with --record and fai
     assert.equal(run(["--record"], 3).status, 3);
     assert.equal(run([], 1).status, 3);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A11-951: the record names every box it set out to read, a silent one included, and keeps the names through the file", async () => {
+  const t = booked();
+  const { record } = await bookedRecord([answering(2), silent(3)], t.ledger);
+  assert.deepEqual(record.asked, [boxName(2), boxName(3)]);
+  assert.deepEqual(parseDriftRecord(JSON.stringify(record))?.asked, record.asked);
+  t.done();
 });

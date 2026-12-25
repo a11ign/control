@@ -101,6 +101,8 @@ export type DriftRecord = {
    * difference, and their last differences are carried. Empty when nothing was held.
    */
   skipped: Record<string, string>;
+  /** The boxes this reading set out to read, silent and held ones included: a box in no other list and not here was never compared. Empty in an older record. */
+  asked: string[];
   /** The boxes kept out of the fleet on purpose (`a11y_parked`). They were not asked, and are in no other list or count here. */
   parked: string[];
   /** The boxes with a trial record at this reading, owned or not: one that is gone from the next reading's trials was put back. */
@@ -159,7 +161,7 @@ export function parseDriftRecord(text: string | null): DriftRecord | null {
     unreadable: typeof parsed.unreadable === "string" ? parsed.unreadable : null,
     reachable: Number(parsed.reachable) || 0, total: Number(parsed.total) || 0, unreachable: strings(parsed.unreachable), differences,
     freeze: freezeRunFrom(parsed.freeze), carryLost: strings(parsed.carryLost), skipped: stringMap(parsed.skipped),
-    parked: strings(parsed.parked), trialBoxes: strings(parsed.trialBoxes), trialRefusals: strings(parsed.trialRefusals) };
+    asked: strings(parsed.asked), parked: strings(parsed.parked), trialBoxes: strings(parsed.trialBoxes), trialRefusals: strings(parsed.trialRefusals) };
 }
 
 const sameExpectation = (a: ExpectedFleet | null, b: ExpectedFleet | null): boolean =>
@@ -229,7 +231,7 @@ export function driftRecordOf({ drift, probes, previous, previousUnreadable = fa
     firstSeenAt: !failing ? null : (previousFailing && previous.firstSeenAt !== null ? previous.firstSeenAt : checkedAt),
     expected: drift.expected, unreadable: drift.unreadable,
     reachable: probes.length - unreachable.length, total: probes.length, unreachable, differences, freeze, carryLost, skipped: {},
-    parked: [], trialBoxes, trialRefusals: refusals,
+    asked: probes.map((probe) => inventoryName(probe.name)), parked: [], trialBoxes, trialRefusals: refusals,
   };
 }
 
