@@ -1,7 +1,7 @@
 import type { BoxFacts, FactsEntry, FactsFile } from "./types.ts";
 
 /** The columns of `fleet facts show`, in order. */
-export const COLUMNS = ["box", "make / model (type)", "serial", "BIOS", "CPU", "RAM", "disks", "free on system drive", "Windows", "TPM", "Secure Boot", "read at"] as const;
+export const COLUMNS = ["box", "make / model (type)", "serial", "BIOS", "CPU", "RAM", "disks", "free on system drive", "Windows", "TPM", "Secure Boot", "display off after", "read at"] as const;
 
 const NONE = "-";
 
@@ -16,6 +16,13 @@ const diskType = ({ bus, type }: BoxFacts["disks"][number]): string => type === 
 
 const tpmOf = ({ tpm }: BoxFacts): string =>
   tpm.state === "unknown" ? `unknown: ${tpm.error}` : tpm.state === "absent" ? "absent" : `present, ${tpm.ready === null ? "readiness unknown" : tpm.ready ? "ready" : "not ready"}, spec ${tpm.specVersion ?? "unknown"}`;
+
+/** Wanted is never: a display that turns off has the next page hidden (A11-993). */
+function displayTimeoutOf({ displayTimeout }: BoxFacts): string {
+  if (!displayTimeout) return NONE;
+  if (displayTimeout.state === "unknown") return `unknown: ${displayTimeout.error}`;
+  return displayTimeout.minutes === 0 ? "never" : `${displayTimeout.minutes} min (wanted: never)`;
+}
 
 /** When the box was last read, or why its facts are not current. */
 export function readAtOf(entry: FactsEntry | undefined): string {
@@ -35,6 +42,7 @@ function factsCells(facts: BoxFacts): string[] {
     `${facts.windows.build}.${facts.windows.ubr}${facts.windows.displayVersion ? ` (${facts.windows.displayVersion})` : ""}`,
     tpmOf(facts),
     facts.secureBoot.state === "unknown" ? `unknown: ${facts.secureBoot.error}` : facts.secureBoot.state,
+    displayTimeoutOf(facts),
   ];
 }
 

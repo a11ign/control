@@ -10,17 +10,21 @@
 # changes only the difference, honours `--check`, and reports a diff. Inline `win_powershell` could do
 # none of that: it receives `$Ansible.CheckMode` and it was on us to read it, which we did not.
 
-- name: Never sleep, on AC
-  # A worker that sleeps is a worker that has vanished. On the first physical box it presented as
-  # EHOSTUNREACH for 48 consecutive requests in one evidence-check run, then answered a curl thirty
-  # seconds later — which reads as a flaky network rather than as power management.
-  #
-  # AC only, deliberately: a laptop-class worker sleeping on battery is correct behaviour.
-  #
-  # The module reads the active scheme's current values before acting, because `powercfg /change` exits 0
-  # whether or not anything moved — so `changed` used to be a guess.
-  become: true
-  a11y.worker.a11y_power_timeouts:
+# Never sleep on AC, and never turn the display off (A11-993).
+#
+# A worker that sleeps is a worker that has vanished. On the first physical box it presented as EHOSTUNREACH for 48
+# consecutive requests in one evidence-check run, then answered a curl thirty seconds later — which reads as a flaky
+# network rather than as power management.
+#
+# AC only, deliberately: a laptop-class worker sleeping on battery is correct behaviour.
+#
+# The module reads the active scheme's current values before acting, because `powercfg /change` exits 0 whether or not
+# anything moved — so `changed` used to be a guess. A newly provisioned box is left with its display on, by the same
+# tasks `ansible/display-power.yml` runs.
+- name: Never sleep, and the display stays on
+  ansible.builtin.include_tasks: display-awake.yml
+  vars:
+    display_apply: true
 
 # Intel's own NIC driver, and it must come BEFORE the two tasks below, because both of them configure a
 # capability the inbox driver does not have.

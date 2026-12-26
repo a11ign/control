@@ -13,6 +13,8 @@ export type BoxFacts = {
   /** A read that threw is `unknown` with the message, never a failed read of the box. */
   tpm: { state: "present" | "absent" | "unknown"; ready: boolean | null; specVersion: string | null; error?: string };
   secureBoot: { state: "enabled" | "disabled" | "unsupported" | "unknown"; error?: string };
+  /** Minutes of no input before the display turns off on AC, 0 never (A11-993). Absent from a box last read before the play read it. */
+  displayTimeout?: { state: "read"; minutes: number } | { state: "unknown"; error: string };
 };
 
 /** One box's entry in `fleet-facts.json`. `facts` and `readAt` are the last good read, kept through a failed one, which sets `stale`. */

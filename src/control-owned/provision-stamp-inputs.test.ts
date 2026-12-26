@@ -114,6 +114,8 @@ const EXEMPT: Record<string, string> = {
     "The `a11ysrv` registration, moved out of tasks.yml unchanged so deploy.yml runs the same definition (A11-204); the "
     + "same reasoning as tasks.yml above. A wrong LogonType or RunLevel is a loud, total capture failure, and the "
     + "launcher path it names is read back by fleet:deploy and its code hash by fleet:status.",
+  "ansible/roles/worker/tasks/display-awake.yml":
+    "Sets the display's timeout to never, wakes the display and reads both back (A11-993). Exempt for the reason a11y_power_timeouts.ps1 is.",
   "ansible/roles/worker/tasks/bespoke.yml":
     "Power timeouts, NIC wake, Defender and browser-profile directories — reliability and disk. Also "
     + "writes provision-revision.txt itself, which cannot sensibly hash its own input.\n\n"
@@ -164,7 +166,9 @@ const EXEMPT: Record<string, string> = {
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_boot_order.py":
     "Documentation for a11y_boot_order.ps1 (see that entry). No independent runtime effect.",
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_power_timeouts.ps1":
-    "AC sleep timeouts, so the worker does not vanish. Affects reachability, never capture content.",
+    "AC sleep and display timeouts. The display's does reach a capture: a display that is off has the page hidden, and our NVDA then finds no document "
+    + "(A11-993). It is exempt all the same: hashing it would move provisionRevision and drop every cached capture, and the fault fails the capture "
+    + "loudly rather than blending two sets of evidence. The self-agreement gate is what showed captures still agree across the change.",
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_power_timeouts.py":
     "Documentation for a11y_power_timeouts.ps1 (see that entry). No independent runtime effect.",
   "ansible/collections/ansible_collections/a11y/worker/plugins/modules/a11y_onedrive.ps1":

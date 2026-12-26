@@ -29,7 +29,7 @@ code, it is our code inside Ansible's guarantees.
 |---|---|---|
 | `a11y_speech_viewer` | `showSpeechViewerAtStartup` across every `nvda.ini` | the Speech Viewer's focus event is ANNOUNCED, so it lands in the probe's speech delta and makes an accessible page and an inaccessible one indistinguishable — and `capture-check` cannot see it, because it asserts the probe fired, not what it heard |
 | `a11y_nvda` | NVDA present and INTACT | %TEMP% cleanup once left `nvda.exe` as a stub that launches and dies with no `nvda.log`; ~1700+ files is healthy, under 500 is a corpse, `library.zip` and `nvda_slave.exe` must exist |
-| `a11y_power_timeouts` | AC standby/hibernate/disk timeouts | a sleeping worker presented as `EHOSTUNREACH` for 48 consecutive requests, then answered a curl 30 s later |
+| `a11y_power_timeouts` | AC standby/hibernate/disk/display timeouts | a sleeping worker presented as `EHOSTUNREACH` for 48 consecutive requests, then answered a curl 30 s later; a display that turned off had the next page hidden, and a reader that sends no system input found no document (A11-993). The timeout does not light a display that is off: `roles/worker/tasks/display-awake.yml` wakes and reads it |
 | `a11y_nic_power` | NIC selective suspend | the second mechanism; fixing only the timers leaves the fault intermittent. Falls back to `PnPCapabilities = 24` where the cmdlet is absent |
 | `a11y_defender` | real-time monitoring | Tamper Protection SILENTLY REVERTS `Set-MpPreference`, so it is reported rather than fought — and never failed, because the box is still a usable worker |
 | `a11y_onedrive` | OneDrive absent | policy stops it starting; it does not remove the Run entry or dismiss a toast already over the desktop |

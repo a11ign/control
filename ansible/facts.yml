@@ -16,7 +16,7 @@
 # ## What it reads, and from where
 #
 # CIM (`Win32_ComputerSystem`, `Win32_ComputerSystemProduct`, `Win32_BIOS`, `Win32_Processor`, `Win32_PhysicalMemory`, `Win32_LogicalDisk`, `Win32_Tpm`), `Get-PhysicalDisk`,
-# the registry's `CurrentVersion` key, `Get-Tpm` and `Confirm-SecureBootUEFI`. TPM and Secure Boot are each in a `try` of their own: a read that throws is `unknown`
+# the registry's `CurrentVersion` key, `Get-Tpm`, `Confirm-SecureBootUEFI` and, for the display's timeout on AC, `powercfg /getactivescheme` and `/query`. TPM, Secure Boot and that timeout are each in a `try` of their own: a read that throws is `unknown`
 # with the message, never a failed box, because a box whose TPM cannot be read still has a model and a CPU worth recording. `Confirm-SecureBootUEFI` on a legacy BIOS
 # is `unsupported`.
 #
@@ -67,6 +67,15 @@
             catch [System.PlatformNotSupportedException] { [ordered]@{ state = 'unsupported' } }
           }
 
+          # A11-993: a display that turns off has the next page hidden. The same two read forms of powercfg the power module uses.
+          $displayTimeout = Attempt {
+            $scheme = "$(powercfg.exe /getactivescheme)" -replace '^.*GUID: ([0-9a-f-]+).*$', '$1'
+            $query = powercfg.exe /query $scheme 7516b95f-f776-4464-8c53-06167f40cc99 3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e
+            $line = $query | Select-String -Pattern 'Current AC Power Setting Index:\s*(0x[0-9a-f]+)'
+            if (-not $line) { throw 'powercfg /query printed no AC setting for the display timeout' }
+            [ordered]@{ state = 'read'; minutes = [Convert]::ToInt32($line.Matches[0].Groups[1].Value, 16) / 60 }
+          }
+
           $Ansible.Result = [ordered]@{
             computerSystem = [ordered]@{
               Manufacturer = $system.Manufacturer; Model = $system.Model; SystemSKUNumber = $system.SystemSKUNumber; TotalPhysicalMemory = $system.TotalPhysicalMemory
@@ -91,5 +100,6 @@
             }
             tpm = $tpm
             secureBoot = $secureBoot
+            displayTimeout = $displayTimeout
           }
       changed_when: false

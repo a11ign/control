@@ -74,6 +74,13 @@ function secureBoot(from: unknown): BoxFacts["secureBoot"] {
   return { state: read.state };
 }
 
+function displayTimeout(from: unknown): NonNullable<BoxFacts["displayTimeout"]> {
+  const read = object(from, "displayTimeout");
+  if (read.state === "unknown") return { state: "unknown", error: text(read.error, "displayTimeout.error") };
+  if (read.state !== "read") throw new Refusal("displayTimeout.state is not read or unknown");
+  return { state: "read", minutes: number(read.minutes, "displayTimeout.minutes") };
+}
+
 function build(output: Obj): BoxFacts {
   const system = object(output.computerSystem, "computerSystem");
   const bios = object(output.bios, "bios");
@@ -98,6 +105,7 @@ function build(output: Obj): BoxFacts {
     windows: { build: text(windows.CurrentBuild, "windows.CurrentBuild"), ubr, displayVersion: optionalText(windows.DisplayVersion), edition: optionalText(windows.EditionID) },
     tpm: tpm(output.tpm),
     secureBoot: secureBoot(output.secureBoot),
+    displayTimeout: displayTimeout(output.displayTimeout),
   };
 }
 

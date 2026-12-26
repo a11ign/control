@@ -20,6 +20,7 @@ const base = (): Raw => ({
   windows: { CurrentBuild: "26200", UBR: 6584, DisplayVersion: "25H2", EditionID: "Professional" },
   tpm: { state: "present", ready: true, specVersion: "2.0, 0, 1.38" },
   secureBoot: { state: "enabled" },
+  displayTimeout: { state: "read", minutes: 0 },
 });
 
 /** A Lenovo ThinkCentre Tiny M720q: `Model` is the machine type and part number, the model name is in the product's `Version`. */
@@ -57,4 +58,5 @@ export const m720qFacts = (): BoxFacts => ({
   systemDrive: { freeBytes: 180_000_000_000, sizeBytes: 255_000_000_000 },
   windows: { build: "26200", ubr: 6584, displayVersion: "25H2", edition: "Professional" },
   tpm: { state: "present", ready: true, specVersion: "2.0, 0, 1.38" }, secureBoot: { state: "enabled" },
+  displayTimeout: { state: "read", minutes: 0 },
 });

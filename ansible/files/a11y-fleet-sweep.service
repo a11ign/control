@@ -18,7 +18,7 @@ ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.m
 # exits 0 would still let `ExecStart` run) and the next firing is the retry. The decision is `playGuard` in `fleet-sweep.ts`, tested there: the shell only
 # lists the running plays and appends the list's exit status. An unreadable answer fails the condition (the play is assumed to be running).
 ExecCondition=/bin/sh -c '{ systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
-    a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
+    a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service a11y-fleet-display-power.service \
     a11y-fleet-recover.service a11y-fleet-os-rollback.service; echo "list-units-exit:$$?"; } | /usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/fleet-sweep.ts --play-guard'
 # The checkout follows `main` first, with its packages (`follow.ts`, A11-839) and with no `-`, as the drift unit's: a sweep must not compare boxes with a manifest the
 # fleet has left. The step also leaves the tree alone during four plays the condition above lets a sweep run beside (sleep, collect-logs and two installs), as the drift unit's does.

@@ -26,6 +26,7 @@ test("a read box is one row: model and type, serial, BIOS, CPU, RAM, disks, free
     "26200.6584 (25H2)",
     "present, ready, spec 2.0, 0, 1.38",
     "enabled",
+    "never",
     READ,
   ]);
 });
@@ -75,4 +76,13 @@ test("the rendered table has a header and one line per box, with the columns lin
 
 test("readAtOf of a good entry is its time", () => {
   assert.equal(readAtOf(good()), READ);
+});
+
+test("the display's timeout is never, a number of minutes against the wanted never, the read's own error, or - for a box last read before it was read (A11-993)", () => {
+  const cell = (displayTimeout: ReturnType<typeof m720qFacts>["displayTimeout"]) =>
+    factsRows({ version: 1, boxes: { w: good({ facts: { ...m720qFacts(), displayTimeout } }) } }, ["w"])[0]![column("display off after")];
+  assert.equal(cell({ state: "read", minutes: 0 }), "never");
+  assert.equal(cell({ state: "read", minutes: 5 }), "5 min (wanted: never)");
+  assert.equal(cell({ state: "unknown", error: "no setting printed" }), "unknown: no setting printed");
+  assert.equal(cell(undefined), "-");
 });

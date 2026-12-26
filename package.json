@@ -40,6 +40,7 @@
     "fleet:patch": "node src/fleet-upgrade.ts",
     "fleet:drift": "node src/fleet-drift.ts",
     "fleet:freeze": "node src/fleet-playbook.ts --playbook=freeze.yml",
+    "fleet:display": "node src/fleet-playbook.ts --playbook=display-power.yml",
     "fleet:freeze-proof": "node src/fleet-playbook.ts --playbook=freeze-proof.yml",
     "lab:fetch": "ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/lab-fetch.yml",
     "lab:stop": "ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/lab-stop.yml",

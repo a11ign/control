@@ -182,6 +182,19 @@ the rest, the two the board knows; `reason` says what happened. If the freeze's 
 `fleet status --json` carries `trials` (`[{ box, owner, release, startedAt, owned, unownedSince, ... }]`) and `trialsUnread` (why the trial file could not be read, or `null`). A box off the build only for its
 trial is not in `boxAlerts`; when the trial lapses it is there at once, with the time it left the build.
 
+## The display stays on (A11-993)
+
+A display that turns off has Edge count every window as covered, so the next page is hidden from its first moment, and a reader that sends no operating system input
+finds no document. The role sets the timeout on AC to never and leaves the display on. The same two steps on their own, without running the role:
+
+```bash
+pnpm run fleet:display -- --limit=a11y-worker-10            # read: the timeout and the display's state; no setting changed, no input sent
+pnpm run fleet:display -- --limit=a11y-worker-10 --apply    # set never, wake the display, read both back
+```
+
+Both are read from Windows, because a timeout of 0 does not light a display that is already off. The state is asked for in the desktop session; no answer is
+`unreadable`, never `on`. It refuses a box that is capturing and does not restart the worker. `fleet facts show` has the timeout in `display off after`.
+
 ## Check mode
 
 `--check` is safe on this role. It was not, and the fix is worth recording because the trap is easy to
