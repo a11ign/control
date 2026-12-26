@@ -18,7 +18,7 @@ WorkingDirectory=/root/control/ansible
 # later, is the retry. `--remain-after-exit` keeps a finished transient unit loaded, so it is `list-units --state=running,...` that is asked, as
 # `src/checkout-follow/plays.ts` asks it. An unreadable answer fails the condition (the play is assumed to be running).
 ExecCondition=/bin/sh -c 'playing=$$(systemctl list-units --no-legend --plain --state=running,activating,deactivating,reloading \
-    a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service \
+    a11y-fleet-deploy.service a11y-fleet-provision-role.service a11y-fleet-patch.service a11y-fleet-freeze.service a11y-fleet-freeze-proof.service a11y-fleet-display-power.service \
     a11y-fleet-recover.service a11y-fleet-os-rollback.service) || exit 1; \
   test -z "$$playing" || { echo "freeze: a play is running ($$playing), not now"; exit 1; }'
 # Follow `main` first, with its packages (`follow.ts`, A11-839), or a stale checkout freezes with yesterday's levers. The `-` is the point: a failed step leaves the tree

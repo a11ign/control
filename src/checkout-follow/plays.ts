@@ -6,7 +6,7 @@ import { StepFailure } from "./failure.ts";
  * `LAUNCHABLE_PLAYBOOK_NAMES`, held equal by a test and not imported: the import would pull in auto-off's whole closure, installed packages included.
  */
 export const PLAYS_THAT_HOLD_THE_CHECKOUT = ["deploy", "sleep", "provision-role", "recover", "inventory-install",
-  "control-host-install", "os-rollback", "collect-logs", "patch", "freeze", "freeze-proof"];
+  "control-host-install", "os-rollback", "collect-logs", "patch", "freeze", "freeze-proof", "display-power"];
 
 /** The running plays' units, by name. `active (exited)`, which a finished play leaves behind, is not one of the states asked for. Throws when systemd cannot be asked. */
 export function playsInFlight(): string[] {
