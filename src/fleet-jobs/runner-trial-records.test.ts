@@ -37,7 +37,7 @@ test("A11-983: a trial job still starts on the box with the record, and a facts 
   try {
     const trial = t.submit({ kind: "named", names: ["w3"] }, { trial: TRIAL });
     await t.drain();
-    assert.equal(t.state(trial).state, "done", t.state(trial).reason);
+    assert.equal(t.state(trial).state, "done", t.state(trial).reason ?? "");
     assert.deepEqual([...new Set(t.asked.map((a) => a.box))], ["w3"]);
     t.submit({ kind: "named", names: ["w3"] }, { kind: "facts", version: FACTS_STORE_VERSION, pages: [], body: {} });
     await t.drain();
@@ -95,7 +95,7 @@ test("A11-983: a running job without a trial leaves a box that gains a record, a
     const id = t.submit({ kind: "named", names: ["w2", "w3"] });
     await t.drain();
     const state = t.state(id);
-    assert.equal(state.state, "done", state.reason);
+    assert.equal(state.state, "done", state.reason ?? "");
     assert.deepEqual(state.dropped.map((d) => d.box), ["w3"]);
     assert.match(state.dropped[0]!.reason, /^on A11-932's trial of /);
     assert.equal(state.captures.filter((c) => c.box === "w3").length, 1, "only the capture already sent");
