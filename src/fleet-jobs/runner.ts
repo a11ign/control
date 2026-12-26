@@ -1,4 +1,4 @@
-import { buildManifest, selfAgreementField } from "./manifest.ts";
+import { buildManifest, selfAgreementField, stampOf } from "./manifest.ts";
 import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
 import { HANDED_ON_FAULT, causedByPage, metForeignWindow } from "./page-faults.ts";
@@ -8,6 +8,7 @@ import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
 import { trialBoxRefusal } from "./trial.ts";
 import type { Trial } from "./trial.ts";
+import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
 import type { JobStore } from "./store.ts";
 import type { Box, BoxReading, CaptureEntry, CaptureRecord, JobRequest, JobStateFile } from "./types.ts";
 import { FACTS_STORE_VERSION, isFactsJob, isTerminal } from "./types.ts";
@@ -47,6 +48,8 @@ export type RunnerDeps = {
   drift?: DriftReader;
   /** The fields each drifting box differs in. A trial job reads it to see that the worker code is a box's only difference; without it no trial box is accepted. */
   driftFields?: DriftFields;
+  /** The control plane's trial records (A11-983). A job without `--trial` is given no box that has one, and leaves one it holds. */
+  trials?: () => TrialsRead;
   /** How often a running job renews its lease and a queued job its place. A holder that stops renewing frees its boxes at the lease's grace. */
   renewEveryMs?: number;
   /** One facts read of one box (A11-283): wake it, run the read-only play, and return what the play said. Rejects with the reason when the box cannot be read. */
@@ -144,6 +147,10 @@ function trialRefusalOf(box: string, fields: Record<string, string[]>, reading: 
   return trialBoxRefusal({ box, fields: fields[box] ?? [], code: reading?.code ?? null, nvda: reading?.environment?.screenReaderVersion, trial });
 }
 
+/** Why a job without `--trial` may not use a box that has this record. */
+const onTrialReason = ({ owner, release, startedAt }: TrialRecord): string =>
+  `on ${owner}'s trial of ${release} since ${startedAt}; put it back with pnpm run fleet:deploy`;
+
 const planOf = (request: JobRequest, names: string[]): CaptureEntry[] =>
   isFactsJob(request) ? planFacts(names) : request.cases ? planCases(request.cases, request.groups ?? {}, names) : planCaptures(request.pages, names, request.passes);
 
@@ -172,7 +179,7 @@ export class Runner {
   constructor(deps: RunnerDeps) {
     this.d = {
       now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log: () => {},
-      retryQueuedMs: 15_000, noBoxWaitMs: NO_BOX_WAIT_MS, busyWaitMs: 600_000, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), driftFields: () => ({}), renewEveryMs: RENEW_EVERY_MS,
+      retryQueuedMs: 15_000, noBoxWaitMs: NO_BOX_WAIT_MS, busyWaitMs: 600_000, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), driftFields: () => ({}), trials: () => ({ records: [] }), renewEveryMs: RENEW_EVERY_MS,
       readFacts: async () => { throw new Error("this service has no facts reader"); }, factsFile: factsFilePath(), ...deps,
     };
   }
@@ -290,17 +297,21 @@ export class Runner {
     // Before the drift read: a parked box may also carry an old difference, and "parked" is why it is refused (A11-825).
     const refused = await this.refusedAsParked(request);
     if (refused) return refused;
+    const onTrial = this.onTrialFor(request);
     const drifting = this.driftFor(request);
-    if (drifting === null) return this.whenNoBoxChosen(request, true, "");
+    if (onTrial === null || drifting === null) return this.whenNoBoxChosen(request, true, "");
     const held = Object.keys(standing.excluded);
     // A trial job asked for by count or `ready` (A11-731) is chosen from the boxes that carry the release, so the others are left out of its pool, not failed.
     const notTrial = request.trial && request.boxes.kind !== "named" ? await this.leaveOutOfTrial(request, drifting) : [];
     if (notTrial === null) return this.whenNoBoxChosen(request, true, "");
+    const namedOnTrial = request.boxes.kind === "named" ? request.boxes.names.filter((name) => onTrial[name]) : [];
+    if (namedOnTrial.length) return { fail: namedOnTrial.map((name) => `${name} is ${onTrial[name]}`).join("; ") };
     const named = request.boxes.kind === "named" ? request.boxes.names.filter((name) => drifting[name]) : [];
     if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
-    const waitOr = (reason: string) => this.whenNoBoxChosen(request, holdsItBack(request, standing), reason);
+    const trialNotes = Object.entries(onTrial).map(([box, why]) => `; ${box} is ${why}`).join("");
+    const waitOr = (reason: string) => this.whenNoBoxChosen(request, holdsItBack(request, standing), `${reason}${trialNotes}`);
 
-    const choice = await this.whileRenewing(() => this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting), ...notTrial])));
+    const choice = await this.whileRenewing(() => this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial])));
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
     if ("refusal" in choice) return waitOr(choice.refusal);
     if (held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
@@ -317,6 +328,9 @@ export class Runner {
     const refusal = passesRefusal(boxes.length + dropped.length, request.passes);
     if (refusal) return { fail: refusal };
     const taken = isFactsJob(request) ? boxes : [...boxes, ...dropped];
+    // Read again with no await before the take: a deploy may have booked, run and let go while the boxes woke, and its records are all that says so.
+    const onTrial = this.onTrialFor(request);
+    if (onTrial === null || taken.some((box) => onTrial[box.name])) return { wait: true };
     if (!this.d.claims.take(request.id, taken.map((b) => b.name)).claimed) return { wait: true };
     if (boxes.length >= request.passes) return { boxes, dropped, notes };
     return { boxes, dropped, notes: [...notes, `${boxes.length} ${boxes.length === 1 ? "box" : "boxes"} came up for ${request.passes} passes, so two passes of a page can share a box`] };
@@ -400,6 +414,20 @@ export class Runner {
     }
     if (request.trial && request.boxes.kind === "named") for (const name of request.boxes.names) delete drifting[name];
     return drifting;
+  }
+
+  /**
+   * The boxes a trial record keeps this job off, and why (A11-983): none for a trial job, which `trialBoxRefusal` judges, or a facts job, which reads hardware.
+   * Null when the records cannot be read: that is not proof that no box is on trial.
+   */
+  private onTrialFor(request: JobRequest): Record<string, string> | null {
+    if (isFactsJob(request) || request.trial) return {};
+    const read = this.d.trials();
+    if ("unreadable" in read) {
+      this.d.log(`${request.id}: the trial records cannot be read: ${read.unreadable}`);
+      return null;
+    }
+    return Object.fromEntries(read.records.map((record) => [record.box, onTrialReason(record)]));
   }
 
   /**
@@ -557,6 +585,7 @@ export class Runner {
       while (!this.stopping && !this.d.store.isCancelled(run.id)) {
         this.releaseFinished(run, inflight);
         // A finished box is let go first, so a drift record cannot take it out of a job it has no more work in; a box that leaves now is let go at once.
+        this.dropOnTrial(run);
         this.dropDrifting(run);
         this.releaseFinished(run, inflight);
         this.dispatchIdleBoxes(run, inflight);
@@ -570,6 +599,17 @@ export class Runner {
       await Promise.allSettled(inflight.values());
     }
     this.conclude(run);
+  }
+
+  /**
+   * A box with a trial record leaves a job without `--trial` (A11-983): a box the job had let go of, or whose lease lapsed, may have been deployed to since.
+   * Records that cannot be read take no box off a running job, as a drift record that cannot be read takes none.
+   */
+  private dropOnTrial(run: Run): void {
+    const onTrial = this.onTrialFor(run.request) ?? {};
+    for (const name of this.liveBoxes(run)) {
+      if (onTrial[name] && !run.released.has(name)) this.leave(run, name, onTrial[name]!);
+    }
   }
 
   /** A box the drift record names leaves the job; its capture in flight, if any, ends and is kept. */
@@ -660,6 +700,7 @@ export class Runner {
     this.d.store.writeRecord(run.id, entry.file, record);
     entry.finishedAt = record.capturedAt;
     entry.httpStatus = status;
+    Object.assign(entry, stampOf(capture));
     entry.status = status >= 200 && status < 300 ? "done" : "failed";
     if (entry.status === "failed") entry.error = errorOf(capture, status);
     this.settleBox(run, name, outcome, entry);

@@ -80,11 +80,13 @@ import { fleetToProbe, probeWorker, fleetStatus, stateOf } from "./fleet-status.
 import { readFleetPins } from "./fleet-pins.ts";
 import { parseOwner, parseTrialNvda, parseTrialSpec, trialTargets } from "./fleet-jobs/trial.ts";
 import { trialCoreRefusal } from "./checkout-converge.ts";
-import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, withTrials, writeTrialsCommand } from "./fleet-trials.ts";
+import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, writeTrialsCommand } from "./fleet-trials.ts";
 import type { TrialRecord } from "./fleet-trials.ts";
 import { recapBoxes, trialEnding, trialOutcome } from "./fleet-jobs/trial-recap.ts";
 import { lastRunOf, readBackBoxes } from "./deploy-read-back.ts";
 import { retakeDriftRecord } from "./fleet-drift-refresh.ts";
+import { bookTrialBoxes, deployLeaseId, deployLeaseTtlMs, leasedBoxes, releaseDeployLease } from "./fleet-leases/deploy-lease.ts";
+import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
 import type { Trial } from "./fleet-jobs/trial.ts";
 import { readFleetDrift } from "./fleet-drift.ts";
@@ -1147,8 +1149,11 @@ export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDown
         displayMode: string | undefined; layerCommits: Record<string, string>;
         aim: { addresses: Record<string, string>; workers: string[]; };
         followBudgetMs: number;
-        /** A candidate worker release for the named boxes (A11-673): its core commit stands in for `deploy-pins.json`'s, and the release and its code are what the boxes are judged against. */
-        trial?: (Pick<Trial, "version" | "code" | "nvda"> & { core: string }) | null;
+        /**
+         * A candidate worker release for the boxes in `limitFlag` (A11-673): its core commit stands in for `deploy-pins.json`'s, and the release and its code
+         * are what the boxes are judged against. `owner` and `leaseId` are what the boxes are booked under before the unit starts (A11-983).
+         */
+        trial?: (DeployedTrial & { owner: string; leaseId: string }) | null;
     }, deps: StartPlaybookDeps = REAL_START_DEPS): string {
   // The guests' core commit, read HERE where it is used (#5515): no value travels from `main` to this call, so there is no
   // call site that can hand a guest control's own commit. `main` still reads it first, for the refusal, before the control plane moves.
@@ -1172,6 +1177,8 @@ export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDown
 // one does. That stop also ends a run in progress, so `guardedStart` refuses one first (A11-901).
 const unit = playUnitName(chosen);
 deps.takeLock({ chosen, followBudgetMs }); // #5014: before the unit exists; exits 2 on a refusal and 1 if it cannot be written
+// A11-983: after the lock and before the unit, so no job is given a box the play is about to restart.
+const booked = trial ? bookTrialOrExit({ trial, limitFlag, followBudgetMs }, deps) : null;
 // #2832: THE ADDRESS OVERRIDE, if any worker moved and was identified. `install` makes the per-unit file hold
 // exactly this run's override or nothing, and a failure to write it ENDS the command (`|| exit 1`): a `;`
 // after an `&&` chain would carry on and start the unit without the override it was meant to have.
@@ -1219,7 +1226,7 @@ try {
     + (apply && chosen === "os-rollback.yml" ? " -e a11y_os_rollback_apply=true" : "") }),
   { timeoutMs: PLAYBOOK_TIMEOUT_MS[chosen] ?? DEFAULT_PLAYBOOK_TIMEOUT_MS });
 } catch (cause) {
-  exitUnitFailedToStart(chosen, cause, deps);
+  exitUnitFailedToStart({ chosen, cause, booked }, deps);
 }
   return unit;
 }
@@ -1229,15 +1236,42 @@ try {
  * this exists to surface AND to exit with, so it is load-bearing. A unit that never started holds nobody awake (#5014), so
  * the lock its start took is shortened to the grace first.
  */
-function exitUnitFailedToStart(chosen: string, cause: unknown, { ssh: remote, endLock = endFleetLock, exit = process.exit }: StartPlaybookDeps): never {
+function exitUnitFailedToStart({ chosen, cause, booked }: { chosen: string; cause: unknown; booked: { restore: () => void } | null },
+  { ssh: remote, endLock = endFleetLock, exit = process.exit }: StartPlaybookDeps): never {
   const failure = (cause as { status?: number });
   // A11-901: the lock is now this run's in name, and the other play still walks the fleet under it. It is left to expire.
   if (failure.status === PLAY_RUNNING_EXIT_CODE || failure.status === PLAY_UNREADABLE_EXIT_CODE) {
+    if (booked) process.stderr.write(BOOKING_KEPT); // A11-983
     return refuseAtStart({ chosen, status: failure.status }, remote, exit);
   }
   process.stderr.write(`\n  ${chosen} FAILED TO START (exit ${failure.status ?? "?"}).\n`);
+  // A11-983: 255, or no status, is ssh's own failure: the unit may be running, so its boxes stay booked.
+  if (failure.status === undefined || failure.status === null || failure.status === SSH_FAILED_EXIT_CODE) {
+    if (booked) process.stderr.write(BOOKING_KEPT);
+  } else {
+    booked?.restore();
+  }
   endLock(chosen);
   return exit(failure.status ?? 1);
+}
+
+/** Said when a start ends with a play that may be on the trial's boxes. */
+const BOOKING_KEPT = "  A play may be running, so the trial records are kept and the lease is left to lapse. A deploy without --trial clears the records.\n";
+
+/** ssh's own exit status when it could not run the command or lost the connection. */
+const SSH_FAILED_EXIT_CODE = 255;
+
+/** The trial's boxes, leased and recorded (A11-983), or the refusal: the fleet lock this run took is ended and nothing is started. */
+function bookTrialOrExit({ trial, limitFlag, followBudgetMs }: { trial: DeployedTrial & { owner: string; leaseId: string }; limitFlag: string | undefined; followBudgetMs: number },
+  { ssh: remote, endLock = endFleetLock, exit = process.exit }: StartPlaybookDeps): { restore: () => void } {
+  const boxes = (limitFlag ?? "").split(",");
+  const booking = bookTrialBoxes({ remote,
+    take: { id: trial.leaseId, owner: trial.owner, boxes, ttlMs: deployLeaseTtlMs(followBudgetMs) },
+    records: trialRecordsOf(trial, { boxes, owner: trial.owner, startedAt: new Date().toISOString() }) });
+  if (booking.ok) return booking;
+  process.stderr.write(`\n  REFUSING deploy.yml --trial: ${booking.message}\n`);
+  endLock("deploy.yml");
+  return exit(booking.status);
 }
 
 /** The control plane refused the start under its `flock`: a play is running, or its state could not be read. */
@@ -1536,7 +1570,7 @@ async function stageTrialOrExit(asked: TrialAsked, limitFlag: string | undefined
   if (fleet.refusal) fail(`could not learn which boxes are in the inventory (${fleet.refusal}). Could not ask is not may proceed.`);
   // ONE READING of the fleet, `fleet:status`'s own (A11-732): ready is what it says, read once at the start of the deploy.
   const probes = await Promise.all(fleet.workers.map((worker) => probeWorker(worker)));
-  const targets = trialTargets({ limit: limitFlag?.split(","), probes: probes.map((probe) => ({ name: probe.name, state: stateOf(probe) })) });
+  const targets = unleasedTrialTargets({ limitFlag, probes: probes.map((probe) => ({ name: probe.name, state: stateOf(probe) })), leasedNow: () => readLeasedBoxes(fail) });
   if ("refusal" in targets) return fail(targets.refusal);
   if (targets.warning) process.stdout.write(`  ${targets.warning}\n`);
   if (limitFlag === undefined) {
@@ -1556,6 +1590,22 @@ async function stageTrialOrExit(asked: TrialAsked, limitFlag: string | undefined
   process.stdout.write(`  trial: ${trial.package}@${trial.version} (worker code ${trial.code}) for ${asked.owner} on ${limit}, core ${asked.core.slice(0, 12)}; deploy-pins.json and the other boxes are left as they are\n`);
   const nvda = asked.nvda === undefined ? {} : { nvda: asked.nvda };
   return { layerCommits: resolved.commits, publishedWorkerDir: dir, trial: { ...trial, ...nvda, core: asked.core }, limitFlag: limit };
+}
+
+/**
+ * `trialTargets` with the leases read (A11-983): with no --limit a leased box is left out as a busy one is, and named with its holder. A box --limit names is
+ * not asked about here: the lease itself refuses it, at booking.
+ */
+export function unleasedTrialTargets({ limitFlag, probes, leasedNow }: { limitFlag: string | undefined; probes: { name: string; state: string }[]; leasedNow: () => Record<string, string> }): ReturnType<typeof trialTargets> {
+  const leased = limitFlag === undefined ? leasedNow() : {};
+  return trialTargets({ limit: limitFlag?.split(","), probes: probes.map(({ name, state }) => ({ name, state: leased[name] ? `leased by ${leased[name]}` : state })) });
+}
+
+/** Who holds each box now, asked of the job service (`lease-list`): the control plane may not be on this run's commit yet. */
+function readLeasedBoxes(fail: (message: string) => never): Record<string, string> {
+  const reply = callJobService(controlPlaneTransport, ["lease-list"]);
+  if (!reply.reached || reply.code !== 0) return fail(`could not learn which boxes are leased (${reply.stderr.trim() || `exit ${reply.code}`}). Could not ask is not may proceed.`);
+  return leasedBoxes(reply.stdout);
 }
 
 /**
@@ -2367,17 +2417,12 @@ export function trialRecordsOf(trial: DeployedTrial, { boxes, owner, startedAt }
 /**
  * A TRIAL DROPS A FAILED BOX AND THE REST GO ON (A11-699), so Ansible's status no longer says who took the release: the recap does, box by box. Prints the
  * per-box report and returns 6 when the trial was partial; returns null when the ordinary ending stands (every box took it, or none did).
+ * It records nothing: every box it named was recorded before the play (A11-983), and a dropped box, which may be half-deployed, keeps its record.
  */
-function reportTrialDeploy({ trial, limitFlag, log, owner }: { trial: DeployedTrial; limitFlag: string | undefined; log: string; owner: string }, remote: Transport): number | null {
+function reportTrialDeploy({ trial, limitFlag, log }: { trial: DeployedTrial; limitFlag: string | undefined; log: string }): number | null {
   if (!limitFlag) return null;
-  const boxes = limitFlag.split(",");
-  const ending = trialEnding({ boxes, log, release: `${trial.package}@${trial.version}`, code: trial.code });
+  const ending = trialEnding({ boxes: limitFlag.split(","), log, release: `${trial.package}@${trial.version}`, code: trial.code });
   process.stdout.write(`\n${ending.report}\n`);
-  const deployed = trialOutcome({ boxes, log }).deployed;
-  if (deployed.length) {
-    const added = trialRecordsOf(trial, { boxes: deployed, owner, startedAt: new Date().toISOString() });
-    updateTrialRecords((records) => withTrials(records, added), `recording the trial of ${deployed.join(", ")} for ${owner}`, remote);
-  }
   return ending.exit;
 }
 
@@ -2390,19 +2435,6 @@ function effectiveTarget(parsed: ReturnType<typeof parseArgs>, staged: Awaited<R
     layerCommits: staged?.layerCommits ?? parsed.layerCommits,
     publishedWorkerDir: staged?.publishedWorkerDir ?? parsed.publishedWorkerDir,
   };
-}
-
-/**
- * THE TRIAL RECORDS ON THE CONTROL PLANE, read, changed and written back (A11-732). A record that cannot be read or written ends the command with 1 and says so:
- * a trial nobody recorded is the one `fleet:status` cannot name.
- */
-function updateTrialRecords(change: (records: TrialRecord[]) => TrialRecord[], what: string, remote: Transport): void {
-  const read = parseTrials(String(remote(readTrialsCommand(), { capture: true })));
-  if ("unreadable" in read) {
-    process.stderr.write(`\n  NOT ${what}: ${read.unreadable}. Fix the file, then re-run.\n`);
-    process.exit(1);
-  }
-  remote(writeTrialsCommand(change(read.records)));
 }
 
 /** Why those boxes were not read back: stopped by the play ending, failed themselves, or both. */
@@ -2515,14 +2547,18 @@ export async function runBehindTheGates(run: GatedRun, {
   // whole command line and whose stack is node's internals, which buries "which box failed" under twelve
   // lines of module loader — and the wrapper around it then reported success. Ansible has already printed
   // its own PLAY RECAP by this point; the job here is to exit with its status and say so in one line.
-  const unit = startUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: trial?.staged ?? null,
+  const booking = trial ? { ...trial.staged, owner: trial.owner, leaseId: deployLeaseId(trial.owner) } : null;
+  const unit = startUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: booking,
     displayMode, layerCommits, followBudgetMs, aim });
 
   process.stdout.write(startedMessage({ unit, host: CONTROL_PLANE }));
   const outcome = await followUnit(unit, followBudgetMs, { ssh: remote, wait });
   // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
   // Not when another run holds the unit (A11-901): that play walks the fleet under this lock.
-  if (!outcome.replaced) endLock(chosen);
+  if (!outcome.replaced) {
+    endLock(chosen);
+    if (booking) releaseDeployLease(booking.leaseId, remote); // A11-983: the records keep other jobs off from here
+  }
 
   finishRun({ chosen, outcome, limitFlag, trial }, { ssh: remote, exit });
 }
@@ -2575,15 +2611,15 @@ interface FinishedRun {
   chosen: string; outcome: FollowOutcome; limitFlag: string | undefined; trial: { staged: DeployedTrial; owner: string } | null;
 }
 
-/** The trial's report and records, or the put-back's. Returns the exit status a partial trial asks for, else null. */
+/** The trial's report, or the put-back's records. Returns the exit status a partial trial asks for, else null. */
 function recordTrialBoxes({ chosen, outcome, limitFlag, trial }: FinishedRun, remote: Transport, exit: (status: number) => never): number | null {
-  if (trial) return reportTrialDeploy({ trial: trial.staged, limitFlag, log: outcome.log, owner: trial.owner }, remote);
+  if (trial) return reportTrialDeploy({ trial: trial.staged, limitFlag, log: outcome.log });
   if (chosen === "deploy.yml") putBackRecords(outcome.log, remote, exit); // also after a failed run: the log says which boxes did reach the manifest
   return null;
 }
 
 /**
- * HOW A FINISHED RUN ENDS: the trial report and records (or the put-back's), then whether it was interrupted (A11-901), then Ansible's own
+ * HOW A FINISHED RUN ENDS: the trial report (or the put-back's records), then whether it was interrupted (A11-901), then Ansible's own
  * status, the no-hosts refusal and the missing recap. Exits non-zero on any of them: `completed` is printed only over a `PLAY RECAP`.
  */
 export function finishRun(run: FinishedRun, { ssh: remote = ssh, exit = process.exit }: Partial<Pick<StartPlaybookDeps, "ssh" | "exit">> = {}): void {

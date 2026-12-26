@@ -19,12 +19,33 @@ export type PinsReading = { pins: unknown } | { unreadable: string };
 /** A capture the box was sent and that ended there. A capture that never left the queue has no `startedAt`, whatever its status. */
 const endedOnItsBox = ({ status, startedAt }: CaptureEntry): boolean => (status === "done" || status === "failed") && startedAt !== undefined;
 
+/** What a capture's own environment says made it. A field of another type is left out, never guessed at. */
+export function stampOf(capture: unknown): Pick<CaptureEntry, "workerCode" | "captureProtocol"> {
+  const { workerCode, captureProtocol } = (capture as { environment?: Record<string, unknown> | null } | null)?.environment ?? {};
+  return { ...(typeof workerCode === "string" && workerCode ? { workerCode } : {}), ...(typeof captureProtocol === "number" ? { captureProtocol } : {}) };
+}
+
+/**
+ * ONE LINE PER BOX WHOSE CAPTURES NAME ANOTHER WORKER CODE THAN ITS `/health` DID WHEN THE JOB BEGAN (A11-983): the worker was changed under the job, so the
+ * manifest's `boxes[].workerCode` is not what captured. A box whose start reading names no code has nothing to differ from. PURE.
+ */
+export function stampMismatches({ boxes, readings, captures }: Pick<JobStateFile, "boxes" | "readings" | "captures">): string[] {
+  return boxes.flatMap((box) => {
+    const began = readings[box]?.code;
+    if (typeof began !== "string") return [];
+    const others = [...new Set(captures.filter((c) => c.box === box && c.workerCode !== undefined && c.workerCode !== began).map((c) => c.workerCode))];
+    return others.length ? [`${box}: captured with worker code ${others.join(" and ")}, but its /health said ${began} when the job began`] : [];
+  });
+}
+
 /**
  * Whether the boxes that captured agree, and `boxes`: the ones compared, in the job's order. A box that ran nothing made no record, so its versions say nothing
  * of the results; with no capture ended (the manifest written when a job starts), every box is compared. `fleetConsistency` leaves out a box with no reading
  * without saying so, so one that captured unread is a mismatch here. A facts job reads no `/health` by design.
  */
-function agreementOf(request: JobRequest, { boxes, captures, readings }: JobStateFile) {
+function agreementOf(request: JobRequest, state: JobStateFile) {
+  const { boxes, captures, readings } = state;
+  const changed = stampMismatches(state);
   const captured = new Set(captures.filter(endedOnItsBox).map((c) => c.box));
   const guests = boxes.filter((name) => captured.size === 0 || captured.has(name)).map((worker) => ({
     worker,
@@ -34,8 +55,8 @@ function agreementOf(request: JobRequest, { boxes, captures, readings }: JobStat
   const unread = isFactsJob(request) ? [] : guests.filter((g) => captured.has(g.worker) && !g.environment).map((g) => g.worker);
   const { consistent, mismatches, reportedOnly, compared } = fleetConsistency(guests);
   return {
-    consistent: consistent && unread.length === 0,
-    mismatches: [...describeMismatches(mismatches), ...unread.map((name) => `${name}: captured, but its versions were not read when the job began, so they are compared with nothing`)],
+    consistent: consistent && unread.length === 0 && changed.length === 0,
+    mismatches: [...describeMismatches(mismatches), ...unread.map((name) => `${name}: captured, but its versions were not read when the job began, so they are compared with nothing`), ...changed],
     reportedOnly: describeReportedOnly(reportedOnly),
     compared,
     boxes: guests.filter((g) => g.environment || g.policy).map((g) => g.worker),
@@ -45,7 +66,7 @@ function agreementOf(request: JobRequest, { boxes, captures, readings }: JobStat
 /**
  * `results/manifest.json`: written when the job starts and rewritten when it ends, so a job that dies between has still said what it was
  * going to do. It names each box with what its `/health` reported when the job began, the pinned versions the fleet is held to, whether the
- * boxes that captured agree with each other (recorded; it does not refuse the job), and each capture. Boxes are named, never addressed.
+ * boxes that captured agree with each other and each with its own captures (recorded; it does not refuse the job), and each capture. Boxes are named, never addressed.
  */
 export function buildManifest({ request, state, pins, selfAgreement = { selfAgreement: null, selfAgreementReason: "not computed until the job is done" } }: { request: JobRequest; state: JobStateFile; pins: PinsReading; selfAgreement?: SelfAgreementField }) {
   const cases = request.cases !== undefined;
@@ -85,8 +106,8 @@ export function buildManifest({ request, state, pins, selfAgreement = { selfAgre
     agreement: agreementOf(request, state),
     notes: state.notes,
     ...selfAgreement,
-    captures: state.captures.map(({ page, pass, file, box, status, startedAt, finishedAt, httpStatus, error, note, bounces, case: caseId, group, attempt }) =>
+    captures: state.captures.map(({ page, pass, file, box, status, startedAt, finishedAt, httpStatus, error, note, bounces, case: caseId, group, attempt, workerCode, captureProtocol }) =>
       ({ page, pass, ...(cases ? { case: caseId ?? null, group: group ?? null, attempt: attempt ?? 1 } : {}),
-        file, box, status, startedAt: startedAt ?? null, finishedAt: finishedAt ?? null, httpStatus: httpStatus ?? null, error: error ?? null, note: note ?? null, ...(bounces?.length ? { bounces } : {}) })),
+        file, box, status, startedAt: startedAt ?? null, finishedAt: finishedAt ?? null, httpStatus: httpStatus ?? null, error: error ?? null, note: note ?? null, workerCode: workerCode ?? null, captureProtocol: captureProtocol ?? null, ...(bounces?.length ? { bounces } : {}) })),
   };
 }

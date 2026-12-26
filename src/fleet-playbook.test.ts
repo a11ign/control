@@ -1865,7 +1865,7 @@ test("#5014 the wiring: the lock is taken before the unit starts, from the budge
     "a refusal exits 2, as every other gate here does");
   // The lock's end after the follow, on each ending, is RUN in fleet-play-unit.test.ts.
   assert.match(source, /followBudgetMs: patchGate\.followBudgetMs, trial:/, "main hands on the SAME budget the gate set: no run length is copied");
-  assert.match(start.slice(0, start.indexOf("return unit;")), /catch \(cause\) \{\s*exitUnitFailedToStart\(chosen, cause, deps\);/);
+  assert.match(start.slice(0, start.indexOf("return unit;")), /catch \(cause\) \{\s*exitUnitFailedToStart\(\{ chosen, cause, booked \}, deps\);/);
   assert.match(source, /function exitUnitFailedToStart[\s\S]*?endLock = endFleetLock[\s\S]*?FAILED TO START[\s\S]*?endLock\(chosen\);\s*return exit\(failure\.status/,
     "a unit that never started holds nobody awake");
 });
@@ -2315,13 +2315,13 @@ test("A11-673: a trial is refused on another play, with one flag of the pair, an
 });
 
 test("A11-673: the trial's extra vars reach the play, its core commit stands in for the declared one, and a deploy without a trial carries none of it", () => {
-  const trial = { version: "0.19.0", code: "d1c98aa032198754", core: TRIAL_CORE };
+  const trial = { package: "@a11ign/screenreader-worker", version: "0.19.0", code: "d1c98aa032198754", core: TRIAL_CORE, owner: "A11-673", leaseId: "fleet-deploy:A11-673:1" };
   const declared = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
   const run = (withTrial: typeof trial | null) => {
     const calls: string[] = [];
     startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-6,a11y-worker-13", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
       displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, trial: withTrial },
-    { ssh: (command) => { calls.push(command); return ""; }, takeLock: () => {}, declaredCore: () => declared });
+    { ssh: (command) => { calls.push(command); return command.includes("deploy-lease.ts take") ? '{"taken":true}' : ""; }, takeLock: () => {}, declaredCore: () => declared });
     return calls.find((call) => call.includes("ansible-playbook")) ?? "";
   };
   const trialed = run(trial);

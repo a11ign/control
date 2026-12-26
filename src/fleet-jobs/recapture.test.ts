@@ -147,7 +147,7 @@ test("a page job is unchanged: version 1 state and manifest with no case fields,
   assert.equal(manifest.version, 1);
   assert.ok(!("cases" in manifest) && !("recaptureOf" in manifest) && !("environment" in manifest.boxes[0]) && !("case" in manifest.captures[0]));
   assert.equal(manifest.captures.length, PAGES.length * 2);
-  assert.deepEqual(Object.keys(manifest.captures[0]).sort(), ["box", "error", "file", "finishedAt", "httpStatus", "note", "page", "pass", "startedAt", "status"]);
+  assert.deepEqual(Object.keys(manifest.captures[0]).sort(), ["box", "captureProtocol", "error", "file", "finishedAt", "httpStatus", "note", "page", "pass", "startedAt", "status", "workerCode"]);
   assert.ok(seen.asked.every((a) => a.body.steps === 600 && Object.keys(a.body).sort().join() === "steps,url"), "the job's one body, with the page's URL");
   t.done();
 });

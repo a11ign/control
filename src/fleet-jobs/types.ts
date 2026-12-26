@@ -82,6 +82,9 @@ export type CaptureEntry = {
   status: CaptureStatus;
   startedAt?: string;
   finishedAt?: string;
+  /** What the capture itself said made it (`capture.environment`, A11-983). Absent when it said neither, and on a state file from before these were kept. */
+  workerCode?: string;
+  captureProtocol?: number;
   /** The HTTP status the worker answered, or 0 for a connection that failed. */
   httpStatus?: number;
   error?: string;
