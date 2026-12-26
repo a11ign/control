@@ -1,3 +1,4 @@
+// no-token: captureTimes -- `harness` gets `staticResolver` and an injected capture and health read; the rest drives pure functions. Nothing reaches `resolveDispatch`, `captureTimes` or `gh`.
 /**
  * A11-857: a job's `agreement` compares the boxes that captured, not every box it was given. A small job on `--boxes ready` is given every ready box,
  * and one on other versions that ran nothing made `consistent` false, so no `collect` wrote a record for captures that all agreed.
