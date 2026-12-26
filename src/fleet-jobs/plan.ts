@@ -1,7 +1,7 @@
 import { caseRecordFile, groupOf } from "./cases.ts";
 import { recordFile } from "./pages.ts";
 import { FACTS_PAGE } from "./types.ts";
-import type { CaptureEntry, CaseSpec, GroupSpec } from "./types.ts";
+import type { CaptureEntry, CaseSpec, GroupSpec, JobRequest } from "./types.ts";
 
 /** A pass needs a box of its own: two passes of a page on one box would be one measurement taken twice. */
 export function passesRefusal(boxes: number, passes: number): string | null {
@@ -19,6 +19,14 @@ export function planCaptures(pages: string[], boxes: string[], passes: number): 
     page, pass: k + 1, file: recordFile(page, k + 1), box: boxes[(i + k) % boxes.length]!, status: "pending" as const,
   })));
 }
+
+/** Box `k` captures pass `k` of every page, so a page is captured once on each box and a pass number is one box throughout (A11-1002). PURE. */
+export function planEachBox(pages: string[], boxes: string[]): CaptureEntry[] {
+  return pages.flatMap((page) => boxes.map((box, k) => ({ page, pass: k + 1, file: recordFile(page, k + 1), box, status: "pending" as const })));
+}
+
+/** Whether a capture is never handed to another box on its own: a case is held with its group, and an each-box capture is that box's proof. */
+export const staysOnItsBox = (request: Pick<JobRequest, "cases" | "eachBox">): boolean => request.cases !== undefined || request.eachBox === true;
 
 /**
  * Give a dropped box's unfinished captures to the boxes that are left. A capture goes to the box with the fewest unfinished captures that holds no

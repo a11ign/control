@@ -1,6 +1,8 @@
 import { SERVICE_CHECKOUT, STORE_DIR } from "./paths.ts";
 import { formatDuration } from "./duration.ts";
-import { captureCount, isFactsJob, isTerminal } from "./types.ts";
+import { askedBoxes, captureCount, isFactsJob, isTerminal } from "./types.ts";
+import { idlingLine, idlingOf } from "./idle.ts";
+import type { Idling } from "./idle.ts";
 import { CHANNELS } from "./self-agreement.ts";
 import type { Channel, Rate, SelfAgreement } from "./self-agreement.ts";
 import type { Trial } from "./trial.ts";
@@ -32,6 +34,10 @@ export type JobView = {
   /** `"facts"` for a job that reads boxes' hardware: its entries are reads, not captures. */
   kind: "facts" | null;
   recaptureOf: string | null;
+  /** For an `--each-box` job, how many boxes capture each page (null while a `ready` job is queued); null for any other job. */
+  eachBox: { boxes: number | null } | null;
+  /** The boxes an `--idle-before` job is idling now and until when; null once the idle has ended, and for a job without one. */
+  idle: Idling | null;
   /** The candidate worker release this job tries on its boxes (A11-673), or null for a job on the manifest's release. */
   trial: Trial | null;
   total: number;
@@ -109,6 +115,12 @@ function selfAgreementOfView(manifest: { selfAgreement: SelfAgreement | null; se
   return { selfAgreement: null, selfAgreementReason: manifest?.selfAgreementReason ?? (ended ? null : "the job has not ended") };
 }
 
+/** The boxes of an each-box job: those its captures are on, or what it asked for before it has any. */
+function eachBoxOf(request: JobRequest, captures: CaptureEntry[]): JobView["eachBox"] {
+  if (!request.eachBox) return null;
+  return { boxes: captures.length ? new Set(captures.map((c) => c.box)).size : askedBoxes(request.boxes) };
+}
+
 /** One job as `status` shows it. PURE given what the store held. */
 export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null, selfAgreement }: {
   request: JobRequest; state: JobStateFile | null; cancelled: boolean; beat: ServiceBeat | null; now: number; storeDir?: string; queue?: QueueView | null;
@@ -122,6 +134,7 @@ export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE
     id: request.id, label: request.label, state: jobState, reason: reasonOf(reason, jobState, cancelled),
     submittedAt: request.submittedAt, startedAt, finishedAt: finishedAt ?? null,
     pages: request.pages.length, passes: request.passes, cases: request.cases?.length ?? null, kind: isFactsJob(request) ? "facts" : null, recaptureOf: request.recaptureOf ?? null, trial: request.trial ?? null,
+    eachBox: eachBoxOf(request, captures), idle: idlingOf(state, now),
     total, done: ended, failed: captures.filter((c) => c.status === "failed").length, skipped: captures.filter((c) => c.status === "skipped").length, remaining: total - ended,
     boxes: boxProgress(captures),
     failedCaptures: failedCapturesOf(captures),
@@ -150,8 +163,11 @@ export function queueLines(queue: QueueView | null): string[] {
 /** What a job's entries are called: a facts job reads boxes, the others capture pages. */
 export const entryNoun = (view: Pick<JobView, "kind">): string => view.kind === "facts" ? "reads" : "captures";
 
+const eachBoxShape = (pages: number, boxes: number | null): string =>
+  `${pages} ${pages === 1 ? "page" : "pages"} on each ${boxes === null ? "ready box" : `of ${boxes} ${boxes === 1 ? "box" : "boxes"}`}`;
+
 const shapeOf = (view: JobView): string =>
-  view.kind === "facts" ? `${view.total} ${view.total === 1 ? "box" : "boxes"}` : view.cases !== null ? `${view.cases} ${view.cases === 1 ? "case" : "cases"}` : `${view.pages} pages x ${view.passes} ${view.passes === 1 ? "pass" : "passes"}`;
+  view.eachBox ? eachBoxShape(view.pages, view.eachBox.boxes) : view.kind === "facts" ? `${view.total} ${view.total === 1 ? "box" : "boxes"}` : view.cases !== null ? `${view.cases} ${view.cases === 1 ? "case" : "cases"}` : `${view.pages} pages x ${view.passes} ${view.passes === 1 ? "pass" : "passes"}`;
 
 const failedWhat = (view: JobView, f: JobView["failedCaptures"][number]): string =>
   view.kind === "facts" ? "the read" : f.case !== null ? `case ${f.case} (${f.page})` : `${f.page} pass ${f.pass}`;
@@ -192,6 +208,7 @@ export function renderView(view: JobView): string[] {
   const lines = [
     `${view.id}  ${view.state}${view.reason ? ` (${view.reason})` : ""}  label ${view.label}`,
     ...queueLines(view.queue),
+    ...(view.idle ? [idlingLine(view.idle)] : []),
     `${entryNoun(view)}: ${view.done} of ${view.total} done${view.failed ? `, ${view.failed} failed` : ""}${view.skipped ? `, ${view.skipped} skipped` : ""}, ${view.remaining} left  (${shapeOf(view)})`,
     ...(view.recaptureOf ? [`re-capture of: ${view.recaptureOf}`] : []),
     ...(view.trial ? [`trial: ${view.trial.package}@${view.trial.version} (worker code ${view.trial.code})${view.trial.nvda ? ` with NVDA ${view.trial.nvda}` : ""}`] : []),

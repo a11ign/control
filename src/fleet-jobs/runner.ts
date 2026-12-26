@@ -2,7 +2,9 @@ import { buildManifest, selfAgreementField, stampOf } from "./manifest.ts";
 import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
 import { HANDED_ON_FAULT, causedByPage, metForeignWindow } from "./page-faults.ts";
-import { passesRefusal, planCaptures, planCases, planFacts, reassign } from "./plan.ts";
+import { passesRefusal, planCaptures, planCases, planEachBox, planFacts, reassign, staysOnItsBox } from "./plan.ts";
+import { captureSent, idleFrom, waitOutIdle } from "./idle.ts";
+import type { Holding } from "./idle.ts";
 import type { Availability, BoxClaims } from "./claims.ts";
 import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
@@ -151,8 +153,14 @@ function trialRefusalOf(box: string, fields: Record<string, string[]>, reading: 
 const onTrialReason = ({ owner, release, startedAt }: TrialRecord): string =>
   `on ${owner}'s trial of ${release} since ${startedAt}; put it back with pnpm run fleet:deploy`;
 
-const planOf = (request: JobRequest, names: string[]): CaptureEntry[] =>
-  isFactsJob(request) ? planFacts(names) : request.cases ? planCases(request.cases, request.groups ?? {}, names) : planCaptures(request.pages, names, request.passes);
+function planOf(request: JobRequest, names: string[]): CaptureEntry[] {
+  if (isFactsJob(request)) return planFacts(names);
+  if (request.cases) return planCases(request.cases, request.groups ?? {}, names);
+  return request.eachBox ? planEachBox(request.pages, names) : planCaptures(request.pages, names, request.passes);
+}
+
+const heldByWords = (heldBy: Record<string, string[]>, is: string = "is held by"): string =>
+  Object.entries(heldBy).map(([box, holders]) => `${box} ${is} ${holders.join(", ")}`).join(", ");
 
 const errorOf = (capture: unknown, status: number): string => {
   const error = (capture as { error?: unknown } | null)?.error;
@@ -253,6 +261,8 @@ export class Runner {
     const state: JobStateFile = {
       version: request.version, state: "running", boxes: planned, readings: { ...readings, ...Object.fromEntries(dropped.map((b) => [b.name, null])) },
       dropped: dropped.map((b) => ({ box: b.name, reason: b.reason })), notes, captures: planOf(request, planned), startedAt: this.iso(),
+      // Taken after the `/health` reads above: they are the last thing sent to the boxes until the idle ends.
+      ...(request.idleBefore ? { idle: idleFrom(request.idleBefore, this.d.now()) } : {}),
     };
     if (!isFactsJob(request)) for (const box of dropped) this.moveOff(request, state, box.name, names);
     for (const box of dropped) this.d.log(`${id}: ${box.name} dropped: ${box.reason}`);
@@ -497,13 +507,15 @@ export class Runner {
     // Only the boxes with pages left are taken again: a box the dead service had already let go of may be another job's by now, and is not this job's to resume.
     const released = new Set(stillLive.filter((name) => !this.hasWork(state, name)));
     const needed = stillLive.filter((name) => !released.has(name));
+    // Asked before `retake`, which takes a lapsed lease again and would hide that the boxes were free in between.
+    const stillHeld = this.d.claims.holds(id);
     const claim = needed.length ? this.d.claims.retake(request, needed) : { claimed: true as const };
     if (!claim.claimed) {
-      this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), refusals: new Map(), released },
-        `could not resume: ${Object.entries(claim.heldBy).map(([box, holders]) => `${box} is held by ${holders.join(", ")}`).join(", ")}`);
+      this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), refusals: new Map(), released }, `could not resume: ${heldByWords(claim.heldBy)}`);
       this.letGo(id);
       return;
     }
+    if (!stillHeld) this.restartIdle(id, state);
     this.d.store.writeState(id, state);
     this.launch({ id, request, state, boxes: new Map(found.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released });
   }
@@ -518,7 +530,12 @@ export class Runner {
       for (const entry of state.captures.filter((c) => c.box === box && c.status === "pending")) this.failFactsUnsent(request.id, entry, leftTheFleet(box, "it is no longer in the inventory"));
       return;
     }
-    if (!request.cases) { reassign(state.captures, box, live); return; }
+    if (!staysOnItsBox(request)) { reassign(state.captures, box, live); return; }
+    if (request.eachBox) {
+      const why = state.dropped.find((d) => d.box === box)!.reason;
+      for (const entry of state.captures.filter((c) => c.box === box && c.status === "pending")) this.failUnsent(request.id, entry, leftTheFleet(box, why));
+      return;
+    }
     this.skipMatching(request.id, request, state, box);
     for (const { entry, error } of reassignGroups(state.captures, request.groups ?? {}, box, live).failed) this.failUnsent(request.id, entry, error);
   }
@@ -558,11 +575,44 @@ export class Runner {
    * the job still needs, so the next job is not given a box with a capture on it. If another holder has the box by now, that is said: the worker's own
    * `429` is then the only thing between two captures, and it is not this job's to hide.
    */
-  private retakeIfLapsed(run: Run): void {
+  private retakeIfLapsed(run: Run): Holding {
     const needed = run.state.boxes.filter((name) => !run.released.has(name) && this.hasWork(run.state, name));
-    if (!needed.length || this.d.claims.holds(run.id)) return;
+    if (!needed.length || this.d.claims.holds(run.id)) return null;
     const claim = this.d.claims.retake(run.request, needed);
-    this.d.log(claim.claimed ? `${run.id}: its lease had lapsed and was taken again` : `${run.id}: its lease lapsed and ${Object.entries(claim.heldBy).map(([box, holders]) => `${box} is now held by ${holders.join(", ")}`).join(", ")}`);
+    this.d.log(claim.claimed ? `${run.id}: its lease had lapsed and was taken again` : `${run.id}: its lease lapsed and ${heldByWords(claim.heldBy, "is now held by")}`);
+    if (!claim.claimed) return claim.heldBy;
+    if (this.restartIdle(run.id, run.state)) this.persist(run);
+    return null;
+  }
+
+  /** A lease that lapsed before any capture was sent leaves no proof that the boxes were idle, so the idle starts again from now. True when it did. */
+  private restartIdle(id: string, state: JobStateFile): boolean {
+    if (!state.idle || captureSent(state.captures)) return false;
+    state.idle = idleFrom(state.idle.minutes, this.d.now());
+    state.notes.push(`the lease lapsed before a capture was sent, so the idle started again at ${state.idle.from}`);
+    this.d.log(`${id}: idle started again, until ${state.idle.until}`);
+    return true;
+  }
+
+  /**
+   * The idle before a job's first capture: nothing is sent to its boxes, `/health` included. A box with no capture to do is let go before it. Returns who
+   * holds the boxes when they were lost to another job.
+   */
+  private async idleFirst(run: Run): Promise<Record<string, string[]> | null> {
+    if (!run.state.idle || captureSent(run.state.captures) || !run.state.captures.some((c) => c.status === "pending")) return null;
+    this.releaseFinished(run, new Map());
+    return waitOutIdle({
+      window: () => run.state.idle!,
+      // A ledger that is busy is not a lost lease and not a held one: the idle does not end until it can be told.
+      holding: () => {
+        try { return this.retakeIfLapsed(run); } catch (error) {
+          this.d.log(`${run.id}: the lease could not be read, and will be tried again: ${(error as Error).message}`);
+          return {};
+        }
+      },
+      now: this.d.now, sleep: this.d.sleep, pollMs: this.d.busyPollMs,
+      stopped: () => this.stopping || this.d.store.isCancelled(run.id),
+    });
   }
 
   /**
@@ -580,6 +630,9 @@ export class Runner {
   }
 
   private async execute(run: Run): Promise<void> {
+    // Only a job with an idle waits here: one without dispatches as soon as it is launched.
+    const lost = run.state.idle ? await this.idleFirst(run) : null;
+    if (lost) return this.failRun(run, `could not resume: ${heldByWords(lost)}`);
     const inflight = new Map<string, Promise<void>>();
     try {
       while (!this.stopping && !this.d.store.isCancelled(run.id)) {
@@ -761,7 +814,7 @@ export class Runner {
     const leaving = this.mustLeaveRefusing(run, name, row);
     if (dropped) this.rehome(run, name, entry, dropped.reason);
     // A window's page moves at once, even off a box about to leave: a restart before it has left must not send the page back for its one other try.
-    else if ((!leaving || outcome === "foreign-window") && !run.request.cases) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
+    else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
     if (!(await this.waitIdle(run.boxes.get(name)!, run.id))) this.d.log(`${run.id}: ${name} still reported busy after it: ${why}`);
@@ -771,7 +824,7 @@ export class Runner {
   /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
   private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
     const live = this.handOnTo(run, name);
-    if (live.length && !run.request.cases) reassign(run.state.captures, name, live, entry);
+    if (live.length && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, entry);
     else this.failUnsent(run.id, entry, leftTheFleet(name, why));
   }
 
@@ -780,6 +833,8 @@ export class Runner {
    * is taken again (with the boxes it still holds), and is given pages only if the ledger grants it, so a page is never sent to a box another job may hold.
    */
   private handOnTo(run: Run, name: string): string[] {
+    // An each-box job has no page to give another box, so it takes none back.
+    if (run.request.eachBox) return [];
     const others = this.liveBoxes(run).filter((box) => box !== name);
     const held = others.filter((box) => !run.released.has(box));
     if (held.length) return held;
@@ -871,7 +926,7 @@ export class Runner {
     const error = leftTheFleet(name, why);
     this.skipMatching(run.id, run.request, run.state, name);
     const live = this.handOnTo(run, name);
-    if (live.length && !run.request.cases) reassign(run.state.captures, name, live);
+    if (live.length && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live);
     else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);
     this.persist(run);

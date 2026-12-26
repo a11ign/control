@@ -19,6 +19,7 @@ import { availability, inOrder } from "../fleet-leases/grant.ts";
 import { ledgerClaims } from "./claims.ts";
 import { bodyRefusal, casesRefusal } from "./cases.ts";
 import { passesRefusal } from "./plan.ts";
+import { idleRefusal } from "./idle.ts";
 import { LABEL_WORDS, validLabel } from "./label.ts";
 import { estimateFor, queueViewOf } from "./queue-view.ts";
 import { JOB_ID, JobStore, newJobId } from "./store.ts";
@@ -30,7 +31,7 @@ import { parseTrialNvda, parseTrialSpec, trialOf } from "./trial.ts";
 import type { Trial } from "./trial.ts";
 import { exitWhenFlushed } from "./exit.ts";
 import { trialOfRelease } from "./trial-release.ts";
-import { CASE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
+import { CASE_STORE_VERSION, IDLE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
 import type { BoxRequest, CaseSpec, Freeze, GroupSpec, JobRequest, JobState, JobStateFile } from "./types.ts";
 
 /** The remote half's exit codes. `cli.ts` maps them; 1 is left to Node's own "could not run". */
@@ -60,6 +61,10 @@ export type SubmitPayload = {
   trial?: Trial;
   /** `--every-box`, with named boxes only. */
   everyBox?: true;
+  /** `--idle-before`, in minutes. */
+  idleBefore?: number;
+  /** `--each-box`: no cases, and one pass. */
+  eachBox?: true;
 };
 
 /** What `recapture` reads on stdin, from the CLI. */
@@ -128,12 +133,27 @@ function trialRefusal(p: SubmitPayload): string | null {
   return trialOf(p.trial) === null ? "the trial in this submit is not a layer, package, exact version and worker code" : null;
 }
 
+/** The first thing wrong with `--idle-before` or `--each-box`, or null. */
+function idleOptionsRefusal({ idleBefore, eachBox, cases, passes }: SubmitPayload): string | null {
+  const idle = idleBefore === undefined ? null : idleRefusal(idleBefore);
+  if (idle || eachBox === undefined) return idle;
+  if (eachBox !== true) return "eachBox is true or absent";
+  if (cases !== undefined) return "--each-box cannot be used with --cases: a group of cases is held to one box";
+  return passes === 1 ? null : "--each-box cannot be used with --passes: the boxes are the passes";
+}
+
+/** A request with an option an older service would ignore is written at a version that service refuses. */
+function versionOf({ idleBefore, eachBox, cases }: SubmitPayload): JobRequest["version"] {
+  if (idleBefore !== undefined || eachBox) return IDLE_STORE_VERSION;
+  return cases ? CASE_STORE_VERSION : STORE_VERSION;
+}
+
 /** The first thing wrong with a submit, in words, or null. */
 export function submitRefusal(p: SubmitPayload, { now, known }: { now: number; known: (() => string[]) | null }): string | null {
   const label = labelRefusal(p.label);
   if (label) return label;
-  const trial = trialRefusal(p);
-  if (trial) return trial;
+  const option = trialRefusal(p) ?? idleOptionsRefusal(p);
+  if (option) return option;
   if (p.cases !== undefined) return caseJobRefusal(p, known) ?? freezeRefusal(p.freeze, now);
   if (!Array.isArray(p.pages) || !p.pages.length) return "no pages were given";
   if (!Number.isInteger(p.passes) || p.passes < 1 || p.passes > MAX_PASSES) return `--passes is a whole number from 1 to ${MAX_PASSES}`;
@@ -178,7 +198,7 @@ function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps):
   if (down) return refuse(down, REMOTE_EXIT.SERVICE_DOWN);
   const accepted = withoutTrialSpec(payload);
   const request: JobRequest = {
-    version: payload.cases ? CASE_STORE_VERSION : STORE_VERSION, id: newJobId(new Date(now)), ...accepted, ...(payload.cases ? { groups: payload.groups ?? {} } : {}),
+    version: versionOf(payload), id: newJobId(new Date(now)), ...accepted, ...(payload.cases ? { groups: payload.groups ?? {} } : {}),
     submittedAt: new Date(now).toISOString() };
   const warning = queueAndWrite(deps, request);
   return { ...ok({ id: request.id }), stderr: warning };

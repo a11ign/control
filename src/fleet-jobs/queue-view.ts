@@ -46,7 +46,8 @@ export function durationOf(store: JobStore, mean: number | null): (waiter: Waite
     if (mean === null) return "no capture has completed yet, so how long a job holds its boxes is not known";
     const count = captureCount(request.value);
     const boxes = "named" in waiter.want ? waiter.want.named.length : "count" in waiter.want ? waiter.want.count : null;
-    return boxes === null ? `${waiter.holder} asks for every ready box, so how long it holds them is not known` : Math.ceil(count / boxes) * mean;
+    const idleMs = (request.value.idleBefore ?? 0) * 60_000;
+    return boxes === null ? `${waiter.holder} asks for every ready box, so how long it holds them is not known` : idleMs + Math.ceil(count / boxes) * mean;
   };
 }
 
