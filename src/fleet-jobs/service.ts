@@ -15,6 +15,7 @@ import { captureTolerantly } from "@a11ign/screenreader-fleet/capture-client";
 import { requestJson } from "@a11ign/screenreader-fleet/worker-http";
 import { readDeployPins } from "../layer-pins.ts";
 import { readFleetPins } from "../fleet-pins.ts";
+import { readTrialsHere } from "../fleet-trials-here.ts";
 import { sandboxGitEnv } from "../git-safe-env.ts";
 import { inventoryResolver } from "./boxes.ts";
 import { ledgerClaims } from "./claims.ts";
@@ -58,6 +59,7 @@ export function realDeps(store: JobStore, log: (line: string) => void): RunnerDe
     claims: ledgerClaims(new LeaseLedger(ledgerPathIn(ledgerDirFromEnv()), { log })),
     drift: driftReader(),
     driftFields: driftFieldsReader(),
+    trials: () => readTrialsHere(),
     boxes: inventoryResolver({ log }),
     capture: (box, body) => captureTolerantly({ worker: box.url, body }),
     health: async (box) => (await requestJson(`${box.url}/health`, { timeoutMs: 12_000 })).json ?? null,

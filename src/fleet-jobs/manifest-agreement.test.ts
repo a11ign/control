@@ -4,7 +4,11 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { buildManifest } from "./manifest.ts";
+import { harness } from "./runner.fixture.ts";
+import { renderView, viewJob } from "./view.ts";
 import { FACTS_STORE_VERSION, STORE_VERSION } from "./types.ts";
 import type { BoxReading, CaptureEntry, JobRequest, JobStateFile } from "./types.ts";
 
@@ -91,4 +95,41 @@ test("a facts job reads no `/health`, so it names no box as compared and finds n
   const { agreement } = buildManifest({ request: { ...request, version: FACTS_STORE_VERSION, kind: "facts" }, state, pins: { pins: {} } });
   assert.equal(agreement.consistent, true);
   assert.deepEqual(agreement.boxes, []);
+});
+
+const stamped = (box: string, workerCode?: string): CaptureEntry => capture(box, "done", { startedAt: AT, finishedAt: AT, ...(workerCode ? { workerCode, captureProtocol: 52 } : {}) });
+const began: Record<string, BoxReading> = Object.fromEntries(["w10", "w11"].map((box) => [box, { code: "8f13ea1a2968b657", environment: { screenReaderVersion: "2026.1.1" }, policy: null }]));
+
+test("A11-983: the incident's manifest: captures stamped with another code than the start reading make it inconsistent, one line per box", () => {
+  const manifest = manifestOf([stamped("w10", "e0750baae1d7c498"), stamped("w10", "e0750baae1d7c498"), stamped("w11", "e0750baae1d7c498")], began);
+  assert.equal(manifest.agreement.consistent, false);
+  assert.deepEqual(manifest.agreement.mismatches, ["w10", "w11"].map((box) => `${box}: captured with worker code e0750baae1d7c498, but its /health said 8f13ea1a2968b657 when the job began`));
+  assert.deepEqual(manifest.captures.map((c) => [c.workerCode, c.captureProtocol])[0], ["e0750baae1d7c498", 52]);
+  assert.equal(manifest.boxes[0]!.workerCode, "8f13ea1a2968b657", "the start reading keeps its meaning");
+});
+
+test("A11-983: equal stamps, and captures with no stamp, leave the agreement as it was", () => {
+  for (const captures of [[stamped("w10", "8f13ea1a2968b657"), stamped("w11", "8f13ea1a2968b657")], [stamped("w10"), stamped("w11")]]) {
+    const { agreement, captures: listed } = manifestOf(captures, began);
+    assert.equal(agreement.consistent, true);
+    assert.deepEqual(agreement.mismatches, []);
+    assert.equal(listed[1]!.workerCode, captures[1]!.workerCode ?? null);
+  }
+});
+
+test("A11-983: the runner keeps the stamp, and the manifest, status and its --json name the box", async () => {
+  const t = harness({ capture: async () => ({ status: 200, json: { environment: { workerCode: "e0750baae1d7c498", captureProtocol: 52 } } }) });
+  try {
+    const id = t.submit({ kind: "named", names: ["w2"] });
+    await t.drain();
+    const line = "w2: captured with worker code e0750baae1d7c498, but its /health said c when the job began";
+    const manifest = JSON.parse(readFileSync(join(t.store.resultsDir(id), "manifest.json"), "utf8"));
+    assert.deepEqual(manifest.agreement.mismatches, [line]);
+    assert.equal(manifest.captures[0].captureProtocol, 52);
+    const request = t.store.readRequest(id)!;
+    assert.ok(request.ok);
+    const view = viewJob({ request: request.value, state: t.state(id), cancelled: false, beat: null, now: Date.now() });
+    assert.deepEqual(view.stampMismatches, [line]);
+    assert.ok(renderView(view).includes(`  ${line}`));
+  } finally { t.done(); }
 });

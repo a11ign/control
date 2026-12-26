@@ -4,6 +4,7 @@ import { captureCount, isFactsJob, isTerminal } from "./types.ts";
 import { CHANNELS } from "./self-agreement.ts";
 import type { Channel, Rate, SelfAgreement } from "./self-agreement.ts";
 import type { Trial } from "./trial.ts";
+import { stampMismatches } from "./manifest.ts";
 import type { CaptureEntry, JobRequest, JobState, JobStateFile } from "./types.ts";
 
 export type ServiceBeat = { pid: number; commit: string; startedAt: string; heartbeatAt: string };
@@ -42,6 +43,8 @@ export type JobView = {
   boxes: BoxProgress[];
   failedCaptures: { page: string; pass: number; case: string | null; box: string; httpStatus: number | null; error: string | null }[];
   dropped: { box: string; reason: string }[];
+  /** The manifest's line for each box whose captures name another worker code than it served when the job began (A11-983). */
+  stampMismatches: string[];
   estimatedFinish: string | null;
   estimate: string;
   /** Where the job stands in the queue for its boxes, or null when it is not waiting for any. */
@@ -123,6 +126,7 @@ export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE
     boxes: boxProgress(captures),
     failedCaptures: failedCapturesOf(captures),
     dropped,
+    stampMismatches: state ? stampMismatches(state) : [],
     estimatedFinish: isoOrNull(eta),
     estimate: estimateText(isTerminal(jobState), eta),
     queue: jobState === "queued" && !cancelled ? queue : null,
@@ -193,6 +197,7 @@ export function renderView(view: JobView): string[] {
     ...(view.trial ? [`trial: ${view.trial.package}@${view.trial.version} (worker code ${view.trial.code})${view.trial.nvda ? ` with NVDA ${view.trial.nvda}` : ""}`] : []),
     ...view.boxes.map((b) => `  ${b.box}: ${b.done}/${b.total}${b.failed ? ` (${b.failed} failed)` : ""}`),
     ...view.dropped.map((d) => `  dropped ${d.box}: ${d.reason}`),
+    ...(view.stampMismatches ?? []).map((line) => `  ${line}`),
     `estimated finish: ${view.estimate}`,
     `results: ${view.results.location}  (${view.results.fetch})`,
     ...selfAgreementLines(view),
