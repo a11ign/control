@@ -1,3 +1,4 @@
+// no-token: renderResult -- `run()` gets a recording poster and the one child process a stub `gh`, so `renderResult` only words a fake post and nothing reaches GitHub.
 /**
  * A11-864: where a lab job's record goes is `atomaut state:path lab-jobs`'s answer, for the writer (`tasks/run-job.yml`) and for the
  * `--qualify-sha` reader (`defaultRecordDir()`), and neither has a fallback. Paths are resolved from `import.meta.url`: CI lays this
