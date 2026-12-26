@@ -229,10 +229,10 @@ const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json", "trial
 /** `--every-box` as the field a submit sends: none without the flag. */
 const everyBoxField = (asked: unknown): { everyBox?: true } => (asked ? { everyBox: true } : {});
 
-type IdleFields = { idleBefore?: number; eachBox?: true };
+type SubmitOptions = { idleBefore?: number; eachBox?: true };
 
 /** `--idle-before` and `--each-box` as the fields a submit sends for them, or the refusal. */
-function idleFieldsOf(values: Record<string, string | string[] | boolean | undefined>): IdleFields | { refusal: string } {
+function submitOptionsOf(values: Record<string, string | string[] | boolean | undefined>): SubmitOptions | { refusal: string } {
   const eachBox = values["each-box"] ? { eachBox: true as const } : {};
   const beside = values["each-box"] ? ["passes", "cases"].find((flag) => values[flag] !== undefined) : undefined;
   if (beside) return { refusal: `--each-box cannot be used with --${beside}: ${beside === "passes" ? "the boxes are the passes" : "a group of cases is held to one box"}` };
@@ -243,7 +243,7 @@ function idleFieldsOf(values: Record<string, string | string[] | boolean | undef
   return why ? { refusal: why } : { idleBefore: minutes, ...eachBox };
 }
 
-function casesPayload(values: Record<string, string | string[] | boolean | undefined>, positionals: string[], idle: IdleFields, deps: Deps): SubmitPayload | { refusal: string } {
+function casesPayload(values: Record<string, string | string[] | boolean | undefined>, positionals: string[], options: SubmitOptions, deps: Deps): SubmitPayload | { refusal: string } {
   const conflict = CASE_CONFLICTS.find((flag) => values[flag] !== undefined) ?? (positionals.length ? "a page URL" : undefined);
   if (conflict) return { refusal: `--cases cannot be used with ${conflict === "a page URL" ? conflict : `--${conflict}`}: a job's bodies come from one place, the cases file` };
   const boxes = parseBoxes(values.boxes as string);
@@ -253,7 +253,7 @@ function casesPayload(values: Record<string, string | string[] | boolean | undef
   const files = jsonFiles({ freeze: values.freeze as string | undefined }, deps.readFile);
   for (const step of [boxes, parsed, files]) if (refused(step)) return step;
   const { cases, groups } = parsed as Exclude<typeof parsed, { refusal: string }>;
-  return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups, ...everyBoxField(values["every-box"]), ...idle };
+  return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups, ...everyBoxField(values["every-box"]), ...options };
 }
 
 /**
@@ -276,9 +276,9 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
     "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" }, "idle-before": { type: "string" }, "each-box": { type: "boolean" } } });
   if (!values.label) return { refusal: "--label is required: the ticket key" };
   if (!values.boxes) return { refusal: "--boxes is required: a number of boxes, `ready`, or box names separated by commas" };
-  const idle = idleFieldsOf(values);
-  if ("refusal" in idle) return idle;
-  if (values.cases !== undefined) return casesPayload(values, positionals, idle, deps);
+  const options = submitOptionsOf(values);
+  if ("refusal" in options) return options;
+  if (values.cases !== undefined) return casesPayload(values, positionals, options, deps);
   const trial = trialFieldsOf({ trial: values.trial, nvda: values["trial-nvda"], boxes: values.boxes });
   if ("refusal" in trial) return trial;
   const boxes = parseBoxes(values.boxes);
@@ -290,7 +290,7 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   const { passes, steps } = numbers as { passes: number; steps: number };
   const { extra, freeze } = files as { extra: Record<string, unknown>; freeze: Freeze | null };
   const body = { ...DEFAULT_BODY, steps, ...probes as Record<string, true>, ...extra };
-  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial, ...everyBoxField(values["every-box"]), ...idle };
+  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial, ...everyBoxField(values["every-box"]), ...options };
 }
 
 /** What a submit asked for, in words. */

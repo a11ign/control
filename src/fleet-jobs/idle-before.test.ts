@@ -6,16 +6,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { signalsOf } from "../fleet-leases/booking.ts";
 import { main, realDeps } from "./cli.ts";
+import { staticResolver } from "./fake-fleet.ts";
 import type { Deps } from "./cli.ts";
-import { idleFrom } from "./idle.ts";
+import { captureSent, idleFrom, idlingOf, waitOutIdle } from "./idle.ts";
 import { queueViewOf } from "./queue-view.ts";
 import { remote, submitRefusal } from "./remote.ts";
 import type { SubmitPayload } from "./remote.ts";
 import { Runner } from "./runner.ts";
-import { harness, PAGES, tick } from "./runner.fixture.ts";
+import { BOXES, harness, PAGES, tick } from "./runner.fixture.ts";
 import { JobStore, writeJsonAtomic } from "./store.ts";
 import { IDLE_STORE_VERSION } from "./types.ts";
-import type { BoxRequest, JobRequest } from "./types.ts";
+import type { BoxRequest, CaptureEntry, JobRequest, JobStateFile } from "./types.ts";
 import { renderView } from "./view.ts";
 import type { JobView } from "./view.ts";
 
@@ -341,5 +342,109 @@ test("a request with either option is store version 4, which a service that read
   assert.equal(t.state(id).state, "failed");
   assert.equal(t.state(id).reason, "request.json is store version 4, and this service reads version 1, 2 and 3");
   assert.equal(t.asked.length, 0);
+  t.done();
+});
+
+test("a case skipped by `skipWhen` was not sent to its box, so the other cases still wait the idle out", async () => {
+  const t = idleHarness();
+  const cases = ["one", "two"].map((id) => ({ id, url: `https://x.test/${id}`, body: {} }));
+  const id = t.submit(named("w2", "w3"), { pages: [], cases, groups: { one: {}, two: { skipWhen: { environment: { absent: null } } } } });
+  t.at(T0 + 2 * MIN, () => { void t.runner.stop(); });
+  await t.drain();
+  // Over the restart the box of the skippable case has left the inventory: its group is skipped by what was read of it, and no capture is sent.
+  await t.drain(t.restart({ boxes: staticResolver([BOXES[0]!]) }));
+  assert.deepEqual(t.state(id).captures.map((c) => c.status).sort(), ["done", "skipped"], "positive control: one case was skipped");
+  assert.deepEqual(t.captures().map((s) => s.at), [T0 + 10 * MIN]);
+  t.done();
+});
+
+const entry = (box: string, over: Partial<CaptureEntry> = {}): CaptureEntry => ({ page: "p", pass: 1, file: "f", box, status: "pending", ...over });
+
+test("a capture that was bounced back, or is re-captured after a restart, counts as sent although it has no start now", () => {
+  assert.equal(captureSent([entry("w2")]), false);
+  assert.equal(captureSent([entry("w2", { bounces: [{ box: "w2", at: iso(T0), reason: "refused" }] })]), true);
+  assert.equal(captureSent([entry("w2", { note: "re-captured after a service restart" })]), true);
+});
+
+test("only a running job with a box still to capture, and nothing sent, is idling", () => {
+  const state = (over: Partial<JobStateFile>): JobStateFile => ({ version: 4, state: "running", boxes: ["w2", "w3"], readings: {}, dropped: [], notes: [], startedAt: iso(T0),
+    captures: [entry("w2"), entry("w3", { status: "failed" })], idle: idleFrom(10, T0), ...over });
+  assert.deepEqual(idlingOf(state({}), T0)!.boxes, ["w2"], "a box that has left has nothing pending");
+  assert.equal(idlingOf(state({ state: "cancelled" }), T0), null);
+  assert.equal(idlingOf(state({ captures: [entry("w2", { bounces: [] })] }), T0), null);
+  assert.equal(idlingOf(state({ captures: [entry("w2", { status: "failed" })] }), T0), null);
+});
+
+test("the idle does not end while the lease cannot be told, and its last sleep is no longer than the time left", async () => {
+  let now = T0;
+  const slept: number[] = [];
+  let unknown = 2;
+  const lost = await waitOutIdle({ window: () => ({ minutes: 1, from: iso(T0), until: iso(T0 + 12_000) }), holding: () => (now >= T0 + 12_000 && unknown-- > 0 ? {} : null),
+    now: () => now, sleep: async (ms) => { slept.push(ms); now += ms; }, stopped: () => false, pollMs: 5_000 });
+  assert.equal(lost, null);
+  assert.deepEqual(slept, [5_000, 5_000, 2_000, 5_000, 5_000]);
+});
+
+test("a ledger that is busy when the idle would end holds the captures back until it can be read", async () => {
+  const t = idleHarness();
+  const id = t.submit();
+  const claims = { ...t.deps.claims, holds: (job: string) => {
+    if (t.clock.now >= T0 + 10 * MIN && t.clock.now < T0 + 11 * MIN) throw new Error("busy");
+    return t.deps.claims.holds(job);
+  } };
+  await t.drain(t.restart({ claims }));
+  assert.deepEqual(t.captures().map((s) => s.at), [T0 + 11 * MIN, T0 + 11 * MIN]);
+  assert.equal(t.state(id).state, "done");
+  t.done();
+});
+
+test("a restart during the idle that finds no box left ends the job at once", async () => {
+  const { t, id } = await stopped(2 * MIN);
+  const before = t.clock.now;
+  await t.drain(t.restart({ boxes: staticResolver([]) }));
+  assert.equal(t.clock.now, before);
+  assert.equal(t.state(id).state, "failed");
+  t.done();
+});
+
+test("a queued trial job reads no /health from a box that another job is idling", async () => {
+  const t = idleHarness();
+  t.submit(named("w2"), { pages: PAGES.slice(0, 1) });
+  const trial = { layer: "nvda-worker", package: "@a11ign/screenreader-worker", version: "0.19.0", code: "other" };
+  t.at(T0 + MIN, () => { t.submit({ kind: "count", count: 1 }, { idleBefore: undefined, version: 1, trial }); });
+  await t.drain();
+  const during = t.sent.filter((s) => s.at > T0 && s.at < T0 + 10 * MIN);
+  assert.ok(during.some((s) => s.box === "w3"), "positive control: the trial job did read the free boxes");
+  assert.deepEqual(during.filter((s) => s.box === "w2"), []);
+  t.done();
+});
+
+test("a box whose every case will be skipped is let go before the idle, and a job with nothing left does not idle", async () => {
+  const t = idleHarness();
+  const cases = ["one", "two"].map((id) => ({ id, url: `https://x.test/${id}`, body: {} }));
+  const skip = { skipWhen: { environment: { absent: null } } };
+  let held: string[] = [];
+  t.at(T0 + MIN, () => { held = Object.keys(t.ledger.held()); });
+  const some = t.submit(named("w2", "w3"), { pages: [], cases, groups: { one: {}, two: skip } });
+  await t.drain();
+  assert.deepEqual(held, ["w2"]);
+  assert.equal(t.state(some).state, "done");
+  const before = t.clock.now;
+  const none = t.submit(named("w2", "w3"), { pages: [], cases, groups: { one: skip, two: skip } });
+  await t.drain();
+  assert.equal(t.clock.now, before);
+  assert.deepEqual(t.state(none).captures.map((c) => c.status), ["skipped", "skipped"]);
+  t.done();
+});
+
+test("`fleet job recapture` does not carry the idle over", async () => {
+  const t = idleHarness();
+  const source = t.submit(named("w2"), { pages: [], cases: [{ id: "one", url: "https://x.test/one", body: {} }], groups: {} });
+  await t.drain();
+  writeJsonAtomic(t.store.servicePath(), { pid: 1, commit: "c", startedAt: iso(t.clock.now), heartbeatAt: iso(t.clock.now) });
+  const result = remote(["recapture"], { store: t.store, now: () => t.clock.now, stdin: () => JSON.stringify({ source, cases: ["one"], label: "A11-1002", submittedBy: "t@h" }) });
+  assert.equal(result.code, 0, result.stderr);
+  const request = (t.store.readRequest((JSON.parse(result.stdout) as { id: string }).id) as { value: JobRequest }).value;
+  assert.deepEqual([request.idleBefore, request.version], [undefined, 2]);
   t.done();
 });

@@ -134,7 +134,7 @@ function trialRefusal(p: SubmitPayload): string | null {
 }
 
 /** The first thing wrong with `--idle-before` or `--each-box`, or null. */
-function idleOptionsRefusal({ idleBefore, eachBox, cases, passes }: SubmitPayload): string | null {
+function submitOptionsRefusal({ idleBefore, eachBox, cases, passes }: SubmitPayload): string | null {
   const idle = idleBefore === undefined ? null : idleRefusal(idleBefore);
   if (idle || eachBox === undefined) return idle;
   if (eachBox !== true) return "eachBox is true or absent";
@@ -152,7 +152,7 @@ function versionOf({ idleBefore, eachBox, cases }: SubmitPayload): JobRequest["v
 export function submitRefusal(p: SubmitPayload, { now, known }: { now: number; known: (() => string[]) | null }): string | null {
   const label = labelRefusal(p.label);
   if (label) return label;
-  const option = trialRefusal(p) ?? idleOptionsRefusal(p);
+  const option = trialRefusal(p) ?? submitOptionsRefusal(p);
   if (option) return option;
   if (p.cases !== undefined) return caseJobRefusal(p, known) ?? freezeRefusal(p.freeze, now);
   if (!Array.isArray(p.pages) || !p.pages.length) return "no pages were given";

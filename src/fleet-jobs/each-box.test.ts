@@ -158,6 +158,7 @@ const payload = (over: Partial<SubmitPayload>): SubmitPayload =>
 test("the control-plane half refuses --each-box with passes or cases", () => {
   const refusal = (over: Partial<SubmitPayload>) => submitRefusal(payload(over), { now: 0, known: null });
   assert.equal(refusal({ eachBox: true }), null);
+  assert.equal(refusal({ eachBox: true, idleBefore: 0 }), "--idle-before is a whole number of minutes, from 1 to 60");
   assert.equal(refusal({ eachBox: true, passes: 2 }), "--each-box cannot be used with --passes: the boxes are the passes");
   assert.equal(refusal({ eachBox: true, pages: [], cases: [{ id: "c", url: "https://x.test/a", body: {} }] }), "--each-box cannot be used with --cases: a group of cases is held to one box");
   assert.equal(refusal({ eachBox: "yes" as unknown as true }), "eachBox is true or absent");
@@ -191,5 +192,41 @@ test("with and without the options, the boxes are chosen with the same arguments
   assert.deepEqual(ids.map((id) => t.state(id).state), ["done", "done"]);
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], calls[1]);
+  t.done();
+});
+
+test("a count that gets fewer boxes says how many it got", async () => {
+  const r = await run(count(5), {}, PAGES.slice(0, 1));
+  assert.deepEqual(r.view.eachBox, { boxes: 3 });
+  r.t.done();
+});
+
+/** A state as a killed service leaves it: w3 dropped from the job while its capture was still in flight. */
+async function killedWithCaptureOnDroppedBox(over: Partial<JobRequest>) {
+  const t = harness();
+  const id = t.submit(count(3), { pages: PAGES.slice(0, 3), ...over });
+  const first: Runner = new Runner({ ...t.deps, capture: async () => { void first.stop(); return ok; } });
+  await t.drain(first);
+  const state = t.state(id);
+  const inFlight = state.captures.find((c) => c.box === "w3")!;
+  Object.assign(inFlight, { status: "dispatched", startedAt: new Date().toISOString() });
+  delete inFlight.finishedAt;
+  state.dropped.push({ box: "w3", reason: "it drifted" });
+  t.store.writeState(id, state);
+  await t.drain(new Runner(t.deps));
+  return { t, id, state: t.state(id) };
+}
+
+test("a capture still in flight on a dropped box when the service was killed is a failed record, not left pending", async () => {
+  const { t, state } = await killedWithCaptureOnDroppedBox({ version: IDLE_STORE_VERSION, eachBox: true });
+  assert.equal(state.state, "done");
+  assert.ok(state.captures.some((c) => c.box === "w3" && c.status === "failed"));
+  assert.ok(state.captures.every((c) => c.status === "done" || (c.box === "w3" && c.error === "w3 left the fleet: it drifted")));
+  t.done();
+});
+
+test("the same on a job of pages moves the page to a box that is left", async () => {
+  const { t, state } = await killedWithCaptureOnDroppedBox({});
+  assert.ok(state.captures.every((c) => c.status === "done" && c.box !== "w3"));
   t.done();
 });

@@ -312,7 +312,7 @@ export class Runner {
     if (onTrial === null || drifting === null) return this.whenNoBoxChosen(request, true, "");
     const held = Object.keys(standing.excluded);
     // A trial job asked for by count or `ready` (A11-731) is chosen from the boxes that carry the release, so the others are left out of its pool, not failed.
-    const notTrial = request.trial && request.boxes.kind !== "named" ? await this.leaveOutOfTrial(request, drifting) : [];
+    const notTrial = request.trial && request.boxes.kind !== "named" ? await this.leaveOutOfTrial(request, drifting, held) : [];
     if (notTrial === null) return this.whenNoBoxChosen(request, true, "");
     const namedOnTrial = request.boxes.kind === "named" ? request.boxes.names.filter((name) => onTrial[name]) : [];
     if (namedOnTrial.length) return { fail: namedOnTrial.map((name) => `${name} is ${onTrial[name]}`).join("; ") };
@@ -364,16 +364,17 @@ export class Runner {
 
   /**
    * The boxes a trial job of a count or `ready` may not use: every inventory box `trialBoxRefusal` does not accept. A box the trial accepts is also taken
-   * out of `drifting`, since its worker code is the difference it came to try. Null when the drift record or the inventory cannot be read: the job stays queued.
+   * out of `drifting`, since its worker code is the difference it came to try. A box in `held` cannot be had and is not read: another job may be
+   * idling it (A11-1002). Null when the drift record or the inventory cannot be read: the job stays queued.
    */
-  private async leaveOutOfTrial(request: JobRequest, drifting: Record<string, string>): Promise<string[] | null> {
+  private async leaveOutOfTrial(request: JobRequest, drifting: Record<string, string>, held: string[]): Promise<string[] | null> {
     const { trial } = request;
     if (!trial) return [];
     let fields: Record<string, string[]>;
     let inventory: Box[];
     try {
       fields = this.d.driftFields();
-      const names = await this.d.boxes.known();
+      const names = (await this.d.boxes.known()).filter((name) => !held.includes(name));
       inventory = (await this.d.boxes.locate(names)).found;
     } catch (error) {
       this.d.log(`${request.id}: the trial job stays queued: ${(error as Error).message}`);
@@ -502,7 +503,8 @@ export class Runner {
       entry.note = RE_CAPTURED;
       delete entry.startedAt;
     }
-    for (const box of missing) this.moveOff(request, state, box, stillLive);
+    // Every dropped box, not only a missing one: a box dropped while its capture was in flight has that capture to hand on again.
+    for (const { box } of state.dropped) if (state.captures.some((c) => c.box === box && c.status === "pending")) this.moveOff(request, state, box, stillLive);
     state.notes.push(`resumed after a service restart at ${this.iso()}`);
     // Only the boxes with pages left are taken again: a box the dead service had already let go of may be another job's by now, and is not this job's to resume.
     const released = new Set(stillLive.filter((name) => !this.hasWork(state, name)));
@@ -574,6 +576,7 @@ export class Runner {
    * A lease that has lapsed under a job still capturing (a tick blocked past the grace, or a ledger that could not be read) is taken again for the boxes
    * the job still needs, so the next job is not given a box with a capture on it. If another holder has the box by now, that is said: the worker's own
    * `429` is then the only thing between two captures, and it is not this job's to hide.
+   * A job still idling takes nothing on such boxes: the idle starts again when they are taken back, and `idleFirst` fails the job when they cannot be.
    */
   private retakeIfLapsed(run: Run): Holding {
     const needed = run.state.boxes.filter((name) => !run.released.has(name) && this.hasWork(run.state, name));
@@ -599,8 +602,12 @@ export class Runner {
    * holds the boxes when they were lost to another job.
    */
   private async idleFirst(run: Run): Promise<Record<string, string[]> | null> {
-    if (!run.state.idle || captureSent(run.state.captures) || !run.state.captures.some((c) => c.status === "pending")) return null;
+    const toCapture = (): boolean => this.liveBoxes(run).some((name) => this.hasWork(run.state, name));
+    if (!run.state.idle || !toCapture()) return null;
+    // What needs no capture is skipped now, so a box with nothing else is let go and not idled.
+    for (const name of this.liveBoxes(run)) if (this.skipMatching(run.id, run.request, run.state, name)) this.persist(run);
     this.releaseFinished(run, new Map());
+    if (!toCapture()) return null;
     return waitOutIdle({
       window: () => run.state.idle!,
       // A ledger that is busy is not a lost lease and not a held one: the idle does not end until it can be told.

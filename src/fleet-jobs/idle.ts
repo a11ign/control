@@ -16,9 +16,12 @@ export const idleRefusal = (minutes: unknown): string | null =>
 export const idleFrom = (minutes: number, now: number): IdleWindow =>
   ({ minutes, from: new Date(now).toISOString(), until: new Date(now + minutes * 60_000).toISOString() });
 
-/** Whether any capture has been sent to a box. One that was bounced back, or is re-captured after a restart, was sent although it has no start now. */
+/**
+ * Whether any capture has been sent to a box. One that was bounced back, or is re-captured after a restart, was sent although it has no start now; the
+ * note on a skipped one says why it was never sent.
+ */
 export const captureSent = (captures: CaptureEntry[]): boolean =>
-  captures.some((c) => c.startedAt !== undefined || c.bounces !== undefined || c.note !== undefined);
+  captures.some((c) => c.startedAt !== undefined || c.bounces !== undefined || (c.status !== "skipped" && c.note !== undefined));
 
 export type Idling = IdleWindow & { boxes: string[] };
 
