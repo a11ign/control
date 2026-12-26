@@ -50,6 +50,12 @@
  * manifest; the lab host is laid at the core's pin and `lab-laid-copy.ts` refuses a host that is not at this one, so a core that moved
  * its lab and a control that did not is a refusal there, before the dispatch.)
  *
+ * ## A host that names no record folder is refused BEFORE `pending` (A11-976)
+ *
+ * The verdict is read from the job record, and the record's folder is `atomaut state:path lab-jobs`'s answer, with no fallback
+ * (A11-864). Where there is no answer no run can pass, so `run()` asks once, before anything is posted, and both attempts read the
+ * folder it got.
+ *
  * Imports the poster, the layer resolver and the sandboxed git. The poster holds the one named edge to the lab package; this file adds none.
  * Runs from a raw checkout with no install, so `node:` imports and relative paths only.
  */
@@ -87,29 +93,27 @@ const askAtomautOnPath: AskAtomaut = (args) => spawnSync("atomaut", args, { enco
 
 /**
  * Where `run-job.yml` writes one JSON record per finished run, on the host that ran the playbook: the same question it asks (A11-864).
- * NO FALLBACK: any answer but an absolute path is said, and is `undefined`, which the caller reads as no record.
+ * NO FALLBACK: any answer but an absolute path is a refusal of `--qualify-sha`, asked by `run()` BEFORE `pending` (A11-976).
  */
-export function defaultRecordDir({ ask = askAtomautOnPath, say = (text: string) => { process.stderr.write(text); } }: { ask?: AskAtomaut, say?: (text: string) => void } = {}): string | undefined {
+export function defaultRecordDir({ ask = askAtomautOnPath }: { ask?: AskAtomaut } = {}): RecordDir {
   const { status, stdout, stderr, error } = ask(RECORD_DIR_ARGV);
   const answer = (stdout ?? "").trim();
-  if (status === 0 && answer.startsWith("/")) return answer;
+  if (status === 0 && answer.startsWith("/")) return { dir: answer };
   const why = error?.message ?? `exit ${status}, answered ${JSON.stringify(answer)}, ${(stderr ?? "").trim()}`;
-  say(`qualification: \`atomaut ${RECORD_DIR_ARGV.join(" ")}\` did not answer with a path (${why}); no record is read\n`);
-  return undefined;
+  return { refusal: `REFUSING ${QUALIFY_FLAG}: \`atomaut ${RECORD_DIR_ARGV.join(" ")}\` did not answer with a path (${why}), so no record of the run `
+    + "could be read and no run could pass. Nothing was posted or dispatched, and this is not a regression: run it on a host where atomaut answers." };
 }
 
 export type JobRecord = { schema?: unknown, job?: unknown, row?: unknown, invocation?: unknown, outcome?: unknown, exit?: unknown, commit?: unknown };
-export type ReadRecord = (query: { job: string, row: number, since: number }) => JobRecord | undefined;
+export type RecordDir = { dir: string } | { refusal: string };
+export type ReadRecord = (query: { dir: string, job: string, row: number, since: number }) => JobRecord | undefined;
 export type Post = (input: { sha: string, outcome?: Outcome, run?: string }) => import("./post-qualification-status.ts").PostResult;
-export type Poster = { post: Post, readRecord: ReadRecord, layerRefs: LayerRefsAt, now?: () => number, say?: (text: string) => void };
+export type Poster = { post: Post, readRecord: ReadRecord, layerRefs: LayerRefsAt, recordDir: () => RecordDir, now?: () => number, say?: (text: string) => void };
 export type LayerRefsAt = (sha: string) => { layer_refs: Record<string, string> } | { refusal: string };
 export type Git = (args: string[]) => { status: number | null, stdout: string, stderr: string };
 
-/** `readRecordFrom` over the folder atomaut names, asked here and not before: a `lab:job` that reads no record needs no atomaut. */
-export function readRecordWhereAtomautSays(query: { job: string, row: number, since: number }, { ask, say }: { ask?: AskAtomaut, say: (text: string) => void }): JobRecord | undefined {
-  const dir = defaultRecordDir({ ask, say });
-  return dir === undefined ? undefined : readRecordFrom(dir, query, say);
-}
+/** The entry's `readRecord`: `readRecordFrom` over the folder `run()` was given, never one asked for again (A11-976). */
+export const readRecordInDir: ReadRecord = ({ dir, ...query }) => readRecordFrom(dir, query, (text) => process.stderr.write(text));
 
 /**
  * The newest record THIS run wrote: the right job, the right row, written after `since`. Two runs of one
@@ -353,7 +357,7 @@ export const layerRefsFromLockfile: LayerRefsAt = () =>
  *
  * @param {{ state: string | undefined }} seen written to, so the caller can decide on the re-run
  */
-export function announcingDispatch({ sha, row, dispatch }: { sha: string; row: number; dispatch: (forwarded: string[]) => number | void; }, { post, readRecord, now = Date.now, say = (text) => process.stdout.write(text) }: Poster, seen: { state: string | undefined; }): (forwarded: string[]) => number {
+export function announcingDispatch({ sha, row, dir, dispatch }: { sha: string; row: number; dir: string; dispatch: (forwarded: string[]) => number | void; }, { post, readRecord, now = Date.now, say = (text) => process.stdout.write(text) }: Poster, seen: { state: string | undefined; }): (forwarded: string[]) => number {
   return (forwarded) => {
     const started = post({ sha, outcome: { started: true } });
     say(renderResult(started));
@@ -363,7 +367,7 @@ export function announcingDispatch({ sha, row, dispatch }: { sha: string; row: n
     }
     const since = now();
     const status = dispatch(forwarded) ?? 1;
-    const record = readRecord({ job: QUALIFIED_JOB, row, since });
+    const record = readRecord({ dir, job: QUALIFIED_JOB, row, since });
     const verdict = post({ sha, outcome: outcomeOf({ status, record, sha }), run: runLabel(record) });
     say(renderResult(verdict));
     seen.state = verdict.posted ? verdict.payload.state : undefined;

@@ -1220,6 +1220,7 @@ function qualifiedHarness(runs: { status: number; record: QRecord }[], ghReplies
     post: (input: Parameters<typeof postQualificationStatus>[0]) => postQualificationStatus({ ...input, gh }),
     readRecord: () => ended?.record as never,
     layerRefs: layerRefs ?? (() => ({ layer_refs: QLAYER_REFS })),
+    recordDir: () => ({ dir: "/nonexistent/lab-jobs" }),
     now: () => 0,
     say: (text: string) => { said.push(text); },
   };
