@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { defaultRecordDir, readRecordWhereAtomautSays, type AskAtomaut } from "./qualification-run.ts";
+import { run as labJob } from "./lab-job.ts";
+import { defaultRecordDir, readRecordInDir, type AskAtomaut, type Poster } from "./qualification-run.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const text = (path: string) => readFileSync(join(ROOT, path), "utf8");
@@ -135,10 +136,51 @@ const answers = (status: number | null, stdout: string, error?: Error): AskAtoma
 
 test("defaultRecordDir asks `atomaut state:path lab-jobs` and takes its trimmed answer", () => {
   const asked: string[][] = [];
-  const dir = defaultRecordDir({ ask: (args) => { asked.push(args); return answers(0, "/var/state/lab-jobs\n")(args); } });
-  assert.equal(dir, "/var/state/lab-jobs");
+  const found = defaultRecordDir({ ask: (args) => { asked.push(args); return answers(0, "/var/state/lab-jobs\n")(args); } });
+  assert.deepEqual(found, { dir: "/var/state/lab-jobs" });
   assert.deepEqual(asked, [["state:path", "lab-jobs"]]);
 });
+
+const SHA = "308b2de5bbd8a1f0c4e7d9b3a6f2e1d0c9b8a7f6";
+const QUALIFY_ARGV = ["-e", "job=gate-stability", "-e", "worker=a11y-worker-2", "-e", "row=976", `--qualify-sha=${SHA}`];
+
+/** `run()` under `--qualify-sha` with a recording poster and dispatch, and `ask` standing in for atomaut. */
+async function qualify(ask: AskAtomaut, statuses: number[] = [], onDispatch: () => void = () => {}) {
+  const posts: string[] = [], runs: (string | undefined)[] = [];
+  let asks = 0, dispatches = 0, status = 1, exited: number | undefined, stderr = "";
+  const poster: Poster = {
+    post: ({ outcome, run }) => {
+      if (run !== undefined) runs.push(run);
+      const state = outcome && "started" in outcome ? "pending" : status === 0 ? "success" : "failure";
+      posts.push(state);
+      return { posted: true, payload: { state, context: "qualification", description: state } };
+    },
+    recordDir: () => { asks += 1; return defaultRecordDir({ ask }); },
+    readRecord: readRecordInDir,
+    layerRefs: () => ({ layer_refs: {} }),
+    now: () => 0,
+    say: () => {},
+  };
+  const realExit = process.exit;
+  const realErr = process.stderr.write;
+  process.exit = ((code: number) => { exited = code; throw new Error(`exit ${code}`); }) as never;
+  process.stderr.write = ((line: string) => { stderr += line; return true; }) as never;
+  try {
+    await labJob(QUALIFY_ARGV, {
+      catalogueText: text("ansible/lab-job.yml"), openIncident: () => null,
+      readFleet: () => ({ refusal: null, workers: [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765" }] }),
+      checkFleet: async () => {}, expected: "hash", sourceDir: ROOT,
+      dispatch: () => { dispatches += 1; onDispatch(); status = statuses.shift() ?? 1; return status; },
+      qualify: poster,
+    });
+  } catch (error) {
+    if (exited === undefined) throw error;
+  } finally {
+    process.exit = realExit;
+    process.stderr.write = realErr;
+  }
+  return { posts, runs, asks, dispatches, exited, stderr };
+}
 
 for (const [what, ask] of [
   ["an empty answer", answers(0, "\n")],
@@ -146,23 +188,54 @@ for (const [what, ask] of [
   ["a non-zero exit", answers(3, "/var/state/lab-jobs\n")],
   ["a command that is not there", answers(null, "", new Error("spawnSync atomaut ENOENT"))],
 ] as const) {
-  test(`defaultRecordDir: ${what} is no folder, and says why`, () => {
-    const said: string[] = [];
-    assert.equal(defaultRecordDir({ ask, say: (line) => said.push(line) }), undefined);
-    assert.equal(said.length, 1);
-    assert.match(said[0], /atomaut state:path lab-jobs.*did not answer with a path/);
+  test(`--qualify-sha: ${what} is refused before anything is posted or dispatched`, async () => {
+    const { posts, dispatches, exited, stderr } = await qualify(ask);
+    assert.equal(exited, 3, stderr);
+    assert.match(stderr, /^REFUSING --qualify-sha=: `atomaut state:path lab-jobs` did not answer with a path/);
+    assert.deepEqual(posts, []);
+    assert.equal(dispatches, 0);
   });
 }
 
-test("the record is read from the folder atomaut answers, and from none when it does not answer", () => {
+test("--qualify-sha: atomaut is asked once, and the first run and its re-run read the folder it named", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lab-job-record-read-"));
   try {
-    writeFileSync(join(dir, "gate-stability-abc123.json"), JSON.stringify({ schema: 1, job: "gate-stability", row: 3289, invocation: "abc123" }));
-    const query = { job: "gate-stability", row: 3289, since: 0 };
-    assert.equal(readRecordWhereAtomautSays(query, { ask: answers(0, `${dir}\n`), say: () => {} })?.invocation, "abc123");
-    assert.equal(readRecordWhereAtomautSays(query, { ask: answers(1, `${dir}\n`), say: () => {} }), undefined);
+    let written = 0;
+    const record = () => {
+      written += 1;
+      writeFileSync(join(dir, `gate-stability-run${written}.json`), JSON.stringify({ schema: 1, job: "gate-stability", row: 976, invocation: `run${written}` }));
+    };
+    const { posts, runs, asks } = await qualify(answers(0, `${dir}\n`), [2, 0], record);
+    assert.equal(asks, 1);
+    assert.equal(runs.length, 2);
+    assert.match(String(runs[0]), /run1/);
+    assert.match(String(runs[1]), /run2/);
+    assert.deepEqual(posts, ["pending", "failure", "pending", "success"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The real entry point, so the `recordDir` it wires is the one under test. The failing `git` is what keeps a run that does NOT refuse here
+ * away from the real fleet: the pins refuse next, with other words.
+ */
+test("lab:job --qualify-sha where atomaut fails refuses, and reaches neither `gh` nor `ansible-playbook`", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "lab-job-record-refuse-"));
+  try {
+    const [posted, dispatched] = ["posted", "dispatched"].map((name) => join(tmp, name));
+    for (const [name, script] of [["atomaut", "exit 1"], ["git", "exit 1"], ["gh", `: > '${posted}'`], ["ansible-playbook", `: > '${dispatched}'`]]) {
+      writeFileSync(join(tmp, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    }
+    const run = spawnSync(process.execPath, [...process.execArgv, join(ROOT, "src/lab-job.ts"), ...QUALIFY_ARGV], {
+      cwd: ROOT, encoding: "utf8", env: { ...process.env, PATH: `${tmp}${delimiter}${process.env.PATH}` },
+    });
+    assert.equal(run.status, 3, `${run.stdout}\n${run.stderr}`);
+    assert.match(run.stderr, /REFUSING --qualify-sha=: `atomaut state:path lab-jobs` did not answer with a path/);
+    assert.equal(existsSync(posted), false);
+    assert.equal(existsSync(dispatched), false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
 

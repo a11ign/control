@@ -66,7 +66,7 @@ import { leaveOutParked } from "./fleet-parked.ts";
 import type { Parked } from "./fleet-parked.ts";
 import { wakeFailed, wakeFleet, wakeReportLine } from "./fleet-wake.ts";
 // #3289: `--qualify-sha` says the fleet part's verdict on a sha. The sequence lives beside the poster it calls.
-import { announcingDispatch, layerRefsFromLockfile, qualificationRequest, readRecordWhereAtomautSays, runQualified, withLayerRefs } from "./qualification-run.ts";
+import { announcingDispatch, defaultRecordDir, layerRefsFromLockfile, qualificationRequest, readRecordInDir, runQualified, withLayerRefs } from "./qualification-run.ts";
 import { postQualificationStatus } from "./post-qualification-status.ts";
 // #2803: the SAME two-read-plus-`/health` rule `doctor` and `worker:code` use (#2790), imported rather than
 // restated -- a second copy of "when is a neighbour-table address to be trusted" is the one that drifts.
@@ -448,7 +448,7 @@ export function withoutLeadingSeparator(argv: string[]): string[] {
 /**
  * `lab:job`, with `--qualify-sha=<sha>` (#3289): the same run, announced as `pending` on the sha, its verdict
  * posted when it ends, and ONE re-run if the first said `failure`. Everything else is `runOnce`, unchanged.
- *
+ * The record folder is asked once, before anything is posted, and a host that names none is refused (A11-976).
  *
  * @param {Parameters<typeof runOnce>[1]} [deps] as `runOnce`
  */
@@ -464,7 +464,13 @@ export async function run(rawArgv: string[], deps: Parameters<typeof runOnce>[1]
   }
   const { qualify } = deps;
   if (!qualify) throw new Error("--qualify-sha was given and run() was handed no poster: only the command-line entry passes one");
-  // The layers' pins are read from the sha's lockfile BEFORE `pending` is posted, so a tag the lockfile pins and the layer lacks
+  // A11-976: asked BEFORE `pending`, because a host with no record folder can pass no run. Before the pins, which need the network.
+  const recordDir = qualify.recordDir();
+  if ("refusal" in recordDir) {
+    process.stderr.write(`${recordDir.refusal}\n`);
+    return process.exit(3);
+  }
+  // The layers' pins are read from `deploy-pins.json` BEFORE `pending` is posted, so a tag it pins and the layer lacks
   // refuses a run that never began and says nothing misleading on the sha (#3920).
   const pinned = withLayerRefs(request, qualify.layerRefs);
   if ("refusal" in pinned) {
@@ -473,7 +479,7 @@ export async function run(rawArgv: string[], deps: Parameters<typeof runOnce>[1]
   }
   return runQualified({
     attempt: (announce) => runOnce(pinned.argv, { ...deps, dispatch: announce(deps.dispatch ?? dispatchToAnsible) }),
-    announce: (dispatch, seen) => announcingDispatch({ sha: pinned.sha, row: pinned.row, dispatch }, qualify, seen),
+    announce: (dispatch, seen) => announcingDispatch({ sha: pinned.sha, row: pinned.row, dir: recordDir.dir, dispatch }, qualify, seen),
     say: qualify.say,
   });
 }
@@ -663,8 +669,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const qualify = {
     post: postQualificationStatus,
     layerRefs: layerRefsFromLockfile,
-    readRecord: (query: { job: string; row: number; since: number; }) =>
-      readRecordWhereAtomautSays(query, { say: (text) => process.stderr.write(text) }),
+    recordDir: defaultRecordDir,
+    readRecord: readRecordInDir,
   };
   process.exit(await run(process.argv.slice(2), { wake: wakeNeeded, resolvePool: resolvePoolAtUseTime, readDrift: driftingBoxes, qualify, openIncident: openFleetBuildIncident }) ?? 0);
 }

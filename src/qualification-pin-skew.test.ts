@@ -185,6 +185,7 @@ test("through `run()`: the refusal exits 3 on stderr BEFORE `pending`, so no sta
     post: (input: Parameters<typeof postQualificationStatus>[0]) => postQualificationStatus({
       ...input, gh: () => { events.push("post"); return { status: 0, stdout: "{}", stderr: "", missing: false }; } }),
     readRecord: () => undefined as never,
+    recordDir: () => ({ dir: "/nonexistent/lab-jobs" }),
     layerRefs: () => qualifiedPinsFor({ pins: core.pins, git: core.git, catalogueText: CATALOGUE }),
     now: () => 0,
     say: () => {},
