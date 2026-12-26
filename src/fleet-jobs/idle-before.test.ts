@@ -18,6 +18,7 @@ import { BOXES, harness, PAGES, tick } from "./runner.fixture.ts";
 import { JobStore, writeJsonAtomic } from "./store.ts";
 import { IDLE_STORE_VERSION } from "./types.ts";
 import type { BoxRequest, CaptureEntry, JobRequest, JobStateFile } from "./types.ts";
+import type { Trial } from "./trial.ts";
 import { renderView } from "./view.ts";
 import type { JobView } from "./view.ts";
 
@@ -411,7 +412,7 @@ test("a restart during the idle that finds no box left ends the job at once", as
 test("a queued trial job reads no /health from a box that another job is idling", async () => {
   const t = idleHarness();
   t.submit(named("w2"), { pages: PAGES.slice(0, 1) });
-  const trial = { layer: "nvda-worker", package: "@a11ign/screenreader-worker", version: "0.19.0", code: "other" };
+  const trial: Trial = { layer: "nvda-worker", package: "@a11ign/screenreader-worker", version: "0.19.0", code: "other" };
   t.at(T0 + MIN, () => { t.submit({ kind: "count", count: 1 }, { idleBefore: undefined, version: 1, trial }); });
   await t.drain();
   const during = t.sent.filter((s) => s.at > T0 && s.at < T0 + 10 * MIN);
