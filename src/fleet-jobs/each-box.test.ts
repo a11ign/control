@@ -1,3 +1,4 @@
+// no-token: captureTimes -- `harness` gets `staticResolver` and an injected capture and health read; nothing reaches `resolveDispatch`, `captureTimes` or `gh`.
 /** A11-1002: `--each-box` captures every page once on each of the job's boxes, and a capture never moves to another box. */
 import { test } from "node:test";
 import assert from "node:assert/strict";

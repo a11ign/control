@@ -1,3 +1,4 @@
+// no-token: captureTimes -- `harness` gets `staticResolver` and an injected capture and health read; nothing reaches `resolveDispatch`, `captureTimes` or `gh`.
 /** A11-1002: `--idle-before` leases the boxes, sends them nothing for that long, and then captures. A real store and ledger, with the clock and the sleep handed in. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
