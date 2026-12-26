@@ -1,3 +1,4 @@
+// no-token: captureTimes -- the runner gets `staticResolver` and an injected capture and health read; nothing reaches `resolveDispatch`, `captureTimes` or `gh`.
 /** A11-983: a job without `--trial` is given no box with a trial record, and leaves one it holds. Real store and ledger, no box. */
 import { test } from "node:test";
 import assert from "node:assert/strict";

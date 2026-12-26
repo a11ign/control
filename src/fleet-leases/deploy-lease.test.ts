@@ -1,3 +1,4 @@
+// no-token: gh -- `finishRun`, `runBehindTheGates` and `startPlaybookUnit` run with `ssh`, the lock and `exit` injected; nothing reaches the fleet-hold read, which is the only `gh` call.
 /**
  * A11-983: a trial deploy leases its boxes and records them before the unit starts. On 2026-12-24 a job was given two boxes a trial deploy was converging.
  *
