@@ -5,5 +5,5 @@ Needs `ansible-playbook` and `pwsh` on PATH: without them the play and script te
 Acceptance:
 
 ```bash
-bash -c 'set -euo pipefail; command -v ansible-playbook; command -v pwsh; node --import tsx --test src/display-power-play.test.ts src/fleet-facts/*.test.ts src/fleet-playbook.test.ts'
+bash -c 'set -euo pipefail; command -v ansible-playbook; command -v pwsh; node --test src/display-power-play.test.ts src/fleet-facts/*.test.ts src/fleet-playbook.test.ts'
 ```
