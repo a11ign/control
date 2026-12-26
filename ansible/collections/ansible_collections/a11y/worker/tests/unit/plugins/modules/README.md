@@ -14,7 +14,7 @@ can be, honestly assessed per module rather than assumed either way.
 | module | verdict | why |
 |---|---|---|
 | `a11y_nvda.ps1` | **covered** — `a11y_nvda.Tests.ps1`, 6 tests | `Get-NvdaState` already stood alone, no `$module` reference, before this unit touched anything |
-| `a11y_power_timeouts.ps1` | **covered** — `a11y_power_timeouts.Tests.ps1`, 4 tests | `Get-AcTimeout` already stood alone; `powercfg.exe` is shadowed with a stub function so Pester's `Mock` has something to intercept, since the real executable does not exist on this host at all |
+| `a11y_power_timeouts.ps1` | **covered** — `a11y_power_timeouts.Tests.ps1`, 7 tests | `Get-AcTimeout` and `Get-WantedTimeouts`, the table of settings, stand alone; `powercfg.exe` is shadowed with a stub function so Pester's `Mock` has something to intercept, since the real executable does not exist on this host at all |
 | `a11y_copilot.ps1` | **covered** — `a11y_copilot.Tests.ps1`, 17 tests, the whole script | Every Windows cmdlet it calls can be mocked, and a stand-in `Ansible.Basic.AnsibleModule` lets the script itself run, its `changed` and `FailJson` included. What the mocks cannot show is what the real cmdlets and uninstaller do on a box, which a converge's read-back does |
 | `a11y_speech_viewer.ps1` | **covered** — `a11y_speech_viewer.Tests.ps1`, 9 tests, after a small refactor | The patch loop and the re-read were inline, wrapped in `Set-SpeechViewerState` / `Get-SpeechViewerStillOnCount` (module diff below). Both are pure file I/O — no Windows-only cmdlet, no registry, no external process — so this needed separating the logic, not a real Windows box |
 | `a11y_defender.ps1` | **not coverable off Windows** | Every branch worth testing depends on `Get-MpComputerStatus` / `Set-MpPreference`, Windows Defender cmdlets with no equivalent on macOS or Linux and nothing to shadow them against — a fake return value would be asserting against a guess at Defender's real shape, not the module. Fixed instead: PSScriptAnalyzer's one real finding across all six files was an empty `catch {}` here (`PSAvoidUsingEmptyCatchBlock`) that swallowed the ACTUAL reason `Get-MpComputerStatus` failed, so a permissions or WMI fault would report identically to "Defender genuinely absent". Now recorded as `status_error` in the result rather than thrown away — additive, not a behaviour change, since nothing here can be verified against a real failure off Windows |
@@ -64,9 +64,11 @@ distinction that argument does not draw, worth recording rather than acting on u
   through silently. The second's own header states its mechanism outright — "a notification that steals
   focus mid-capture corrupts the evidence... one that merely sits over the page does it silently" — which
   is the identical shape `a11y_speech_viewer.ps1` was added for.
-- **`a11y_defender.ps1`, `a11y_nic_power.ps1` and `a11y_power_timeouts.ps1` change whether the box stays
-  REACHABLE, not what NVDA or Edge produce.** None of the three touches NVDA, Edge or anything a
-  transcript can carry — they affect availability and performance, the same category the stamp's own file
+- **`a11y_defender.ps1` and `a11y_nic_power.ps1` change whether the box stays
+  REACHABLE, not what NVDA or Edge produce.** Neither touches NVDA, Edge or anything a
+  transcript can carry. `a11y_power_timeouts.ps1` does since A11-993, in one setting: a display that is off has
+  the page hidden, so the capture fails. It stays out of the stamp (`provision-stamp-inputs.test.ts` says why). The
+  first two affect availability and performance, the same category the stamp's own file
   already excludes the ten role task files from ("change... for reasons that never reach a capture").
 
 So the case for the first two looks as strong as Speech Viewer's; the case for the other three is closer

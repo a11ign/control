@@ -20,7 +20,7 @@ const MODULES = new Set([
   "ansible.windows.win_powershell", // the one read, whose script is held below
 ]);
 /** The only cmdlets and verbs the script may use: every one reads. */
-const CMDLETS = new Set(["Get-CimInstance", "Get-ItemProperty", "Get-PhysicalDisk", "Get-Tpm", "Confirm-SecureBootUEFI", "ForEach-Object"]);
+const CMDLETS = new Set(["Get-CimInstance", "Get-ItemProperty", "Get-PhysicalDisk", "Get-Tpm", "Confirm-SecureBootUEFI", "ForEach-Object", "Select-String"]);
 /** Keys that make a task able to change something it does not name. */
 const FORBIDDEN_KEYS = ["become", "become_user", "become_method", "delegate_to", "when", "notify", "register", "loop", "with_items", "environment"];
 
@@ -67,6 +67,13 @@ test("the script calls only read cmdlets", () => {
   const used = new Set([...script.matchAll(/\b([A-Z][a-z]+-[A-Z][A-Za-z]+)\b/g)].map((match) => match[1]!));
   assert.ok(used.size >= 5, "positive control: the cmdlets were found");
   for (const cmdlet of used) assert.ok(CMDLETS.has(cmdlet), `${cmdlet} is not a read-only cmdlet the play may use`);
+});
+
+test("powercfg is run only in its two read forms, since its name says nothing about reading (A11-993)", () => {
+  // Every `powercfg.exe` in the script is a run of it; the bare word in an error message is not.
+  const runs = [...text.matchAll(/powercfg\.exe\s+([^\s)"]+)/g)].map((match) => match[1]);
+  assert.deepEqual(runs, ["/getactivescheme", "/query"]);
+  assert.doesNotMatch(text, /(^|[=&|(;]\s*)powercfg(?!\.exe| \/query printed)/m, "no run of it by another spelling");
 });
 
 test("the script cannot write by the back door: no redirection to a file, no call operator on a string, no Invoke- or script-block-from-text", () => {

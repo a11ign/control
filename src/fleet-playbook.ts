@@ -193,8 +193,9 @@ export function planeUnitStart(unit: string): string {
 // `freeze.yml` and `freeze-proof.yml` (A11-205) are the freeze's two plays: the first re-applies the levers that stop a box upgrading itself, the second shows on
 // ONE box that each holds. Neither installs anything, and neither is gated like a deploy: the freeze may run on a box that is capturing, and the proof
 // refuses a busy one itself.
+// `display-power.yml` (A11-993) reads each box's display timeout and state, and only with `--apply` sets the one and wakes the other. It refuses a busy box itself.
 const PLAYBOOKS = ["deploy.yml", "sleep.yml", "provision-role.yml", "recover.yml", "inventory-install.yml",
-  "control-host-install.yml", "os-rollback.yml", "collect-logs.yml", "patch.yml", "freeze.yml", "freeze-proof.yml"];
+  "control-host-install.yml", "os-rollback.yml", "collect-logs.yml", "patch.yml", "freeze.yml", "freeze-proof.yml", "display-power.yml"];
 
 /** Exactly one worker, by name -- what `os-rollback.yml` needs where every other playbook takes a list. */
 const ONE_WORKER = /^a11y-worker-[0-9]{1,3}$/;
@@ -230,7 +231,10 @@ const ONE_WORKER_REASON: Record<string, string> = {
 };
 
 /** The playbooks whose change waits behind `--apply` (#921, and `patch.yml` from #4446, whose dry run is the plan this wrapper prints). */
-const APPLY_PLAYBOOKS = ["os-rollback.yml", "patch.yml"];
+const APPLY_PLAYBOOKS = ["os-rollback.yml", "patch.yml", "display-power.yml"];
+
+/** The variable `--apply` reaches a play as. `patch.yml` has none: its dry run is this wrapper's plan, so its play only ever runs applied. */
+const APPLY_VARS: Record<string, string> = { "os-rollback.yml": "a11y_os_rollback_apply", "display-power.yml": "a11y_display_apply" };
 
 /**
  * THE REFUSALS THAT BELONG TO THE MOST DESTRUCTIVE ENTRIES, and to nothing else in this allowlist (#921,
@@ -1223,7 +1227,7 @@ try {
     // typed here is not forwarded. This one is a dict rather than a scalar, so it goes as JSON --
     // `displayModeExtraVars` holds the quoting and the why.
     + displayModeExtraVars(displayMode)
-    + (apply && chosen === "os-rollback.yml" ? " -e a11y_os_rollback_apply=true" : "") }),
+    + (apply && APPLY_VARS[chosen] ? ` -e ${APPLY_VARS[chosen]}=true` : "") }),
   { timeoutMs: PLAYBOOK_TIMEOUT_MS[chosen] ?? DEFAULT_PLAYBOOK_TIMEOUT_MS });
 } catch (cause) {
   exitUnitFailedToStart({ chosen, cause, booked }, deps);

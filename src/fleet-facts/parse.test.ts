@@ -129,3 +129,15 @@ test("a free space the play could not read (null) is refused, not recorded as 0"
   (raw.systemDrive as Record<string, unknown>).FreeSpace = null;
   assert.equal(refusal(raw), "systemDrive.FreeSpace is missing or not a number");
 });
+
+test("the display's timeout is kept in minutes, a read that threw is unknown with its message, and a box without the field is refused (A11-993)", () => {
+  const raw = m720q();
+  raw.displayTimeout = { state: "read", minutes: 5 };
+  assert.deepEqual(facts(raw).displayTimeout, { state: "read", minutes: 5 });
+  raw.displayTimeout = { state: "unknown", error: "Access is denied" };
+  assert.deepEqual(facts(raw).displayTimeout, { state: "unknown", error: "Access is denied" });
+  raw.displayTimeout = { state: "read", minutes: null };
+  assert.deepEqual(parseFacts(raw), { refusal: "displayTimeout.minutes is missing or not a number" });
+  delete raw.displayTimeout;
+  assert.deepEqual(parseFacts(raw), { refusal: "displayTimeout is missing" });
+});

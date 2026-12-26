@@ -1,0 +1,36 @@
+---
+# THE DISPLAY'S TIMEOUT AND STATE ON NAMED BOXES (A11-993). The work is `roles/worker/tasks/display-awake.yml`, which provisioning runs too: this play is
+# the same two facts without running the whole role, and with a read that changes nothing.
+#
+#     pnpm run fleet:display -- --limit=a11y-worker-10            # reads: no setting changed, no input sent
+#     pnpm run fleet:display -- --limit=a11y-worker-10 --apply    # sets the timeout to never, wakes the display, reads both back
+#
+# `fleet:display` passes `--apply` on as `a11y_display_apply`. Another timeout than never is `-e display_timeout_ac=<minutes>` on `ansible-playbook`.
+# It does not restart the worker.
+- name: The workers must be in the inventory
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The workers must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_workers
+        inventory_group_noun: worker
+
+- name: The display's timeout and state
+  hosts: a11y_workers
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Refuse a worker that is mid-capture
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ a11y_port }}/health"
+        return_content: true
+      register: display_health
+      failed_when: display_health.json.busy | default(true)
+
+    - name: Read, or set and wake
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/roles/worker/tasks/display-awake.yml"
+      vars:
+        display_apply: "{{ a11y_display_apply | default(false) | bool }}"

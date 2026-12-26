@@ -12,6 +12,7 @@ BeforeAll {
     Import-Module "$PSScriptRoot/TestHelpers.psm1" -Force
     $ModulePath = "$PSScriptRoot/../../../../plugins/modules/a11y_power_timeouts.ps1"
     . (Get-ModuleFunctionScriptBlock -Path $ModulePath -Name 'Get-AcTimeout')
+    . (Get-ModuleFunctionScriptBlock -Path $ModulePath -Name 'Get-WantedTimeouts')
     # Pester's `Mock` intercepts an EXISTING command; `powercfg.exe` is a real Windows executable that
     # simply does not exist on this host at all, so Mock has nothing to find without this stub declared
     # first. Every test below replaces its body with its own `Mock`.
@@ -67,5 +68,26 @@ Describe 'Get-AcTimeout (a11y_power_timeouts.ps1)' {
             }
         }
         Get-AcTimeout 'SUB' 'SETTING' | Should -Be 1
+    }
+}
+
+Describe 'Get-WantedTimeouts (a11y_power_timeouts.ps1)' {
+    It 'has the display''s timeout on AC, under SUB_VIDEO\VIDEOIDLE, wanted at the given value (A11-993)' {
+        $display = @(Get-WantedTimeouts @{ monitor_timeout_ac = 0 }) | Where-Object { $_.name -eq 'monitor-timeout-ac' }
+        $display.sub | Should -Be '7516b95f-f776-4464-8c53-06167f40cc99'
+        $display.setting | Should -Be '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e'
+        $display.value | Should -Be 0
+    }
+
+    It 'reads a display timeout of <minutes> minutes from powercfg''s <index>' -ForEach @(
+        @{ index = '0x00000000'; minutes = 0 }
+        @{ index = '0x0000012c'; minutes = 5 }
+    ) {
+        Mock powercfg.exe {
+            if ($args[0] -eq '/getactivescheme') { return 'Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)' }
+            if ($args[0] -eq '/query') { return "  Current AC Power Setting Index: $index" }
+        }
+        $display = @(Get-WantedTimeouts @{ monitor_timeout_ac = 0 }) | Where-Object { $_.name -eq 'monitor-timeout-ac' }
+        Get-AcTimeout $display.sub $display.setting | Should -Be $minutes
     }
 }

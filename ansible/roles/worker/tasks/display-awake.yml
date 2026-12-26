@@ -1,0 +1,64 @@
+---
+# THE DISPLAY NEVER TURNS OFF, AND IS ON NOW (A11-993). An idle box turned its display off, Edge counted every window as covered, and a capture by a reader
+# that sends no operating system input found no document.
+#
+# Two halves, because they are two facts: the timeout is the setting, and a display that is already off stays off until there is input. Each is read back.
+#
+#   display_apply        false reads both and changes nothing: the module runs in check mode, and the script sends no input.
+#   display_timeout_ac   minutes; 0 (the default) is never. NOT in `defaults/main.yml`, which `provisionRevision` hashes: it is a capture-cache key.
+#
+# Imported by `bespoke.yml` and by `ansible/display-power.yml`.
+- name: "The display's timeout on AC"
+  become: true
+  check_mode: "{{ not (display_apply | bool) }}"
+  a11y.worker.a11y_power_timeouts:
+    monitor_timeout_ac: "{{ display_timeout_ac | default(0) }}"
+  register: display_timeouts
+
+- name: "Read the display's timeout back"
+  become: true
+  check_mode: true
+  a11y.worker.a11y_power_timeouts:
+    monitor_timeout_ac: "{{ display_timeout_ac | default(0) }}"
+  register: display_timeouts_after
+
+- name: Somewhere for the display script to go
+  become: true
+  ansible.windows.win_file:
+    path: C:\ProgramData\a11y-witness
+    state: directory
+
+- name: Put the display script on the box
+  become: true
+  ansible.windows.win_copy:
+    src: "{{ playbook_dir }}/roles/worker/files/display-power.ps1"
+    dest: C:\ProgramData\a11y-witness\display-power.ps1
+
+# In the desktop session: SSH lands in session 0, which has no display to read or to wake.
+- name: "The display's state, and on an apply the wake"
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/run-interactive.yml"
+  vars:
+    interactive_name: a11y-display-power
+    interactive_command: "& 'C:\\ProgramData\\a11y-witness\\display-power.ps1'{{ ' -Wake' if display_apply | bool else '' }}"
+    interactive_timeout: 60
+
+- name: What the display says
+  ansible.builtin.set_fact:
+    display_state: "{{ interactive_result.stdout | regex_findall('display: session=([a-z]+)') | last | default('unreadable') }}"
+
+- name: The timeout and the display on this box
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: monitor-timeout-ac was {{ display_timeouts.before['monitor-timeout-ac'] }} min, is
+      {{ display_timeouts_after.before['monitor-timeout-ac'] }} min now; the display is {{ display_state }}
+
+- name: The timeout is the wanted one and the display is on
+  when: display_apply | bool
+  ansible.builtin.assert:
+    that:
+      - display_timeouts_after.before['monitor-timeout-ac'] is not none
+      - display_timeouts_after.before['monitor-timeout-ac'] | float == display_timeout_ac | default(0) | float
+      - display_state == 'on'
+    fail_msg: >-
+      {{ inventory_hostname }}: monitor-timeout-ac reads {{ display_timeouts_after.before['monitor-timeout-ac'] }} min (wanted
+      {{ display_timeout_ac | default(0) }}) and the display is {{ display_state }} (wanted on).

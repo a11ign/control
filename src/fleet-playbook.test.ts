@@ -90,7 +90,8 @@ test("only the named playbooks are runnable, and they are names rather than path
   // -- is an endpoint ON the worker, so it cannot answer for a worker that has died, and `lab:log` and
   // `lab:fetch` are both localhost. This is the only route to a dead worker's `server.log`.
   assert.deepEqual(PLAYBOOKS, ["deploy.yml", "sleep.yml", "provision-role.yml", "recover.yml",
-    "inventory-install.yml", "control-host-install.yml", "os-rollback.yml", "collect-logs.yml", "patch.yml", "freeze.yml", "freeze-proof.yml"]);
+    "inventory-install.yml", "control-host-install.yml", "os-rollback.yml", "collect-logs.yml", "patch.yml", "freeze.yml", "freeze-proof.yml", "display-power.yml"]);
+  // `display-power.yml` joined with A11-993: it reads the display's timeout and state, and changes them only with `--apply`.
   // `freeze.yml` and `freeze-proof.yml` joined with A11-205: the first re-applies the levers that stop a box upgrading itself and installs nothing, so it
   // takes no gate; the second shows on ONE box that each holds, so it requires `--limit=<one worker>` (below).
   // `patch.yml` joined on 2026-10-10 (#4446): it moves a box's Windows build, so it is fenced as `os-rollback.yml` is
@@ -320,7 +321,8 @@ test("an OS rollback names exactly ONE worker, and --apply belongs to it alone (
   // Accepted and ignored would be the silently-discarded flag this repo refuses everywhere else.
   // `recover.yml` is excluded from the "nothing required" half below -- #1829 gave it the identical
   // one-worker requirement for a different reason, and its own test just below covers it.
-  for (const chosen of PLAYBOOKS.filter((name) => !["os-rollback.yml", "patch.yml"].includes(name))) {
+  assert.equal(osRollbackRefusal({ chosen: "display-power.yml", limitFlag: "a11y-worker-10", apply: true }), null, "A11-993: the display play holds its change back");
+  for (const chosen of PLAYBOOKS.filter((name) => !["os-rollback.yml", "patch.yml", "display-power.yml"].includes(name))) {
     assert.match(osRollbackRefusal({ chosen, limitFlag: "a11y-worker-4", apply: true }) ?? "",
       /refusing --apply/, chosen);
   }
@@ -1996,10 +1998,10 @@ test("#5515: a missing core pin refuses BEFORE the control plane is written to (
 });
 
 /** Runs `startPlaybookUnit` for real with the three outside reaches replaced, and returns what it asked of each, in order. */
-function startUnitObserved({ chosen, pin }: { chosen: string; pin: string }) {
+function startUnitObserved({ chosen, pin, apply = false }: { chosen: string; pin: string; apply?: boolean }) {
   const calls: string[] = [];
   const unit = startPlaybookUnit({ chosen, limitFlag: undefined, serialFlag: undefined, allowEdgeDowngrade: false,
-    apply: false, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000 },
+    apply, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000 },
   { ssh: (command) => { calls.push(`ssh ${command}`); return ""; },
     takeLock: ({ chosen: held }) => { calls.push(`lock ${held}`); },
     declaredCore: () => { calls.push("pin"); return pin; } });
@@ -2015,6 +2017,12 @@ test("#5515: the command the dispatcher sends carries the DECLARED core commit f
     assert.equal(unit, `a11y-fleet-${chosen.replace(/\.yml$/, "")}`);
     assert.deepEqual(calls.map((call) => call.split(" ")[0]), ["pin", "lock", "ssh"], "pin read, then the lock, then the control plane is asked");
   }
+});
+
+test("A11-993: --apply reaches the display play as its own variable, and without it the play only reads", () => {
+  const pin = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
+  assert.match(startUnitObserved({ chosen: "display-power.yml", pin, apply: true }).command, /ansible-playbook display-power\.yml .*-e a11y_display_apply=true( |$)/);
+  assert.doesNotMatch(startUnitObserved({ chosen: "display-power.yml", pin }).command, /a11y_display_apply/);
 });
 
 test("A11-948: the deploy command sends the pin and no ref name, so no control branch (or detached `HEAD`) reaches a guest", () => {

@@ -1,6 +1,6 @@
 # Fleet facts: every box's hardware, read through the job service
 
-`fleet facts submit` reads each box's make, model, BIOS, CPU, RAM, disks, Windows build, TPM and Secure Boot state, and keeps them in `fleet-facts.json`. It is a job of the [fleet job service](fleet-jobs.md): the boxes are booked like a capture's, the job is followed by its ID, and nothing on any box changes. A11-283 built it; [`docs/adr/0005`](adr/0005-the-job-service-runs-one-read-only-play-the-facts-read.md) says why the service runs a play at all.
+`fleet facts submit` reads each box's make, model, BIOS, CPU, RAM, disks, Windows build, TPM and Secure Boot state and the display's timeout on AC, and keeps them in `fleet-facts.json`. It is a job of the [fleet job service](fleet-jobs.md): the boxes are booked like a capture's, the job is followed by its ID, and nothing on any box changes. A11-283 built it; [`docs/adr/0005`](adr/0005-the-job-service-runs-one-read-only-play-the-facts-read.md) says why the service runs a play at all.
 
 ## Using it, from the agents host
 
@@ -35,7 +35,7 @@ A box that does not wake, is unreachable, fails the play or returns output that 
              "cpu": { "name": "…", "cores": 6, "threads": 6 }, "ram": { "totalBytes": 0, "modules": 2, "speedMtps": 2666 },
              "disks": [{ "model": "…", "type": "SSD", "bus": "NVMe", "sizeBytes": 0 }], "systemDrive": { "freeBytes": 0, "sizeBytes": 0 },
              "windows": { "build": "26200", "ubr": 0, "displayVersion": "25H2", "edition": "Professional" },
-             "tpm": { "state": "present", "ready": true, "specVersion": "2.0, 0, 1.38" }, "secureBoot": { "state": "enabled" } } } } }
+             "tpm": { "state": "present", "ready": true, "specVersion": "2.0, 0, 1.38" }, "secureBoot": { "state": "enabled" }, "displayTimeout": { "state": "read", "minutes": 0 } } } } }
 ```
 
 - **A good read replaces the box's entry**: `stale: false`, `readAt` now.
@@ -44,7 +44,7 @@ A box that does not wake, is unreachable, fails the play or returns output that 
 
 ## What the play reads
 
-`ansible/facts.yml` runs one task, `Read the box's hardware`, from CIM and the registry only: `Win32_ComputerSystem`, `Win32_ComputerSystemProduct`, `Win32_BIOS`, `Win32_Processor`, `Win32_PhysicalMemory`, `Get-PhysicalDisk`, `Win32_LogicalDisk` for `$env:SystemDrive`, the `CurrentVersion` registry key, `Get-Tpm` with `Win32_Tpm.SpecVersion`, and `Confirm-SecureBootUEFI`. TPM and Secure Boot are each in a `try`: a read that throws is `unknown` with the message, and Secure Boot on a legacy BIOS is `unsupported`. It uses no `become` and no module but `win_powershell`.
+`ansible/facts.yml` runs one task, `Read the box's hardware`, from CIM, the registry and, for one value, `powercfg`: `Win32_ComputerSystem`, `Win32_ComputerSystemProduct`, `Win32_BIOS`, `Win32_Processor`, `Win32_PhysicalMemory`, `Get-PhysicalDisk`, `Win32_LogicalDisk` for `$env:SystemDrive`, the `CurrentVersion` registry key, `Get-Tpm` with `Win32_Tpm.SpecVersion`, `Confirm-SecureBootUEFI`, and `powercfg /getactivescheme` and `/query` for the display's timeout on AC (A11-993). TPM, Secure Boot and that timeout are each in a `try`: a read that throws is `unknown` with the message, and Secure Boot on a legacy BIOS is `unsupported`. It uses no `become` and no module but `win_powershell`.
 
 Make, model and machine type depend on the vendor. **Lenovo** (`Manufacturer` `LENOVO`): the model is `Win32_ComputerSystemProduct.Version` (`ThinkCentre M720q`) and the machine type the first four characters of `Win32_ComputerSystem.Model` (`10T8`). **Any other make**: the model is `Win32_ComputerSystem.Model` (`HP ProDesk 600 G4 DM`) and the machine type is `SystemSKUNumber`, the HP product number.
 
@@ -65,6 +65,7 @@ One row per box, in the inventory's order, then any box only the file knows. Dis
 | Windows | build and UBR, and the display version |
 | TPM | present, ready and spec version |
 | Secure Boot | the state |
+| display off after | `never`, `5 min (wanted: never)`, `unknown: <message>`, or `-` for a box last read before the play read it |
 | read at | the time, or `STALE: last read <readAt>; last attempt <lastAttemptAt>: <lastError>`, or `never read` |
 
 `--json` prints the file as it is (`--boxes` narrows it). `show` exits 2, saying that no facts job has run, when the file does not exist. When the control plane's inventory cannot be read, `show` still prints what the file holds, says on stderr why, and exits 1: a box that has never been read is then missing from the table, and an empty inventory is never assumed.
