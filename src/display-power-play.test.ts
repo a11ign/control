@@ -54,12 +54,16 @@ const RUN_INTERACTIVE_STUB = `- ansible.builtin.copy:
 - ansible.builtin.set_fact:
     interactive_result:
       stdout: "{{ fake_says }}"
+# As the real one: an exit code that is neither 0 nor listed as success ends the box here.
+- ansible.builtin.assert:
+    that: fake_exit | int in [0] + (interactive_success_codes | default([]))
+    fail_msg: "a11y-display-power exited {{ fake_exit }}"
 `;
 
-interface Box { busy?: boolean; timeout?: number; stuck?: boolean; says?: string }
+interface Box { busy?: boolean; timeout?: number; stuck?: boolean; says?: string; exit?: number }
 
 /** Runs the play against one fake box, and reports what it did there. */
-async function play({ busy = false, timeout = 5, stuck = false, says = "display: session=on console=on" }: Box, ...args: string[]) {
+async function play({ busy = false, timeout = 5, stuck = false, says = "display: session=on console=on", exit = 0 }: Box, ...args: string[]) {
   const root = mkdtempSync(join(tmpdir(), "display-power-"));
   const worker = createServer((_request, response) => response.setHeader("content-type", "application/json").end(JSON.stringify({ busy })));
   await new Promise<void>((ready) => worker.listen(0, "127.0.0.1", ready));
@@ -79,7 +83,7 @@ async function play({ busy = false, timeout = 5, stuck = false, says = "display:
     if (stuck) writeFileSync(join(root, "stuck"), "");
 
     const result = await new Promise<{ status: number; output: string }>((done) => {
-      execFile("ansible-playbook", ["-i", "hosts.ini", "display-power.yml", "-e", JSON.stringify({ fake_says: says, ansible_become: false }), ...args], {
+      execFile("ansible-playbook", ["-i", "hosts.ini", "display-power.yml", "-e", JSON.stringify({ fake_says: says, fake_exit: exit, ansible_become: false }), ...args], {
         cwd: playDir, encoding: "utf8",
         env: { PATH: process.env.PATH, HOME: root, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "False", ANSIBLE_BECOME_ALLOW_SAME_USER: "False",
           ANSIBLE_COLLECTIONS_PATH: join(root, "collections") },
@@ -123,7 +127,8 @@ test("another timeout is given as display_timeout_ac", onAnsible, async () => {
 
 test("an apply fails a box whose display is off, dimmed or unreadable after the wake, and one whose timeout did not move", onAnsible, async () => {
   for (const state of ["off", "dimmed", "unreadable"]) {
-    const failed = await play({ says: `display: session=${state} console=on` }, ...APPLY);
+    // The script exits 1 for each, and it is the play's own line that says which state.
+    const failed = await play({ says: `display: session=${state} console=on`, exit: 1 }, ...APPLY);
     assert.notEqual(failed.status, 0, state);
     assert.match(failed.output, new RegExp(`the display is ${state} \\(wanted on\\)`), state);
   }
@@ -133,6 +138,22 @@ test("an apply fails a box whose display is off, dimmed or unreadable after the 
   const stuck = await play({ stuck: true }, ...APPLY);
   assert.notEqual(stuck.status, 0);
   assert.match(stuck.output, /monitor-timeout-ac reads 5 min \(wanted\s+0\)/);
+});
+
+test("a read fails a box whose display state is unreadable", onAnsible, async () => {
+  const failed = await play({ says: "display: session=unreadable console=unreadable", exit: 1 });
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.output, /the display is unreadable\./);
+});
+
+test("--check changes nothing and runs nothing on the box, with and without the apply that provisioning passes", onAnsible, async () => {
+  for (const args of [[...APPLY, "--check"], ["--check"]]) {
+    const checked = await play({}, ...args);
+    assert.equal(checked.status, 0, checked.output);
+    assert.deepEqual(checked.module, ["check=True wanted=0", "check=True wanted=0"], args.join(" "));
+    assert.equal(checked.command, "", args.join(" "));
+    assert.equal(checked.timeout, 5, args.join(" "));
+  }
 });
 
 test("a box that is mid-capture is refused, and nothing on it is read or set", onAnsible, async () => {
