@@ -6,8 +6,10 @@ export const STORE_VERSION = 1;
 export const CASE_STORE_VERSION = 2;
 /** A facts job is written as version 3 (A11-283): a service that reads only versions 1 and 2 fails it by name and never runs it as a page job. */
 export const FACTS_STORE_VERSION = 3;
-export type StoreVersion = typeof STORE_VERSION | typeof CASE_STORE_VERSION | typeof FACTS_STORE_VERSION;
-export const READABLE_VERSIONS: readonly number[] = [STORE_VERSION, CASE_STORE_VERSION, FACTS_STORE_VERSION];
+/** A job with `--idle-before` or `--each-box` is written as version 4 (A11-1002): an older service fails it by name and never captures at once on boxes meant to be idle. */
+export const IDLE_STORE_VERSION = 4;
+export type StoreVersion = typeof STORE_VERSION | typeof CASE_STORE_VERSION | typeof FACTS_STORE_VERSION | typeof IDLE_STORE_VERSION;
+export const READABLE_VERSIONS: readonly number[] = [STORE_VERSION, CASE_STORE_VERSION, FACTS_STORE_VERSION, IDLE_STORE_VERSION];
 
 /** The `page` of a facts job's entries: one read of one box, which is not a page and is left out of the capture estimate. */
 export const FACTS_PAGE = "facts";
@@ -54,6 +56,10 @@ export type JobRequest = {
   recaptureOf?: string;
   /** `fleet capture submit --every-box`: the job fails when a named box does not wake, where it would otherwise run on the others (A11-834). */
   everyBox?: true;
+  /** `--idle-before`: the minutes the job holds its boxes and sends them nothing before its first capture (A11-1002). */
+  idleBefore?: number;
+  /** `--each-box`: every page is captured once on each of the job's boxes, and a capture never moves to another box (A11-1002). */
+  eachBox?: true;
   /** `"facts"`: the job reads each box's hardware instead of capturing pages. It has named boxes or a count, no pages, one pass and an empty body. */
   kind?: "facts";
   /** A candidate worker release the named boxes carry for this job (A11-673): the job may use boxes that differ from the manifest in that release's code, and no other job may. */
@@ -62,10 +68,15 @@ export type JobRequest = {
 
 export const isFactsJob = (request: Pick<JobRequest, "kind">): boolean => request.kind === "facts";
 
-/** How many captures a job asks for: its cases, its pages on every pass, or one read per box of a facts job. */
-export const captureCount = (request: Pick<JobRequest, "pages" | "passes" | "cases"> & Partial<Pick<JobRequest, "kind" | "boxes">>): number => {
-  if (isFactsJob(request)) return request.boxes?.kind === "named" ? request.boxes.names.length : request.boxes?.kind === "count" ? request.boxes.count : 0;
-  return request.cases ? request.cases.length : request.pages.length * request.passes;
+/** How many boxes a job asked for, or null for `ready`, whose number is not known until it starts. */
+export const askedBoxes = (boxes: BoxRequest): number | null => boxes.kind === "named" ? boxes.names.length : boxes.kind === "count" ? boxes.count : null;
+
+/** How many captures a job asks for: its cases, its pages on every pass or box, or one read per box of a facts job. */
+export const captureCount = (request: Pick<JobRequest, "pages" | "passes" | "cases"> & Partial<Pick<JobRequest, "kind" | "boxes" | "eachBox">>): number => {
+  const boxes = request.boxes ? askedBoxes(request.boxes) : null;
+  if (isFactsJob(request)) return boxes ?? 0;
+  if (request.cases) return request.cases.length;
+  return request.pages.length * (request.eachBox ? boxes ?? 1 : request.passes);
 };
 
 export type CaptureStatus = "pending" | "dispatched" | "done" | "failed" | "skipped";
@@ -99,6 +110,9 @@ export type CaptureEntry = {
 /** What a box's `/health` said when the job started, kept for the manifest. */
 export type BoxReading = { code: unknown; environment: Record<string, unknown> | null; policy: Record<string, unknown> | null };
 
+/** When a job's boxes are idle before its first capture: `from` the last thing sent to them, `until` the first that may be. */
+export type IdleWindow = { minutes: number; from: string; until: string };
+
 /** `state.json`: written only by the service. A job with a `request.json` and no `state.json` is `queued`. */
 export type JobStateFile = {
   version: StoreVersion;
@@ -110,6 +124,8 @@ export type JobStateFile = {
   dropped: { box: string; reason: string }[];
   captures: CaptureEntry[];
   notes: string[];
+  /** Set when a job with `idleBefore` starts, before it waits, and kept: it is the evidence that its captures were made on idle boxes. */
+  idle?: IdleWindow;
   startedAt: string | null;
   finishedAt?: string;
 };

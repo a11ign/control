@@ -290,13 +290,15 @@ function incompleteReportOf(compared: ComparedPage[], countedUnits: number): Inc
 
 /** A page's passes in pass order, as `selfAgreementOf` takes them, read through `readRecord`. null for a job that has no pages to compare. */
 export function passesOfJob(
-  request: { pages: string[]; passes: number; cases?: unknown; kind?: string },
+  request: { pages: string[]; passes: number; cases?: unknown; kind?: string; eachBox?: boolean },
   captures: { page: string; pass: number; file: string; status: string }[],
   readRecord: (file: string) => { status: number; capture: unknown } | null,
 ): { page: string; passes: (PassInput | string)[] }[] | string {
   if (request.cases !== undefined) return "a case job has no passes of one page to compare";
   if (request.kind === "facts") return "a facts job captures no pages";
-  if (request.passes < 2) return "the job has one pass, so there is nothing to compare";
+  // An each-box job's passes are its boxes: its request says one, so the passes its captures have are counted.
+  const passes = request.eachBox ? new Set(captures.map((c) => c.pass)).size : request.passes;
+  if (passes < 2) return "the job has one pass, so there is nothing to compare";
   return request.pages.map((page) => ({
     page,
     passes: captures.filter((c) => c.page === page).sort((x, y) => x.pass - y.pass)

@@ -17,6 +17,26 @@ pnpm run fleet -- job list --label A11-243
 
 `--pages` takes a file (a JSON list of URLs or `{ "url" }`, `capture_fleet.py`'s `{ "sample": [{ "url" }] }`, or one URL per line) or URLs, and may be given more than once. `--boxes` is a number of boxes (the least loaded that are ready, woken), `ready` (every ready box), or box names separated by commas. `--passes N` captures every page N times, each pass on a different box. `--steps` and `--probe tables,typing,dialog` are the options the current scripts take; `--body-json <file>` merges any other field of the worker's `/capture` body (the window size, say), so a new worker option needs no change here. `--freeze <freeze.json>` copies a `make_freeze.py` reference into the job; its commit and `namedAt` go in the manifest, and a freeze named in the future is refused. `--label` is required: the ticket key.
 
+### Idle first, and each box (A11-1002)
+
+- **`--idle-before <minutes>`** (a whole number from 1 to 60): the job takes its boxes, reads each one's `/health` once as it does at any start, and then sends them **nothing** (`/health` included) for that long before its first capture. The wait is part of the job: it is `running`, so its lease is renewed, no other job or scheduled `maintain` gets the boxes, and auto-off keeps them. A box with no capture to do is let go before the idle. Cancelling while it idles sends nothing and frees the boxes. The idle comes **once**, before the job's first captures; a box's later pages follow one another without a gap, so **a proof uses one page**. It works for a job of pages, a trial job and a job of cases; `fleet job recapture` does not carry it over. Other tools' read-only `/health` polls go on, as during any capture.
+- **`--each-box`**: every page is captured once on **each** of the job's boxes (`2 pages` on `--boxes 3` is 6 records). The pass number is the box: `<page>-<hash>.p2.json` is the same box for every page. A page **never moves** to another box: what a lost box had not captured is a failed record that names the box, and the other boxes go on. Refused with `--passes` (the boxes are the passes) and with `--cases` (a group is held to one box). It works with a count, `ready`, names (with `--every-box` to insist on all of them) and `--trial`. A count that gets fewer boxes runs on those it got. With two or more boxes the job gets a self-agreement report.
+
+`fleet job status` of a job that is idling prints `idling: a11y-worker-6, a11y-worker-7, a11y-worker-8 until <time> (10 min; nothing is sent to them)`, and `--json` carries `idle: { boxes, minutes, from, until }` (`null` otherwise). `manifest.json` keeps `idle: { minutes, from, until }` and `eachBox: true` for good; a job without the options has neither field. Neither option wakes a box: a count and `ready` choose only boxes that already answer, and a named box is woken as for any job.
+
+#### Prove a fault that needs an idle box
+
+```bash
+fleet capture submit --pages <one page's URL> --boxes 3 --each-box --idle-before 10 --label <ticket key>
+fleet job status <id>      # says `idling: <boxes> until <time>`; if it does not, cancel the job: the control plane is older than the option
+```
+
+Then declare one `fleetJob` wait and end the turn. Afterwards read the manifest's `idle` and one record a box.
+
+- `--boxes 3` takes boxes that are already up. Sleeping boxes are asked for by name.
+- Each box proves one page.
+- A capture is an idle proof only if its `startedAt` is at or after `until`, it has no `bounces`, and its `note` does not say it was re-captured after a restart. In the last two cases the box had already been sent a capture.
+
 ### A box that does not wake is dropped by name (A11-834)
 
 A box the job was given is woken before it starts. A silent box is sent a magic packet, and another about every 20 to 37 s for as long as it says nothing at all, until it answers or 300 s have passed. A box that answers anything, a refusal included, is up and is sent no more.
@@ -137,7 +157,7 @@ pnpm run fleet -- capture submit --cases cases.json --boxes 2 --label A11-263
 - `--cases` is refused beside `--pages`, `--passes`, `--steps`, `--probe`, `--body-json` and page URLs, naming the one: a job's bodies come from one place. `--boxes`, `--label` and `--freeze` are as for a page job.
 - **A box that leaves mid-job** (or a restart that finds a box gone from the inventory) moves a group only whole, and only when none of its cases had ended on that box, to the boxes that are left. A group pinned to the box by a re-capture, or one that had begun there, is never moved: its pending cases fail with `<box> left the fleet; group <g> was already partly captured there, and a group is never split across boxes`. With no box left they fail with `<box> left the fleet; no box is left`.
 - **Records** are `results/<case id>.a<attempt>.json` in the same shape as a page's (`{ capturedAt, worker, status, capture }`). The manifest (`"version": 2` for a case job) gains `cases` (each with `id`, `url`, `group`, `body`, `attempt`), `recaptureOf`, for each capture its `case`, `group` and `attempt`, and for each box its whole `/health` `environment` beside the fields it names today.
-- **Store version.** A job of cases, or a re-capture, is written as store version 2 (`request.json` and `state.json`). The service reads versions 1 and 2. A page job is still written as version 1. A service that reads only version 1 (`fleet:jobs-install -e fleet_jobs_ref=<older>`) fails a case job naming the version, and never captures its URLs as plain pages.
+- **Store version.** A job of cases, or a re-capture, is written as store version 2 (`request.json` and `state.json`). The service reads versions 1 to 4. A page job is still written as version 1; a job with `--idle-before` or `--each-box` is version 4, so a service that does not know them fails it by name and never captures at once on boxes meant to be idle. A service that reads only version 1 (`fleet:jobs-install -e fleet_jobs_ref=<older>`) fails a case job naming the version, and never captures its URLs as plain pages.
 
 ### A busy box is not a failed capture
 
@@ -196,11 +216,15 @@ Real output, 2026-12-21 (installed on the agents host by `fleet-cli-agents-insta
 
 `agreement` compares the boxes a capture was sent to and ended on, `done` or `failed`, and `agreement.boxes` names them. A box that captured nothing is not compared, so a `consistent: true` does not speak for it; `boxes` still lists every box the job was given, with its versions. A box that captured and whose `/health` was not read when the job began makes `consistent` false, and is named in `mismatches` and not in `agreement.boxes`. A box whose captures name another worker code than its `/health` did when the job began also makes `consistent` false, with one line in `mismatches` (`<box>: captured with worker code <code>, but its /health said <code> when the job began`); `fleet job status` prints the line and `--json` carries it as `stampMismatches` (A11-983). The capture is kept, and `boxes[].workerCode` stays the reading at the start. While no capture has ended (the manifest written when a job starts, or that of a job that ended before any capture was sent), every box is compared.
 
-The store is files, and each has one writer: `request.json` (`submit`, once), `state.json` and `results/` (the service), `cancel` (a marker). Each carries `"version"`: 1 for a job of pages, 2 for a job of cases or a re-capture. A file of a version the service does not know fails that job and names the version.
+The store is files, and each has one writer: `request.json` (`submit`, once), `state.json` and `results/` (the service), `cancel` (a marker). Each carries `"version"`: 1 for a job of pages, 2 for a job of cases or a re-capture, 3 for a facts job, 4 for a job with `--idle-before` or `--each-box`. A file of a version the service does not know fails that job and names the version.
 
 ## A restart
 
-The service resumes every job it finds `running`. The records already written are kept. A capture the dead service had sent is taken again once its box says it is no longer busy (bounded), and its record carries `note: "re-captured after a service restart"`. A graceful stop (`SIGTERM`) lets the captures in flight end and be recorded first, so a stop re-captures nothing. A job whose files cannot be read is marked `failed` with the reason; nothing is dropped silently.
+The service resumes every job it finds `running`. The records already written are kept. A capture the dead service had sent is taken again once its box says it is no longer busy (bounded), and its record carries `note: "re-captured after a service restart"`. A graceful stop (`SIGTERM`) lets the captures in flight end and be recorded first, so a stop re-captures nothing.
+
+**A restart during an idle (A11-1002).** A service that finds the job's lease still held goes on to the same `until`, and captures at once when that time has passed. If the lease lapsed before any capture was sent (the service was down for longer than the lease's 5-minute grace, or was blocked that long), the idle **starts again** from the moment the boxes are taken back, with a line in the manifest's `notes`. If another job holds them by then, the job fails with `could not resume: ...` and nothing is captured. Once a capture has been sent, the idle is never repeated.
+
+A job whose files cannot be read is marked `failed` with the reason; nothing is dropped silently.
 
 ## Putting it on the control plane (Ansible only)
 
@@ -247,7 +271,7 @@ The old `A11Y_WORKERS`, `A11Y_WORKER`, `--worker=` and positional addresses stay
 
 ## Self-agreement (A11-668)
 
-Does the fleet agree with itself? Every page job with two or more passes answers it when it ends: `manifest.json` carries `selfAgreement`, and `fleet job status <id>` prints it (`--json` carries all of it). A job with one pass, and a case job, carry `selfAgreement: null` with `selfAgreementReason`.
+Does the fleet agree with itself? Every page job with two or more passes (or an `--each-box` job on two or more boxes) answers it when it ends: `manifest.json` carries `selfAgreement`, and `fleet job status <id>` prints it (`--json` carries all of it). A job with one pass, and a case job, carry `selfAgreement: null` with `selfAgreementReason`.
 
 - **What is compared.** For each page, the first two passes whose record has status 200, a `structure` and no `error`. A page with fewer is listed under `notCompared` with why.
 - **Channels.** `headings`, `landmarks`, `formFields`, `graphics`, `links`, `lists` and `focusOrder`. The units of a channel are the longer of the two lists; the agreed units are the longest order-preserving matching of the two. A channel's rate is summed across pages; the overall rate is summed across the seven.

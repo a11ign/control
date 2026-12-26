@@ -88,6 +88,8 @@ export function buildManifest({ request, state, pins, selfAgreement = { selfAgre
     freeze: request.freeze ? { commit: request.freeze.commit, namedAt: request.freeze.namedAt } : null,
     pins,
     ...(request.trial ? { trial: request.trial } : {}),
+    ...(request.eachBox ? { eachBox: true as const } : {}),
+    ...(state.idle ? { idle: state.idle } : {}),
     boxes: state.boxes.map((name) => {
       const reading = state.readings[name];
       const environment = reading?.environment ?? {};

@@ -12,6 +12,7 @@ import { selfAgreementLines } from "./view.ts";
 export type FetchedManifest = {
   pages: string[];
   passes: number;
+  eachBox?: boolean;
   captures: { page: string; pass: number; file: string; status: string }[];
 };
 
