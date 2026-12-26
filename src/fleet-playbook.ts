@@ -243,7 +243,7 @@ const APPLY_VARS: Record<string, string> = { "os-rollback.yml": "a11y_os_rollbac
  * `--limit` is optional everywhere else because omitting it means "the fleet", which is what a deploy
  * wants. For the playbooks in `ONE_WORKER_REQUIRED`, "the fleet" is the one target that must never be
  * expressible, so the flag is required and must name exactly ONE worker. `--apply` is the switch that
- * turns `os-rollback.yml`'s read-only dry run into the change; on any other playbook it would be accepted
+ * turns a read-only dry run into the change; on a playbook outside `APPLY_PLAYBOOKS` it would be accepted
  * and ignored, which is the silently-discarded-flag shape `refuseUnknownFlags` exists for, so it is
  * refused there by name.
  *
@@ -252,7 +252,7 @@ const APPLY_VARS: Record<string, string> = { "os-rollback.yml": "a11y_os_rollbac
  */
 function osRollbackRefusal({ chosen, limitFlag, apply }: { chosen: string; limitFlag: string | undefined; apply: boolean; }): string | null {
   if (apply && !APPLY_PLAYBOOKS.includes(chosen)) {
-    return `refusing --apply with --playbook=${chosen}: only ${APPLY_PLAYBOOKS.join(" and ")} hold a change back.`;
+    return `refusing --apply with --playbook=${chosen}: only ${APPLY_PLAYBOOKS.join(", ")} hold a change back.`;
   }
   if (ONE_WORKER_REQUIRED.includes(chosen) && !ONE_WORKER.test(limitFlag ?? "")) {
     return `refusing ${chosen} without --limit=<one worker>: ${ONE_WORKER_REASON[chosen]}, `

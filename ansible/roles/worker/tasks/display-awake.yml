@@ -8,18 +8,22 @@
 #   display_timeout_ac   minutes; 0 (the default) is never. NOT in `defaults/main.yml`, which `provisionRevision` hashes: it is a capture-cache key.
 #
 # Imported by `bespoke.yml` and by `ansible/display-power.yml`.
+- name: The wanted timeout, in minutes
+  ansible.builtin.set_fact:
+    display_timeout_wanted: "{{ display_timeout_ac | default(0) }}"
+
 - name: "The display's timeout on AC"
   become: true
   check_mode: "{{ not (display_apply | bool) }}"
   a11y.worker.a11y_power_timeouts:
-    monitor_timeout_ac: "{{ display_timeout_ac | default(0) }}"
+    monitor_timeout_ac: "{{ display_timeout_wanted }}"
   register: display_timeouts
 
 - name: "Read the display's timeout back"
   become: true
   check_mode: true
   a11y.worker.a11y_power_timeouts:
-    monitor_timeout_ac: "{{ display_timeout_ac | default(0) }}"
+    monitor_timeout_ac: "{{ display_timeout_wanted }}"
   register: display_timeouts_after
 
 - name: Somewhere for the display script to go
@@ -57,8 +61,8 @@
   ansible.builtin.assert:
     that:
       - display_timeouts_after.before['monitor-timeout-ac'] is not none
-      - display_timeouts_after.before['monitor-timeout-ac'] | float == display_timeout_ac | default(0) | float
+      - display_timeouts_after.before['monitor-timeout-ac'] | float == display_timeout_wanted | float
       - display_state == 'on'
     fail_msg: >-
       {{ inventory_hostname }}: monitor-timeout-ac reads {{ display_timeouts_after.before['monitor-timeout-ac'] }} min (wanted
-      {{ display_timeout_ac | default(0) }}) and the display is {{ display_state }} (wanted on).
+      {{ display_timeout_wanted }}) and the display is {{ display_state }} (wanted on).
