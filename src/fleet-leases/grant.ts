@@ -150,9 +150,12 @@ export function mayTake(ledger: Ledger, waiterId: string, boxes: string[]): Taki
   return reserved.length ? { taken: false, heldBy: {}, reason: `${reserved.join(", ")} is reserved by a job ahead of it` } : { taken: true };
 }
 
-/** The holders of the waiters that may use `box`: those that named it, and every count or `ready` waiter that has not said it cannot use it. */
+/** Whether a waiter may use `box`: it named it, or it asks for any and has not said it cannot use this one. */
+export const mayUse = (w: Waiter, box: string): boolean => isNamed(w) ? w.want.named.includes(box) : !w.cannotUse?.includes(box);
+
+/** The holders of the waiters that may use `box`. */
 export const queuedFor = (ledger: Ledger, box: string, exceptId?: string): string[] =>
-  ledger.queue.filter((w) => w.id !== exceptId && (isNamed(w) ? w.want.named.includes(box) : !w.cannotUse?.includes(box))).map((w) => w.holder);
+  ledger.queue.filter((w) => w.id !== exceptId && mayUse(w, box)).map((w) => w.holder);
 
 /**
  * A take that does not queue: the box is free of incompatible live leases now, or it is not taken. `respectQueue` also leaves alone a box an
