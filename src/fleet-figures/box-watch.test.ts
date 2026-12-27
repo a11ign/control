@@ -1,0 +1,89 @@
+/** THE BOX WATCH (A11-1061), fed `/health` answers in a row. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { advanceBoxWatch, healthOf, MAX_ERRORS_PER_BOX, parseBoxWatch, recordBoxAnswers, SILENT_AFTER_MS, TICK_GAP_MS } from "./box-watch.ts";
+import type { BoxAnswer, BoxWatch } from "./box-watch.ts";
+
+const MINUTE = 60_000;
+const T0 = 100 * MINUTE;
+
+const body = (over: { captures?: number; failures?: number; recoveries?: number; uptimeMinutes?: number; memoryOk?: boolean; recentErrors?: unknown } = {}) => {
+  const { captures = 5, failures = 1, recoveries = 1, uptimeMinutes = 30, memoryOk = true, recentErrors } = over;
+  return { vitals: { captures, failures, recoveries, uptimeMinutes }, readiness: { checks: { freeMemory: { ok: memoryOk } } }, ...(recentErrors === undefined ? {} : { recentErrors }) };
+};
+const answer = (json: unknown, over: Partial<BoxAnswer> = {}): BoxAnswer => ({ name: "b", answered: true, expectedOn: true, health: healthOf(json), ...over });
+const silent = (over: Partial<BoxAnswer> = {}): BoxAnswer => ({ name: "b", answered: false, expectedOn: true, ...over });
+
+/** The watch after each answer, one minute apart. */
+function fed(answers: BoxAnswer[]): BoxWatch {
+  return answers.reduce<BoxWatch | null>((watch, next, i) => advanceBoxWatch(watch, [next], T0 + i * MINUTE), null)!;
+}
+const kinds = (watch: BoxWatch): string[] => watch.boxes.b!.errors.map((e) => e.kind);
+
+test("counts that go down while the box stayed up are a restarted capture server, told once", () => {
+  const watch = fed([answer(body()), answer(body({ captures: 0, failures: 0, recoveries: 0, uptimeMinutes: 31 })), answer(body({ captures: 0, failures: 0, recoveries: 0, uptimeMinutes: 32 }))]);
+  assert.deepEqual(kinds(watch), ["capture-server-restarted"]);
+  for (const down of [{ captures: 4 }, { failures: 0 }, { recoveries: 0 }]) {
+    assert.deepEqual(kinds(fed([answer(body()), answer(body({ ...down, uptimeMinutes: 31 }))])), ["capture-server-restarted"], JSON.stringify(down));
+  }
+});
+
+test("counts that start again because the box was booted again are no error", () => {
+  assert.deepEqual(kinds(fed([answer(body()), silent({ expectedOn: false }), answer(body({ captures: 0, failures: 0, recoveries: 0, uptimeMinutes: 1 }))])), []);
+});
+
+test("recoveries that go up are a restarted reader", () => {
+  assert.deepEqual(kinds(fed([answer(body()), answer(body({ captures: 6, recoveries: 2, uptimeMinutes: 31 })), answer(body({ captures: 7, recoveries: 2, uptimeMinutes: 32 }))])), ["reader-restarted"]);
+});
+
+test("memory that goes low is told when it goes, not while it stays", () => {
+  const at = (i: number, memoryOk: boolean) => answer(body({ memoryOk, uptimeMinutes: 30 + i }));
+  assert.deepEqual(kinds(fed([at(0, false), at(1, false), at(2, true), at(3, false)])), ["memory-low", "memory-low"]);
+  assert.deepEqual(kinds(fed([at(0, false), answer({}, { health: undefined }), at(2, false)])), ["memory-low"], "an answer that does not say leaves it as it was");
+});
+
+test("a box silent for 10 minutes while it should be on is unreachable, once for each time it goes silent", () => {
+  const minutes = SILENT_AFTER_MS / MINUTE;
+  const quiet = Array.from({ length: minutes + 3 }, () => silent());
+  assert.deepEqual(kinds(fed([answer(body()), ...quiet.slice(0, minutes - 1)])), [], "nine minutes");
+  assert.deepEqual(kinds(fed([answer(body()), ...quiet])), ["box-unreachable"]);
+  assert.deepEqual(kinds(fed([answer(body()), ...quiet, answer(body()), ...quiet])), ["box-unreachable", "box-unreachable"]);
+});
+
+test("a box the power-off switched off is not counted as silent, and its silence starts when it should be on again", () => {
+  const off = Array.from({ length: 20 }, () => silent({ expectedOn: false }));
+  assert.deepEqual(kinds(fed([answer(body()), ...off])), []);
+  assert.deepEqual(kinds(fed([answer(body()), ...off, silent()])), [], "it was asked for a minute ago");
+  const watch = fed([answer(body()), ...off]);
+  assert.equal(watch.boxes.b!.quietSince, T0 + 20 * MINUTE);
+});
+
+test("a box's own errors are taken once by their id; an entry of the wrong shape is dropped", () => {
+  const good = { id: "7", at: "2026-12-27T10:00:00Z", kind: "disk-low", reader: "own" };
+  const bad = [null, "x", { ...good, id: "" }, { ...good, id: "a b" }, { ...good, id: "8", at: "soon" }, { ...good, id: "9", kind: "https://secret.example" }];
+  const own = answer(body({ recentErrors: [good, ...bad, { ...good, id: "10", reader: "somebody" }] }));
+  const watch = fed([own, own]);
+  assert.deepEqual(watch.boxes.b!.errors.map((e) => [e.id, e.kind, e.reader]), [["box:b:7", "disk-low", "own"], ["box:b:10", "disk-low", "none"]]);
+  for (const recentErrors of [undefined, "x", {}]) assert.deepEqual(kinds(fed([answer(body({ recentErrors }))])), []);
+});
+
+test("a box keeps at most its newest errors, and the file reads back", () => {
+  const recentErrors = Array.from({ length: MAX_ERRORS_PER_BOX + 5 }, (_, i) => ({ id: `${i}`, at: "2026-12-27T10:00:00Z", kind: "disk-low" }));
+  const path = join(mkdtempSync(join(tmpdir(), "box-watch-")), "watch.json");
+  writeFileSync(path, "not json");
+  recordBoxAnswers([answer(body({ recentErrors }))], { path, now: T0 });
+  const read = parseBoxWatch(readFileSync(path, "utf8"))!;
+  assert.equal(read.boxes.b!.errors.length, MAX_ERRORS_PER_BOX);
+  assert.equal(read.boxes.b!.errors[0]!.id, "box:b:5");
+  for (const text of ["", "[]", '{"version":2,"at":1,"boxes":{}}', '{"version":1,"boxes":{}}', '{"version":1,"at":1,"boxes":{"b":{}}}']) assert.equal(parseBoxWatch(text), null, text);
+});
+
+test("a pause between ticks longer than the gap says nothing of any box", () => {
+  const first = advanceBoxWatch(null, [answer(body())], T0);
+  const after = advanceBoxWatch(first, [silent()], T0 + SILENT_AFTER_MS + 1);
+  assert.deepEqual([after.boxes.b!.errors, after.boxes.b!.quietSince], [[], T0 + SILENT_AFTER_MS + 1]);
+  assert.equal(advanceBoxWatch(first, [silent()], T0 + TICK_GAP_MS).boxes.b!.quietSince, T0, "a shorter one is silence like any other");
+});

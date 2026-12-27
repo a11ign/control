@@ -140,6 +140,9 @@ import { inventoryPathFor } from "./control-plane-fleet.ts";
 import { magicPacket, readWakeProof, DEFAULT_PROOF_PATH, PROOF_WINDOW_MS } from "./fleet-wake.ts";
 import { recordCaptures, DEFAULT_CAPTURES_STATE_PATH } from "./fleet-watch.ts";
 import { readFleetLock } from "./fleet-lock.ts";
+import { BOX_WATCH_PATH, healthOf, recordBoxAnswers } from "./fleet-figures/box-watch.ts";
+import type { BoxHealth } from "./fleet-figures/box-watch.ts";
+import { booksBox } from "./fleet-figures/leased.ts";
 import { AWAITED_MARKER, bookShutdown, ledgerOnThisHost, signalsOf } from "./fleet-leases/booking.ts";
 import type { ShutdownLease, Signals } from "./fleet-leases/booking.ts";
 import type { FleetLockState } from "./fleet-lock.ts";
@@ -196,7 +199,7 @@ export function hasWakeableMac(mac: string | null | undefined): boolean {
 }
 
 export type Vitals = { captures?: number, uptimeMinutes?: number };
-export type IdleProbe = ({ outcome: "idle" } | { outcome: "busy" }) & Vitals | { outcome: "no-answer", detail: string };
+export type IdleProbe = ({ outcome: "idle" } | { outcome: "busy" }) & Vitals & { health?: BoxHealth } | { outcome: "no-answer", detail: string };
 /**
  * WHAT ONE `/health` PROBE CAN SAY FOR THE PURPOSE OF AUTO-OFF -- a NARROWER question than
  * `fleet-wake.ts`'s `probeWorker` (which asks about readiness, not idleness), because "busy" is the only
@@ -230,8 +233,10 @@ export async function probeIdle(url: string, { timeoutMs = PROBE_TIMEOUT_MS, req
     return { outcome: "no-answer", detail: `${code ? `${code}: ` : ""}${message}` };
   }
   if (!response.ok) return { outcome: "no-answer", detail: `/health answered HTTP ${response.status}` };
-  if (response.json?.busy === true) return { outcome: "busy", ...vitalsOf(response.json) };
-  if (response.json?.busy === false) return { outcome: "idle", ...vitalsOf(response.json) };
+  const health = healthOf(response.json);
+  const read = { ...vitalsOf(response.json), ...(health ? { health } : {}) };
+  if (response.json?.busy === true) return { outcome: "busy", ...read };
+  if (response.json?.busy === false) return { outcome: "idle", ...read };
   return { outcome: "no-answer", detail: "/health answered without a boolean `busy`" };
 }
 
@@ -720,6 +725,28 @@ function recordProbedCaptures(probes: (IdleProbe & { name: string; host: string;
 }
 
 /**
+ * Hand the box watch (A11-1061) what the probes already read; no box is asked anything more. A box is expected on unless this file switched it off and no
+ * lease holds it. Bookkeeping never takes the tick down, as `recordProbedCaptures` does not.
+ */
+function watchBoxes(probes: (IdleProbe & { name: string; })[], expectedOn: (box: string) => boolean, where: Parameters<typeof recordBoxAnswers>[1]) {
+  const answers = probes.map((probe) => ({
+    name: probe.name, answered: probe.outcome !== "no-answer", expectedOn: expectedOn(probe.name),
+    ...(probe.outcome !== "no-answer" && probe.health ? { health: probe.health } : {}),
+  }));
+  try {
+    recordBoxAnswers(answers, where);
+  } catch (cause) {
+    process.stderr.write(`fleet-auto-off: the box watch was not updated (${where.path}): ${cause instanceof Error ? cause.message : String(cause)}\n`);
+  }
+}
+
+/** Whether a box is under a `capture` or `maintain` lease now. A waiter is not a lease, and an unreadable ledger holds none. */
+export function leasedOnThisHost(): (box: string) => boolean {
+  const read = ledgerOnThisHost((line) => process.stderr.write(`fleet-auto-off: ${line}\n`)).live();
+  return (box) => read.ok && booksBox(read.ledger, box);
+}
+
+/**
  * One worker's decision input, from what the tick knows about the whole fleet. Every field is read BY NAME,
  * so no worker's proof, idle streak or shutdown stamp can reach another worker's decision (#3227).
  */
@@ -857,6 +884,8 @@ export async function tick(deps: {
     proofTransport?: ProofTransport; read?: typeof readFileSync; write?: typeof writeFileSync;
     batchQueued?: () => boolean; leasePending?: (box: string) => boolean; booking?: Booking; playsInFlight?: typeof readPlaysInFlight; fleetLock?: typeof readFleetLock;
     apply?: boolean; dispatch?: typeof dispatchShutdown;
+    /** Where the box watch is kept (A11-1061). Without one nothing is recorded, so a test needs no file; `main()` passes it. */
+    boxWatchPath?: string; leased?: (box: string) => boolean;
     checkout?: (where: { now: number; fetchedAt: number | null; }) => ReturnType<typeof checkAgainstMain>;
 } = {}) {
   const workers = deps.workers ?? [];
@@ -885,6 +914,10 @@ export async function tick(deps: {
 
   const idleSince = advance(probes, previous.idleSince, now);
   const shutdownRequestedAt = advanceShutdownRequested(probes, previous.shutdownRequestedAt);
+  if (deps.boxWatchPath !== undefined) {
+    watchBoxes(probes, (box) => shutdownRequestedAt[box] === undefined || (deps.leased?.(box) ?? false),
+      { path: deps.boxWatchPath, now, read: deps.read, write: deps.write });
+  }
 
   const known = { idleSince, shutdownRequestedAt, wakeProof, batchQueued, leasePending, play: askForPlays(deps.playsInFlight),
     fleetLock: askForFleetLock(deps.fleetLock, now) };
@@ -930,7 +963,8 @@ async function main() {
     return;
   }
 
-  const { out, failed } = renderReport(await tick({ workers: declared, apply, playsInFlight: readPlaysInFlight, fleetLock: readFleetLock, booking: realBooking() }), apply);
+  const { out, failed } = renderReport(await tick({ workers: declared, apply, playsInFlight: readPlaysInFlight, fleetLock: readFleetLock, booking: realBooking(),
+    boxWatchPath: BOX_WATCH_PATH, leased: leasedOnThisHost() }), apply);
   process.stdout.write(out);
   if (failed) process.exitCode = 1;
 }

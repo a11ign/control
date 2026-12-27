@@ -1,0 +1,17 @@
+[Unit]
+# SENDS THE FLEET'S FIGURES AND ERRORS TO THE MONITORING -- A11-1061. A USER unit of the agents host, not of the control machine: the monitoring address
+# (`tickets.monitoring.metrics` in the host file) is a loopback tunnel on this host, which the job service cannot reach. The program asks the control machine
+# over ssh, reaches no fleet box, and ends by itself. Installed by `fleet-figures-schedule.yml`.
+Description=a11ign: send the fleet's figures and errors to the monitoring
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.atomaut/fleet-cli
+# A unit gets no login shell's PATH. `node` is in ~/.local/bin.
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# V8's compile cache goes under the home, not /tmp (#2458).
+Environment=NODE_COMPILE_CACHE=%h/.cache/node-compile-cache
+# How this host reaches the control machine, as the `fleet` command's follow unit reads it.
+EnvironmentFile=-%h/.config/a11ign/fleet.env
+TimeoutStartSec=3min
+ExecStart=%h/.local/bin/node %h/.atomaut/fleet-cli/src/fleet-figures/push.ts

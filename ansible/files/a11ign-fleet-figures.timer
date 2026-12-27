@@ -1,0 +1,11 @@
+[Unit]
+# A11-1061: once a minute. A run that is still going is not started a second time.
+Description=a11ign: send the fleet's figures once a minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Unit=a11ign-fleet-figures.service
+
+[Install]
+WantedBy=timers.target

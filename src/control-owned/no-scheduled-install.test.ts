@@ -49,6 +49,8 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
     why: "Keeps the job service's checkout on main (A11-839): it installs control's own published layers, from the lockfile, into control's own checkout /root/fleet-jobs through fleet-jobs-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/checkout-follow\/cli-copy\.ts$/,
     why: "Keeps the agents host's `fleet` command on main (A11-839): it installs control's own packages, from the lockfile, into control's own checkout ~/.atomaut/fleet-cli through fleet-cli-agents-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
+  { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-figures\/push\.ts$/,
+    why: "The figures sender (A11-1061), on the agents host: it asks the control machine the two read-only commands `figures` and `errors` over the `fleet` command's own route, and posts the answers to the monitoring store. It starts no play and installs nothing anywhere. The test below reads its sources." },
   { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
     why: "The install server (A11-827): it serves four files over HTTP to a box that asks, answering GET and HEAD only. It starts nothing on any box." },
   { command: /^\/usr\/bin\/systemd-run --unit=a11y-job-corpus-snapshot /,
@@ -212,6 +214,45 @@ test("the fleet sweep wakes and READS: its program starts no process and runs no
   assert.match(read("ansible/files/a11y-fleet-sweep.timer"), /^OnCalendar=\*-\*-\* \*:05\/15:00$/m, "every 15 minutes, at :05, :20, :35 and :50");
   const derived = deriveShippedUnits({ playbooks: () => readdirSync(ANSIBLE).filter((name) => name.endsWith(".yml")).map((name) => read(`ansible/${name}`)) });
   assert.ok("units" in derived && derived.units.includes("a11y-fleet-sweep.timer") && derived.units.includes("a11y-fleet-sweep.service"), "control-unit-drift derives the pair as shipped");
+});
+
+/** `entry` and every module it imports at run time (`import type` is erased), by path from the root, with their code. */
+function sourcesFrom(entry: string): Map<string, string> {
+  const found = new Map<string, string>();
+  const walk = (url: URL): void => {
+    const path = url.pathname.slice(ROOT.length);
+    if (found.has(path)) return;
+    const code = readFileSync(url, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    found.set(path, code);
+    for (const [statement, spec] of code.matchAll(/^(?:import\s+|(?:import|export)\b[^"';=]*?\bfrom\s+)["']([^"']+)["']/gm)) {
+      if (!/^(?:import|export) type /.test(statement) && spec!.startsWith(".")) walk(new URL(spec!, url));
+    }
+  };
+  walk(new URL(`file://${ROOT}${entry}`));
+  return found;
+}
+
+test("the figures sender (A11-1061) can start ssh or a shell to ask two read-only commands, and reaches no playbook, install or wake", () => {
+  const sources = sourcesFrom("src/fleet-figures/push.ts");
+  // The whole of what it can reach: a new import fails here and is classified by an argument, as a new unit is.
+  assert.deepEqual([...sources.keys()].sort(), [
+    "src/control-plane-checkout.ts", "src/control-plane-fleet.ts", "src/control-plane-host.ts", "src/fleet-figures/box-watch.ts", "src/fleet-figures/errors.ts",
+    "src/fleet-figures/figures.ts", "src/fleet-figures/kinds.ts", "src/fleet-figures/leased.ts", "src/fleet-figures/outbox.ts", "src/fleet-figures/push.ts",
+    "src/fleet-figures/remote-write.ts", "src/fleet-jobs/paths.ts", "src/fleet-jobs/route.ts", "src/fleet-jobs/store.ts", "src/fleet-jobs/types.ts",
+    "src/fleet-parked.ts", "src/worker-fleet-carried.ts",
+  ], "no module beyond these");
+  const code = [...sources.values()].join("\n");
+  // Both spawns take the program from `controlPlaneInvocation`, which names `ssh`, or `sh` on the control plane itself.
+  assert.deepEqual([...code.matchAll(/(?<![.\w])(spawn|spawnSync|execSync|execFile|execFileSync|fork|exec)\(([^,\n]+),/g)].map((m) => `${m[1]} ${m[2]}`).sort(), ["execFileSync file", "spawn file"]);
+  assert.deepEqual([...new Set([...code.matchAll(/\bfile: "([^"]+)"/g)].map((m) => m[1]))].sort(), ["sh", "ssh"]);
+  assert.deepEqual([...sources.get("src/fleet-figures/push.ts")!.matchAll(/\["(figures|errors|[a-z-]+)"(?:, "--since"[^\]]*)?\]\)/g)].map((m) => m[1]), ["figures", "errors"], "and it asks these two and no other");
+  // The only `.yml` names are the inventory's, read and never played.
+  assert.deepEqual([...new Set([...code.matchAll(/["'`]([\w./-]+\.yml)["'`]/g)].map((m) => m[1]))].sort(), ["../ansible/inventory.yml", "/etc/a11ign/inventory.yml", "group_vars/a11y_workers.yml"]);
+  assert.doesNotMatch(code, /ansible-playbook|fleet-playbook|fleet-wake|magicPacket|createSocket|node:dgram/);
+  assert.doesNotMatch(code, INSTALLERS);
+  // negative control: the walk follows imports as far as a module that wakes
+  const reached = [...sourcesFrom("src/fleet-auto-off.ts").keys()];
+  assert.ok(reached.includes("src/fleet-wake.ts"), "a module that wakes is seen when it is imported");
 });
 
 /** Every program in `sources` that starts a process, and every playbook they name: what the follow programs can reach. */

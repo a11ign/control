@@ -211,6 +211,30 @@ The board runs `fleet status --json` every hour. `boxAlerts` holds one entry per
 
 Real output, 2026-12-21 (installed on the agents host by `fleet-cli-agents-install.yml`, exit 0, 4.1 s): `boxAlerts` was empty. The first sweep ran at 01:10:18Z, and it saw a11y-worker-2 to 5 unreachable, so each is listed `unreachable` from 2026-12-22T01:10Z; no earlier time was recorded, and none is invented. a11y-worker-10 to 16 were first seen off the build at the same sweep and are listed `off-build` from 03:10Z the same day, if still off it. A box that has come back is absent.
 
+## The boxes in Grafana (A11-1061)
+
+The dashboard **The boxes** is `grafana/the-boxes.json`. A user timer on the agents host (`ansible/fleet-figures-schedule.yml`) runs `src/fleet-figures/push.ts` once a minute. It asks the control machine for `figures` and `errors`, and sends them to the store: figures to `tickets.monitoring.metrics` in the host file, error lines to the log door on the same host. The job service sends nothing, so a store that does not answer delays no job. Nothing calls a box for this and nothing wakes one.
+
+```bash
+cd ~/.atomaut/fleet-cli && node src/fleet-figures/push.ts --print   # what would be sent now; sends and writes nothing
+cat ~/.local/state/a11ign/fleet-figures.json                        # the last attempt and the last send the door accepted
+```
+
+| figure | what it is |
+|---|---|
+| `a11y_fleet_box_state{box,state}` | 1 for the box's state, 0 for the other four |
+| `a11y_fleet_jobs{state}` | page and case jobs `running` and `waiting` |
+| `a11y_fleet_captures_last_hour{reader,outcome}` | captures `done` and `failed`, by reader (`guidepup` or `own`) |
+| `a11y_fleet_capture_seconds_last_hour{reader,stat}` | `median` and `p90` of the captures that ended well; absent when there were none |
+| `a11y_fleet_box_silent_seconds{box}` | time since the last answer, only for a box that should be on |
+| `a11y_fleet_idle_boxes_while_jobs_wait`, `a11y_fleet_idle_while_jobs_wait_seconds` | boxes `idle` while a job waits, and for how long without a break (a gap of more than 5 minutes in the readings starts it again) |
+| `a11y_fleet_error_lines_waiting`, `a11y_fleet_error_lines_lost_total` | error lines kept for a later send, and lines dropped because the kept ones passed 5000 lines or 1 MB |
+| `a11y_fleet_service_up`, `a11y_fleet_source_read{source}` | the job service's heartbeat is under 30 s old; each record the figures were made from was read |
+
+A box is in the first state that applies: **capturing** (a capture is on it), **held** (another capture or maintain lease books it, which includes the freeze and a trial deploy), **off on purpose** (parked), **unreachable** (no answer for 10 minutes while it should be on, or the sweep saw it so), **idle**. A read lease books nothing. Silence is counted only across ticks of the idle power-off: a pause of more than 5 minutes starts it again, and a watch older than 15 minutes is not read. A box **should be on** when it is not parked and either a lease holds it or the idle power-off did not switch it off. So a box the power-off switched off reads `idle`, and one switched off by hand reads unreachable and then red.
+
+An error is one line, `error=<kind> box=<box> job=<id or none> reader=<guidepup|own|none>`, with the time of the error and `unit="a11y-box"`. Kinds: `capture-failed`, `capture-no-answer`, `capture-timed-out`, `capture-refused`, `foreign-window`, a capture record's own `fault`, `box-left-job`, `box-unreachable`, `update-failed`, `capture-server-restarted`, `reader-restarted`, `memory-low`, and, once a worker sends `recentErrors` on `/health`, `reader-crashed`, `reader-start-failed`, `browser-crashed`, `browser-start-failed`, `capture-server-crashed`, `disk-low`. A line carries no page address, page text, speech or error message.
+
 ## Where the results are
 
 `control:/var/lib/a11y-fleet-jobs/<job ID>/results/`, one record per page and pass (`<page>-<hash>.p<pass>.json`; for a job of cases, `<case id>.a<attempt>.json`, the shape `fleet_capture.mjs` writes: `{ capturedAt, worker, status, capture }`, naming the worker and never its address) and `manifest.json`: the pages, the label, the capture body, the freeze, the pinned versions from `deploy-pins.json`, each box with its worker code, Windows build, Edge and NVDA as its `/health` reported them when the job began, whether the boxes that captured agree on the fields that must match (`agreement`; recorded, it does not refuse the job), the boxes dropped and why, and every capture with its file, box, pass, status, times, and the `workerCode` and `captureProtocol` its own `capture.environment` named (`null` when it named none). `fleet job fetch` copies the directory to the agents host.

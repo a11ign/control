@@ -31,8 +31,6 @@ import { join, resolve } from "node:path";
 import { AgreementUsageError, agreementLines, agreementOfFetch } from "./agreement-of-fetch.ts";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
-import { controlPlaneInvocation } from "../control-plane-fleet.ts";
-import type { Invocation } from "../control-plane-fleet.ts";
 import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { parseCasesFile } from "./cases.ts";
 import { idleRefusal } from "./idle.ts";
@@ -42,7 +40,9 @@ import { parseTrialNvda, parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { statusCommand } from "../fleet-box-status/command.ts";
-import { CONTROL_TSX_LOADER, SERVICE_CHECKOUT } from "./paths.ts";
+import { controlPlaneTransport, controlPlaneTransportFor, loadFleetEnv, parseFleetEnv } from "./route.ts";
+import type { Transport } from "./route.ts";
+import type { Invocation } from "../control-plane-fleet.ts";
 import { REMOTE_EXIT } from "./remote.ts";
 import type { RecapturePayload, SubmitPayload } from "./remote.ts";
 import { JOB_ID } from "./store.ts";
@@ -51,18 +51,12 @@ import type { JobView } from "./view.ts";
 import type { DiffRow } from "./self-agreement.ts";
 import type { BoxRequest, Freeze } from "./types.ts";
 
+// Kept exported from here: the rest of the CLI's users import the route from it.
+export { controlPlaneTransport, loadFleetEnv, parseFleetEnv };
+export type { Transport };
+
 export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, CANCELLED: 3, TIMEOUT: 124 } as const;
 
-/** How the remote half is started. The default is the control plane's own route; a test hands over a local process. */
-export type Transport = (remoteArgs: string[]) => Invocation;
-
-const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
-
-/** A remote half on the control plane, run from a checkout there: the service's own for jobs (`src/fleet-jobs/remote.ts`) and facts (`src/fleet-facts/remote.ts`), `/root/control` for status. */
-const controlPlaneTransportFor = (remote: string, checkout: string = SERVICE_CHECKOUT): Transport => (args) => controlPlaneInvocation(
-  `cd ${checkout} && /usr/bin/node --import ${CONTROL_TSX_LOADER} ${remote} ${args.map(shellQuote).join(" ")}`);
-
-export const controlPlaneTransport: Transport = controlPlaneTransportFor("src/fleet-jobs/remote.ts");
 export const factsControlPlaneTransport: Transport = controlPlaneTransportFor("src/fleet-facts/remote.ts");
 /** `fleet status` compares the boxes with the manifest of `/root/control`, the tree the sweep runs from and the timers keep on `main`; the service's checkout moves only by its own play. */
 export const boxStatusControlPlaneTransport: Transport = controlPlaneTransportFor("src/fleet-box-status/remote.ts", CONTROL_PLANE_CHECKOUT_PATH);
@@ -527,26 +521,6 @@ export async function untarFrom(source: Invocation, dest: string): Promise<numbe
   });
   const codes = await Promise.all([ended(reader), ended(writer)]);
   return codes.find((code) => code !== 0) ?? 0;
-}
-
-/** The names `loadFleetEnv` takes from `~/.config/a11ign/fleet.env`: how this host reaches the control plane, and nothing else. */
-const FLEET_ENV_NAMES = ["A11Y_PVE_KEY", "A11Y_CONTROL_HOST", "A11Y_CONTROL_HOST_FILE"];
-
-/** `NAME=value` lines (an `export ` before the name, and quotes around the value, are allowed) for the names above. The file is read, never run. */
-export function parseFleetEnv(text: string): Record<string, string> {
-  const found: Record<string, string> = {};
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^\s*(?:export\s+)?([A-Z0-9_]+)=(.*?)\s*$/.exec(line);
-    if (match && FLEET_ENV_NAMES.includes(match[1]!)) found[match[1]!] = match[2]!.replace(/^(["'])(.*)\1$/, "$2");
-  }
-  return found;
-}
-
-/** Fill in how to reach the control plane from `~/.config/a11ign/fleet.env` where the environment does not already say. */
-export function loadFleetEnv(env: NodeJS.ProcessEnv = process.env, read: (path: string) => string = (path) => readFileSync(path, "utf8")): void {
-  let text: string;
-  try { text = read(join(env.HOME ?? "", ".config/a11ign/fleet.env")); } catch { return; }
-  for (const [name, value] of Object.entries(parseFleetEnv(text))) env[name] ??= value;
 }
 
 export const realDeps = (): Deps => ({

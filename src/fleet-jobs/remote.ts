@@ -31,6 +31,10 @@ import { parseTrialNvda, parseTrialSpec, trialOf } from "./trial.ts";
 import type { Trial } from "./trial.ts";
 import { exitWhenFlushed } from "./exit.ts";
 import { trialOfRelease } from "./trial-release.ts";
+import { errorsFrom, LOOKBACK_MS } from "../fleet-figures/errors.ts";
+import { figuresFrom } from "../fleet-figures/figures.ts";
+import { readInputs } from "../fleet-figures/read.ts";
+import type { Inputs } from "../fleet-figures/inputs.ts";
 import { CASE_STORE_VERSION, IDLE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
 import type { BoxRequest, CaseSpec, Freeze, GroupSpec, JobRequest, JobState, JobStateFile } from "./types.ts";
 
@@ -46,6 +50,8 @@ export type RemoteDeps = {
   stdin?: () => string;
   /** The lease ledger, for a queued job's place and `lease list`. Without one, a queued job shows no place. */
   ledger?: LeaseLedger;
+  /** What `figures` and `errors` are worked out from, with the errors since `since`. */
+  fleetRecords?: (now: number, since: number) => Inputs;
 };
 
 /** What `submit` reads on stdin, from the CLI. */
@@ -366,6 +372,23 @@ function leaseList(deps: RemoteDeps, now: number): RemoteResult {
   return ok({ at: new Date(now).toISOString(), leases: read.ledger.leases, queue });
 }
 
+/** `figures`: the fleet's figures now, from what the control plane already holds. Read-only, and no box is asked anything. */
+function figures(deps: RemoteDeps, now: number): RemoteResult {
+  if (!deps.fleetRecords) return refuse("no fleet records are configured");
+  return ok({ at: new Date(now).toISOString(), samples: figuresFrom(deps.fleetRecords(now, now - 60_000)) });
+}
+
+/** `errors --since <time>`: one entry for each error since then, never more than the lookback ago, and the records that could not be read. Read-only. */
+function errors(rest: string[], deps: RemoteDeps, now: number): RemoteResult {
+  const { values } = parseArgs({ args: rest, options: { since: { type: "string" } }, strict: true });
+  const since = Date.parse(values.since ?? "");
+  if (Number.isNaN(since)) return refuse("errors takes --since <time>");
+  if (!deps.fleetRecords) return refuse("no fleet records are configured");
+  const inputs = deps.fleetRecords(now, Math.max(since, now - LOOKBACK_MS));
+  const unread = Object.entries(inputs.sources).flatMap(([source, read]) => (read ? [] : [source]));
+  return ok({ at: new Date(now).toISOString(), errors: errorsFrom(inputs, since), unread });
+}
+
 const STATES: JobState[] = ["queued", "running", "done", "failed", "cancelled"];
 
 type Handler = (rest: string[], deps: RemoteDeps, now: number) => RemoteResult;
@@ -389,13 +412,15 @@ const COMMANDS: Record<string, Handler> = {
   recapture: (_rest, deps) => recapture({ ...deps, now: deps.now ?? Date.now }),
   list: listCommand,
   "lease-list": (_rest, deps, now) => leaseList(deps, now),
+  figures: (_rest, deps, now) => figures(deps, now),
+  errors,
 };
 
 /** One remote command. PURE of process state: the store, the clock and stdin are handed in. */
 export function remote(argv: string[], deps: RemoteDeps): RemoteResult {
   const [command, ...rest] = argv;
   const handler = Object.hasOwn(COMMANDS, command ?? "") ? COMMANDS[command!]! : null;
-  if (!handler) return refuse("usage: remote.ts submit|recapture|status <id>|diff <id> [--page url]|cancel <id>|list [--label k] [--state s] [--limit n]|lease-list|tar <id>");
+  if (!handler) return refuse("usage: remote.ts submit|recapture|status <id>|diff <id> [--page url]|cancel <id>|list [--label k] [--state s] [--limit n]|lease-list|figures|errors --since <time>|tar <id>");
   try {
     return handler(rest, deps, (deps.now ?? Date.now)());
   } catch (error) {
@@ -439,12 +464,15 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const store = new JobStore(storeDirFromEnv());
   const argv = process.argv.slice(2);
   if (argv[0] === "tar") process.exit(tarResults(store, argv[1] ?? ""));
-  const known = (): string[] => {
+  const boxes = () => {
     const { workers, refusal } = readControlPlaneFleet();
     if (refusal !== null) throw new Error(refusal);
-    return workers.map((w) => w.name);
+    return workers;
   };
-  const ledger = new LeaseLedger(ledgerPathIn(ledgerDirFromEnv()));
+  const known = (): string[] => boxes().map((w) => w.name);
+  const ledgerPath = ledgerPathIn(ledgerDirFromEnv());
+  const ledger = new LeaseLedger(ledgerPath);
+  const fleetRecords = (now: number, since: number): Inputs => readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes });
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
   if (argv[0] === "submit") {
     try { input = await withResolvedTrial(input); } catch (error) {
@@ -452,7 +480,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       await exitWhenFlushed(REMOTE_EXIT.REFUSED);
     }
   }
-  const result = remote(argv, { store, known, ledger, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
+  const result = remote(argv, { store, known, ledger, fleetRecords, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   await exitWhenFlushed(result.code);
