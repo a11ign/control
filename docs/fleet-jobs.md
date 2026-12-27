@@ -19,7 +19,7 @@ pnpm run fleet -- job list --label A11-243
 
 ### A job starts on the boxes that are free (A11-1065)
 
-A **flexible job** is a page job (a trial job too) that names two or more boxes or asks for a count of two or more. It starts as soon as **one** of them is free, and takes each other box when that box comes free. It is not one with `--all-at-once`, `--every-box`, `--each-box`, `--idle-before`, cases or a facts read: those start as before, when they have every box. `--all-at-once` is refused beside `--boxes ready`, which names no number to wait for. `ready` starts on what is ready and takes no box later.
+A **flexible job** is a page job (a trial job too) that names two or more boxes or asks for a count of two or more. It starts as soon as **one** of them is free, and takes each other box when that box comes free. It is not one with `--all-at-once`, `--every-box`, `--each-box`, `--idle-before`, cases or a facts read: those start as before, when they have every box. `--all-at-once` is refused beside `--boxes ready`, which names no number to wait for. `--all-at-once` is about booking the boxes together, as jobs did before: a named box that does not wake is still left out (`--every-box` fails the job instead), and a count starts on what it can get when no other job holds a box. `ready` starts on what is ready and takes no box later.
 
 - **A joining box** is woken and checked as at a start. It takes unsent pages from the box with the most, until the two differ by at most one, and never a second pass of a page it has. A page already sent does not move. A box that joins parked, drifting, on trial, failing the trial check or not waking is in `dropped` with its reason, and the job no longer waits for it. `manifest.json` gives a box that joined a `joinedAt`, and its versions are those read then.
 - **Two passes of a page never share a box**, which is what makes the self-agreement report a comparison: the gate itself does not check which box a pass came from. A two-pass job with one box captures pass 1 and holds pass 2 back as **unplaced captures** until another box joins. Only when no other box can come (each was had or dropped, or a count job found none it could use for 2 h while nothing held one and it had nothing to send) do two passes share a box, with a line in `notes`. **So pass 2 can run long after pass 1**: a measurement that needs them close together is submitted with `--all-at-once`.
@@ -36,6 +36,17 @@ queued on 0 of 10 boxes, place 3 of 9; waits for a11y-worker-15, held by fleet-j
 queued on 0 of 10 boxes, place 1 of 1; its boxes are being woken and checked
 submitted, but its state could not be read: <reason>; ask with fleet job status <id>
 ```
+
+**Idle boxes.** `job list` keeps its rows and, when boxes are idle while jobs wait, adds on stderr which and why (`--json` on stdout is the same list). An idle box is one in the inventory under no `capture` or `maintain` lease; a running job that still wants boxes counts as waiting. It asks no box anything, so a box that is busy or warming is not told apart from a ready one:
+
+```
+9 boxes are idle while 1 job waits: a11y-worker-6, ...
+fj-... (A11-1052) needs all 10 of its boxes at once and waits for a11y-worker-15, held by fleet-jobs:fj-...
+1 box is idle and no waiting job can use it: a11y-worker-9 (the waiting jobs name other boxes)
+a11y-worker-9 is idle and out of capture: <why it is parked, off the manifest or on a trial>
+```
+
+A job that is **first in line** for an idle box and has not taken it is named as such: the service wakes and checks a box before it takes it. With no idle box or no job waiting, `list` adds nothing. A ledger, inventory, drift or trial record that cannot be read is said in one line, and the jobs are still listed.
 
 `job status` of a running job that waits adds `waits for: <boxes>, held by <holders>`, and `30 captures wait for another box` while some are unplaced (`--json`: `awaiting`, `null` when it waits for none, and `unplaced`). Its estimated finish is then unknown.
 

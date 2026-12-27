@@ -1,5 +1,5 @@
 import { StepFailure, messageOf } from "./failure.ts";
-import { gitDirOf, gitIn, positionOf } from "./git.ts";
+import { gitCommonDirOf, gitIn, positionOf } from "./git.ts";
 import type { Git } from "./git.ts";
 import { takeCheckoutLock } from "./lock.ts";
 import { readState, writeState } from "./state.ts";
@@ -27,7 +27,8 @@ export type Attempt = {
 /** Do `work` on a copy under its lock, write its state file, say what happened, and return the exit code: 0 when it is current or waiting, 1 otherwise. */
 export function runRecorded(copy: Copy, work: (attempt: Attempt) => Outcome, { lockWaitSeconds }: { lockWaitSeconds?: number } = {}): number {
   const git = gitIn(copy.checkout);
-  const gitDir = gitDirOf(git);
+  // The common one: a version folder has a git directory of its own, and the lock and the staging folder are one for all of them.
+  const gitDir = gitCommonDirOf(git);
   const lock = takeCheckoutLock(gitDir, lockWaitSeconds);
   if (!lock) return complain(copy, "another follow holds the lock, checkout left alone");
   try {

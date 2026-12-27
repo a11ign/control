@@ -27,6 +27,8 @@ export function gitIn(checkout: string): Git {
 }
 
 export const gitDirOf = (git: Git): string => git.read("rev-parse", "--absolute-git-dir").trim();
+/** The git directory every worktree of one repository shares; an ordinary checkout's own `.git`. */
+export const gitCommonDirOf = (git: Git): string => git.read("rev-parse", "--path-format=absolute", "--git-common-dir").trim();
 
 /** Fetch `main`, unless a fetch ran within `unlessWithinMs`: auto-off's own guard fetches every minute, and its tick runs every ten seconds. */
 export function fetchMain(git: Git, { unlessWithinMs }: { unlessWithinMs: number }): void {

@@ -65,7 +65,7 @@ export function makeSandbox() {
   const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: at("home"), A11Y_CHECKOUT_FOLLOW_DIR: stateDir };
   const FOLLOW = [join(checkout, "src/checkout-follow/follow.ts")];
   return {
-    root, origin, checkout, commit, git, installs, plays, playbook, havePackages, env,
+    root, origin, checkout, commit, git, program, installs, plays, playbook, havePackages, env,
     /** Run the program the way a unit does: its own process, from the checkout it moves. */
     follow: () => { const { status, stdout, stderr } = spawnSync(process.execPath, FOLLOW, { cwd: root, encoding: "utf8", env }); return { status, stdout, stderr }; },
     followInBackground: () => new Promise<number | null>((ended) => { spawn(process.execPath, FOLLOW, { cwd: root, env, stdio: "ignore" }).on("close", ended); }),

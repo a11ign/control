@@ -1,9 +1,9 @@
 [Unit]
-# KEEPS THE AGENTS HOST'S `fleet` COMMAND ON `main` -- A11-839. A USER unit of the agents host, not of the control machine. Its checkout moved only when somebody ran
-# `fleet-cli-agents-install.yml`. The program runs that play, when the checkout is behind `main` and the job service has no queued or running job. The play installs
-# control's own packages from the lockfile, and puts the old commit back when the new one fails its read-back. It reaches no fleet box.
+# KEEPS THE AGENTS HOST'S `fleet` COMMAND ON `main` -- A11-839, A11-1068. A USER unit of the agents host, not of the control machine. Its checkout moved only when somebody
+# ran `fleet-cli-agents-install.yml`. The program runs that play when the command is behind `main`, whether or not a job is queued or running: the play builds each version
+# in a folder of its own, installs control's own packages there from the lockfile, proves it, and switches a link to it. It reaches no fleet box.
 # Installed by `fleet-cli-follow-schedule.yml`.
-Description=a11ign: bring the fleet command's checkout to main when no fleet job is queued or running
+Description=a11ign: bring the fleet command to main, in a folder of its own
 
 [Service]
 Type=oneshot

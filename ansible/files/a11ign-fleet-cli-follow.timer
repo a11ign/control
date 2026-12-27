@@ -1,10 +1,10 @@
 [Unit]
-# A11-839: ASKS EVERY 15 MINUTES WHETHER THE `fleet` COMMAND'S CHECKOUT IS BEHIND `main`.
-Description=a11ign: ask every 15 minutes whether the fleet command's checkout is behind main
+# A11-839, A11-1068: ASKS EVERY 5 MINUTES WHETHER THE `fleet` COMMAND IS BEHIND `main`.
+Description=a11ign: ask every 5 minutes whether the fleet command is behind main
 
 [Timer]
-# At :14, :29, :44 and :59, three minutes after the job service's own update, so that the service is usually the first of the two to move.
-OnCalendar=*-*-* *:14/15:00
+# At :04 and every 5 minutes after it, so that a merge is live well within the 30 minutes A11-1068 asks.
+OnCalendar=*-*-* *:04/5:00
 Persistent=true
 AccuracySec=1min
 Unit=a11ign-fleet-cli-follow.service

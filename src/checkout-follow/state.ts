@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Step } from "./failure.ts";
 
-/** `since`: when this copy began to fail. `at`: the last attempt that failed. `commit`: the one whose packages could not be put in place, when that is what failed. */
+/** `since`: when this copy began to fail. `at`: the last attempt that failed. `commit`: the one whose packages could not be put in place, or, for a copy behind a link, whose play failed. */
 export type Failure = { since: string; at: string; step: Step; reason: string; commit: string | null };
 
 /** What a copy's updater last found, one file for each copy. `head` and `target` are null when git could not say. */
