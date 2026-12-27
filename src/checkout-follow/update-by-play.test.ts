@@ -44,18 +44,22 @@ const COPIES = [
   },
 ];
 
+/** Update a copy as its unit does, in a process of its own, with these jobs read as queued or running. */
+function updateInOwnProcess(box: Sandbox, copy: (typeof COPIES)[number], active: string[]) {
+  const program = `const { updateByPlay } = await import(${JSON.stringify(new URL("./update-by-play.ts", import.meta.url).href)});
+    const { ${copy.make.name} } = await import(${JSON.stringify(new URL(`./${copy.name}.ts`, import.meta.url).href)});
+    updateByPlay(${copy.make.name}({ checkout: ${JSON.stringify(box.checkout)}, statePath: ${JSON.stringify(box.statePath(copy.state))}, readJobs: () => (${JSON.stringify({ active })}) }));`;
+  return spawnSync(process.execPath, ["--input-type=module", "-e", program], { env: box.env, cwd: box.root, encoding: "utf8" });
+}
+
 for (const copy of COPIES) {
   const update = (box: Sandbox, readJobs: () => JobsReading): number =>
     withEnvOf(box, () => updateByPlay(copy.make({ checkout: box.checkout, statePath: box.statePath(copy.state), readJobs })));
 
-  test(`${copy.name}: behind main, it runs no play while a job is queued, running or unreadable, and runs it once when there is none`, (t) => inSandbox((box) => {
+  test(`${copy.name}: behind main, it runs no play while a job is queued, running or unreadable, and runs it once when there is none`, () => inSandbox((box) => {
     const old = box.head();
     const next = box.commit(box.origin, { "pnpm-lock.yaml": lockfile(2), "ansible/play.yml": "new\n" });
-    const said = t.mock.method(process.stdout, "write", () => true);
     assert.equal(update(box, () => copy.reads.queued(box)), 0, "waiting is not a failure");
-    const words = said.mock.calls.map((call) => String(call.arguments[0])).join("");
-    said.mock.restore();
-    assert.match(words, new RegExp(`a job is queued or running \\(${NEXT_ID}\\), checkout left alone`));
     assert.equal(update(box, () => copy.reads.running(box)), 0);
     assert.deepEqual(box.calls("ansible-playbook"), []);
     assert.deepEqual([box.head(), box.state(copy.state).failure, box.state(copy.state).target], [old, null, next]);
@@ -76,6 +80,14 @@ for (const copy of COPIES) {
 
     assert.equal(update(box, () => { throw new Error("a current copy asks about no job"); }), 0);
     assert.equal(box.calls("ansible-playbook").length, 1);
+  }));
+
+  // Its line is read from a process of its own: CI's runner gives a test no way to stand in for `process.stdout`.
+  test(`${copy.name}: while it waits for a job, it says which one`, () => inSandbox((box) => {
+    box.commit(box.origin, { "other.txt": "x" });
+    const run = updateInOwnProcess(box, copy, [NEXT_ID]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, new RegExp(`a job is queued or running \\(${NEXT_ID}\\), checkout left alone`));
   }));
 
   test(`${copy.name}: a play that fails after it moved the tree is recorded, and is run again from the commit it started from until it succeeds`, () => inSandbox((box) => {
@@ -102,10 +114,7 @@ for (const copy of COPIES) {
     const old = box.head();
     const next = box.commit(box.origin, { "other.txt": "x" });
     box.playbook({ killsItsCaller: true });
-    const program = `const { updateByPlay } = await import(${JSON.stringify(new URL("./update-by-play.ts", import.meta.url).href)});
-      const { ${copy.make.name} } = await import(${JSON.stringify(new URL(`./${copy.name}.ts`, import.meta.url).href)});
-      updateByPlay(${copy.make.name}({ checkout: ${JSON.stringify(box.checkout)}, statePath: ${JSON.stringify(box.statePath(copy.state))}, readJobs: () => ({ active: [] }) }));`;
-    assert.equal(spawnSync(process.execPath, ["--input-type=module", "-e", program], { env: box.env, cwd: box.root }).signal, "SIGKILL");
+    assert.equal(updateInOwnProcess(box, copy, []).signal, "SIGKILL");
     assert.equal(box.head(), next, "the tree had moved");
     box.playbook();
     assert.equal(update(box, () => copy.reads.none(box)), 0);
