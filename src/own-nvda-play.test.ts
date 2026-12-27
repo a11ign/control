@@ -469,6 +469,7 @@ playTest("a worker that became busy after the first check, or that does not answ
       assert.notEqual(refused.status, 0, JSON.stringify(second));
       assert.match(refused.output, /box-a is busy, or does not answer \/health\. It was not rebooted, and nothing was deleted/);
       assert.equal(fleet.reboots().length, 0, JSON.stringify(second));
+      assert.equal(fleet.workerStarts(), 0, "nothing of ours was ended, so there is no worker to restart");
       assert.deepEqual(installedFiles(fleet.installed), BUILD);
     }
   });
@@ -516,6 +517,23 @@ playTest("a box that fails before its reboot stops the others, and every worker 
     assert.equal(fleet.reboots().length, 0);
     assert.equal(fleet.workerStarts(), 2);
   });
+}, { boxes: 3 });
+
+playTest("a box with nothing held, already restarted, is not restarted again when another box fails", async (fleet) => {
+  assert.equal((await fleet.run(...TWO_BOXES)).status, 0);
+  const running = await Promise.all(["a", "b"].map((name) => runFromInstall(fleet.installedOn(name))));
+  try {
+    await withHeldFile(fleet, async () => {
+      // Two first checks, the wait after box-b's restart, then box-a's check before its reboot.
+      fleet.healthAnswers({}, {}, {}, { busy: true });
+      const failed = await fleet.run(...TWO_BOXES, ...ABSENT);
+      assert.match(failed.output, /box-a is busy, or does not answer/);
+      // box-b once, when it was found free, and box-a once, after its refusal.
+      assert.equal(fleet.workerStarts(), 2);
+    });
+  } finally {
+    for (const nvda of running) nvda.kill();
+  }
 }, { boxes: 3 });
 
 playTest("a worker that is still busy after the refusal is not restarted either", async (fleet) => {
