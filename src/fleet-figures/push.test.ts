@@ -186,7 +186,8 @@ test("a control plane that does not answer ends at the limit, and the sender's o
   const metrics = await door();
   const run = setup(metrics.url, metrics.url, { hang: true });
   assert.equal(await push({ ...run.deps, readTimeoutMs: 400 }), 1);
-  assert.match(run.said.join(), /reading the figures: no answer in 0.4s; reading the errors: no answer/);
+  // The two reads run at once, so either can be told first.
+  for (const read of ["figures", "errors"]) assert.match(run.said.join(), new RegExp(`reading the ${read}: no answer in 0.4s`));
   assert.deepEqual(Object.keys(sentValues(metrics)), ["a11y_fleet_error_lines_lost_total", "a11y_fleet_error_lines_waiting"]);
   await metrics.close();
 });
