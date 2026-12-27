@@ -331,3 +331,11 @@ test("with no job waiting the pure function says nothing, and unreadable trial r
   assert.deepEqual(idleFleetOf([{ name: "w2" }], { w2: "x" }, { records: [record] }), { boxes: [{ name: "w2" }], drifting: { w2: "x" }, trials: [record] });
   t.done();
 });
+
+test("boxes passed over for the same reason share one line, in number order", () => {
+  const t = rig({}, ["w10", "w4", "w3", "w2"]);
+  t.queue(named("w4"), { allAtOnce: true });
+  t.hold(["w4"]);
+  assert.deepEqual(t.lines(), ["3 boxes are idle and no waiting job can use them: w2, w3, w10 (the waiting jobs name other boxes)"]);
+  t.done();
+});
