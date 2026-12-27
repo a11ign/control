@@ -24,6 +24,7 @@
 
 - name: Reboot
   # The reboot's timings, and the wait below, are `verify-code.yml`'s.
+  throttle: 1
   timeout: 900
   ansible.windows.win_reboot:
     reboot_timeout: 600
