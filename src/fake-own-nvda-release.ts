@@ -19,6 +19,8 @@ const asked = { args: process.argv.slice(2), stdin: process.argv.includes("--lis
 appendFileSync(new URL("../asked.log", import.meta.url), JSON.stringify(asked) + "\\n");
 process.stderr.write("(node) a warning\\n");
 if (answer.cannot) {
+  // A line on stdout too: the exit status is what says there is no answer.
+  process.stdout.write("{}\\n");
   process.stderr.write("own-nvda-build: " + answer.cannot + "\\n");
   process.exit(1);
 }
