@@ -1,0 +1,44 @@
+---
+# Ask the worker release ON THE BOX what it makes of our NVDA (A11-1060), by running its `dist/own-nvda-build.mjs`. The rule is the release's; control holds none.
+#
+# With `own_nvda_build_list` defined, the checker judges those lines of a build's file list (`--list`); without it, the install on the box.
+# It sets `own_nvda_release` (the installed version) and `own_nvda_verdict` (the checker's answer), which is none where the release has no checker, as every
+# release before the one that added it: that box is warned here. A checker that cannot answer fails the box with its own words.
+- name: Ask the worker release on the box about our NVDA
+  ansible.windows.win_powershell:
+    parameters:
+      Package: "{{ a11y_repo_path }}/node_modules/@a11ign/screenreader-worker"
+      OfList: "{{ own_nvda_build_list is defined }}"
+      List: "{{ own_nvda_build_list | default([]) }}"
+    script: |
+      param($Package, $OfList, $List)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $manifest = Join-Path $Package 'package.json'
+      $release = 'unknown'
+      if (Test-Path -LiteralPath $manifest) { $release = (Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).version }
+      $checker = Join-Path $Package 'dist/own-nvda-build.mjs'
+      if (-not (Test-Path -LiteralPath $checker)) { return [ordered]@{ release = $release; answer = $null } }
+      # A line on a native command's stderr is an error record, which `Stop` would throw on before the exit code is read.
+      $ErrorActionPreference = 'Continue'
+      $said = @(if ([Convert]::ToBoolean($OfList)) { ($List -join "`n") | & node $checker --list 2>&1 } else { & node $checker 2>&1 })
+      $exit = $LASTEXITCODE
+      $ErrorActionPreference = 'Stop'
+      $errors = @($said | Where-Object { $_ -is [Management.Automation.ErrorRecord] })
+      $answer = @($said | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) | Select-Object -Last 1
+      if ($exit -ne 0 -or -not $answer) { throw "$checker gave no answer (exit $exit): $($errors -join ' ')" }
+      [ordered]@{ release = $release; answer = [string]$answer }
+  register: own_nvda_asked
+
+- name: Read the answer
+  vars:
+    own_nvda_said: "{{ own_nvda_asked.output | first }}"
+  ansible.builtin.set_fact:
+    own_nvda_release: "{{ own_nvda_said.release }}"
+    own_nvda_verdict: "{{ none if own_nvda_said.answer is none else own_nvda_said.answer | from_json }}"
+
+- name: Say that the release on the box does not say which build it needs
+  when: own_nvda_verdict is none
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ inventory_hostname }}: worker release {{ own_nvda_release }} does not say which build of our NVDA it needs, so none was checked.

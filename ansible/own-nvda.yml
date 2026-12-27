@@ -12,6 +12,9 @@
 # IT MAY REBOOT A BOX (A11-1022): before it replaces or removes an install, a file of it that another process still holds is freed with a reboot, one box
 # at a time (`tasks/own-nvda-reboot.yml`).
 #
+# IT REFUSES A BUILD THE WORKER ON THE BOX WOULD REFUSE (A11-1060), by asking that release, before anything is changed. A build named by the `-e` override
+# goes on with a warning: `-e '{"own_nvda_pin": {...}}'` with the fields of `files/own-nvda.json`, or `-e @<a file holding that>`.
+#
 # IT REFUSES THE WHOLE FLEET: `--limit` is required and must leave at least one worker out. Our NVDA is on trial until the timed comparison passes.
 #
 # WHAT IT INSTALLS is one build, pinned by hash in `files/own-nvda.json`. The build is a workflow artifact and the control plane holds no GitHub token, so a
@@ -106,6 +109,37 @@
                 ssh root@<control plane> mkdir -p {{ own_nvda_archive_dir }}
                 gh run download {{ own_nvda_pin.runId }} --repo {{ own_nvda_pin.repository }} --name {{ own_nvda_pin.artifact }} --dir .
                 scp {{ own_nvda_pin.archive }} {{ own_nvda_pin.fileList }} root@<control plane>:{{ own_nvda_archive_dir }}/
+
+    # Before anything is written to the box or our NVDA is ended. `any_errors_fatal` then leaves every box as it was.
+    - name: Refuse a build that the worker on the box would refuse
+      when: own_nvda_state == 'present'
+      block:
+        - name: Ask about the build's add-on
+          ansible.builtin.include_tasks: tasks/ask-own-nvda.yml
+          vars:
+            # The add-on's lines only, not copied to the box: the list of the build already there stays.
+            own_nvda_build_list: "{{ lookup('ansible.builtin.file', own_nvda_file_list).splitlines() | select('search', '  userConfig/addons/nvdaSpeechStream/') }}"
+
+        - name: Judge the build against the release on the box
+          when: own_nvda_verdict is not none
+          vars:
+            own_nvda_named: >-
+              {{ inventory_hostname }}: the build to install is {{ own_nvda_verdict.found }}, and worker release
+              {{ own_nvda_release }} there needs {{ own_nvda_verdict.needed }}
+            # `-e` on `own_nvda_pin` names another build than the file's: the operator asked for that one by name.
+            own_nvda_overridden: "{{ own_nvda_pin != (lookup('ansible.builtin.file', playbook_dir ~ '/files/own-nvda.json') | from_json) }}"
+          block:
+            - name: The worker on the box takes the build, or the build was named by hand
+              ansible.builtin.assert:
+                that: own_nvda_verdict.accepted or own_nvda_overridden
+                fail_msg: >-
+                  {{ own_nvda_named }}. Nothing was changed. To install it all the same, name it with the `-e` override of `own_nvda_pin`.
+                quiet: true
+
+            - name: Say that a build the worker refuses goes on because it was named
+              when: not own_nvda_verdict.accepted
+              ansible.builtin.debug:
+                msg: "WARNING: {{ own_nvda_named }}. It is installed because -e own_nvda_pin names it."
 
     - name: Where it goes on the box
       ansible.windows.win_powershell:
