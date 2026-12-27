@@ -83,3 +83,21 @@ test("a read lease does not delay anyone's estimate, and a stale entry is not in
 test("a waiter that is not queued has no estimate", () => {
   assert.equal(estimate(ledger([], []), "nobody").estimatedStart, null);
 });
+
+// ---- partial waiters (A11-1065)
+
+const partial = (id: string, want: Want, enqueuedAt: number, cannotUse?: string[]): Waiter => ({ ...waiter(id, want, enqueuedAt), partial: true, ...(cannotUse ? { cannotUse } : {}) });
+
+test("a partial waiter starts when the first of its boxes is free", () => {
+  const l = ledger([lease("a", ["w1"], NOW + 8 * MIN), lease("b", ["w2"], NOW + 3 * MIN)], [partial("p", { named: ["w1", "w2"] }, 1)]);
+  assert.equal(estimate(l, "p").estimatedStart, NOW + 3 * MIN);
+  const count = ledger([lease("a", ["w1", "w2", "w3"], NOW + 8 * MIN)], [partial("p", { count: 4 }, 1)]);
+  assert.equal(estimate(count, "p").estimatedStart, NOW);
+  assert.equal(estimate(ledger(count.leases, [partial("p", { count: 4 }, 1, ["w4"])]), "p").estimatedStart, NOW + 8 * MIN, "the free box is one it cannot use");
+});
+
+test("a partial waiter holds each box from the time it comes free until it is done, and not one that comes free later", () => {
+  const behind = (end: number) => ledger([lease("a", ["w2"], end)], [partial("p", { named: ["w1", "w2"] }, 1), waiter("next", { named: ["w2"] }, 2)]);
+  assert.equal(estimate(behind(NOW + 4 * MIN), "next").estimatedStart, NOW + 10 * MIN, "taken when it comes free, and held until the job is done");
+  assert.equal(estimate(behind(NOW + 30 * MIN), "next").estimatedStart, NOW + 30 * MIN, "still busy when the job is done");
+});

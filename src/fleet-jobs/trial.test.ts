@@ -139,7 +139,7 @@ test("a submit with a trial takes names, a count or `ready`, and needs a release
 test("fleet capture submit --trial sends the spec and the named boxes, and accepts a count or `ready` as well (A11-731)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "trial-cli-"));
   const sentFile = join(dir, "sent.json");
-  const transport: Transport = () => ({ file: process.execPath, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(sentFile)}, require("fs").readFileSync(0, "utf8")); process.stdout.write('{"id":"fj-x"}')`] });
+  const transport: Transport = () => ({ file: process.execPath, args: ["-e", `const sent = require("fs").readFileSync(0, "utf8"); if (sent) require("fs").writeFileSync(${JSON.stringify(sentFile)}, sent); process.stdout.write('{"id":"fj-x"}')`] });
   const run = async (args: string[]) => {
     const err: string[] = [];
     const code = await cliMain(["capture", "submit", "--pages", "https://x.test/a", "--label", "A11-673", "--passes", "2", ...args],
@@ -216,7 +216,7 @@ test("A11-813: withResolvedTrial moves --trial-nvda into the resolved trial, and
 test("A11-813: fleet capture submit sends --trial-nvda with its trial, and refuses it alone, malformed or beside --cases", async () => {
   const dir = mkdtempSync(join(tmpdir(), "trial-nvda-cli-"));
   const sentFile = join(dir, "sent.json");
-  const transport: Transport = () => ({ file: process.execPath, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(sentFile)}, require("fs").readFileSync(0, "utf8")); process.stdout.write('{"id":"fj-x"}')`] });
+  const transport: Transport = () => ({ file: process.execPath, args: ["-e", `const sent = require("fs").readFileSync(0, "utf8"); if (sent) require("fs").writeFileSync(${JSON.stringify(sentFile)}, sent); process.stdout.write('{"id":"fj-x"}')`] });
   const run = async (args: string[]) => {
     const err: string[] = [];
     const code = await cliMain(["capture", "submit", "--label", "A11-813", "--boxes", "w2,w3", ...args],

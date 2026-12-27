@@ -100,6 +100,8 @@ export function buildManifest({ request, state, pins, selfAgreement = { selfAgre
         edge: environment.browserVersion ?? null,
         nvda: environment.screenReaderVersion ?? null,
         read: reading !== null && reading !== undefined,
+        // For a box that joined a running job (A11-1065): its versions are those read then.
+        ...(state.joinedAt?.[name] ? { joinedAt: state.joinedAt[name] } : {}),
         // A case job's records are stamped by the client from the whole environment, so it is kept whole, beside the fields above.
         ...(cases ? { environment: reading?.environment ?? null } : {}),
       };

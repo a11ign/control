@@ -5,7 +5,7 @@ import type { LeaseLedger } from "../fleet-leases/ledger.ts";
 import type { Waiter } from "../fleet-leases/types.ts";
 import { holderOf } from "./claims.ts";
 import type { JobStore } from "./store.ts";
-import { FACTS_PAGE, captureCount, isFactsJob } from "./types.ts";
+import { FACTS_PAGE, askedBoxes, captureCount, isFactsJob } from "./types.ts";
 import type { QueueView } from "./view.ts";
 
 /**
@@ -45,7 +45,8 @@ export function durationOf(store: JobStore, mean: number | null): (waiter: Waite
     if (isFactsJob(request.value)) return `${waiter.holder} is a facts job, whose length is not estimated`;
     if (mean === null) return "no capture has completed yet, so how long a job holds its boxes is not known";
     const count = captureCount(request.value);
-    const boxes = "named" in waiter.want ? waiter.want.named.length : "count" in waiter.want ? waiter.want.count : null;
+    // A partial waiter's `want` shrinks as boxes join, and it works on all it asked for.
+    const boxes = waiter.partial ? askedBoxes(request.value.boxes) : "named" in waiter.want ? waiter.want.named.length : "count" in waiter.want ? waiter.want.count : null;
     const idleMs = (request.value.idleBefore ?? 0) * 60_000;
     return boxes === null ? `${waiter.holder} asks for every ready box, so how long it holds them is not known` : idleMs + Math.ceil(count / boxes) * mean;
   };
@@ -67,8 +68,11 @@ export function queueViewOf(deps: QueueDeps, jobId: string): QueueView | null {
   const place = placeOf(read.ledger, jobId);
   if (!place) return null;
   const estimate = estimateFor(deps, jobId);
+  const { excluded, waitingOn } = availability(read.ledger, jobId);
+  const want = read.ledger.queue.find((w) => w.id === jobId)!.want;
   return {
+    heldBoxes: "named" in want ? want.named.filter((box) => excluded[box]) : [],
     ...place, estimatedStart: estimate.estimatedStart === null ? null : new Date(estimate.estimatedStart).toISOString(), estimateReason: estimate.reason,
-    waitingOn: availability(read.ledger, jobId).waitingOn,
+    waitingOn,
   };
 }

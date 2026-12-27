@@ -3,7 +3,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { availability, compatible, liveOf, mayTake, mayTakeNow, placeOf } from "./grant.ts";
+import { availability, compatible, liveOf, mayTake, mayTakeNow, placeOf, queuedFor } from "./grant.ts";
 import { LEDGER_VERSION } from "./types.ts";
 import type { Lease, LeaseKind, Ledger, Waiter, Want } from "./types.ts";
 
@@ -118,4 +118,62 @@ test("respectQueue leaves alone a box a named waiter wants, and every box while 
   const count = ledger([], [waiter("c", { count: 1 }, 1)]);
   assert.equal(mayTakeNow(count, "maintain", ["w2"], { respectQueue: true }).taken, false);
   assert.equal(mayTakeNow(count, "maintain", ["w2"]).taken, true, "a take that does not respect the queue ignores it (a resume)");
+});
+
+// ---- partial waiters (A11-1065)
+
+test("a partial named waiter is served when one of its boxes is free, and takes some of them", () => {
+  const l = ledger([lease("c", "capture", ["w2"])], [waiter("p", { named: ["w1", "w2"] }, 1, { partial: true })]);
+  assert.equal(availability(l, "p").grantable, true);
+  assert.equal(mayTake(l, "p", ["w1"]).taken, true);
+  assert.equal(mayTake(l, "p", ["w2"]).taken, false, "a held box");
+  assert.equal(mayTake(l, "p", ["w3"]).taken, false, "a box it did not name");
+  assert.equal(mayTake(l, "p", []).taken, false);
+  const none = ledger([lease("c", "capture", ["w1", "w2"])], [waiter("p", { named: ["w1", "w2"] }, 1, { partial: true })]);
+  assert.equal(availability(none, "p").grantable, false);
+});
+
+test("an earlier partial waiter reserves the boxes it names, held or not", () => {
+  const l = ledger([], [waiter("p", { named: ["w1", "w2"] }, 1, { partial: true }), waiter("one", { named: ["w1"] }, 2), waiter("other", { named: ["w3"] }, 3)]);
+  assert.equal(availability(l, "one").grantable, false);
+  assert.equal(availability(l, "other").grantable, true, "it holds no line");
+});
+
+test("an earlier partial count waiter reserves every box but those it cannot use", () => {
+  const l = ledger([], [waiter("p", { count: 3 }, 1, { partial: true, cannotUse: ["w9"] }), waiter("good", { named: ["w1"] }, 2), waiter("bad", { named: ["w9"] }, 3), waiter("any", { count: 1 }, 4)]);
+  const good = availability(l, "good");
+  assert.equal(good.grantable, false);
+  assert.match(good.reason ?? "", /w1 is held by h:p/);
+  assert.equal(availability(l, "bad").grantable, true);
+  assert.equal(mayTake(l, "bad", ["w9"]).taken, true);
+  const behind = ledger([], [waiter("p", { count: 3 }, 1, { partial: true, cannotUse: ["w9"] }), waiter("any", { count: 1 }, 4)]);
+  const any = availability(behind, "any");
+  assert.deepEqual([any.grantable, any.only], [true, ["w9"]]);
+  assert.equal(mayTake(behind, "any", ["w1"]).taken, false);
+  assert.equal(mayTake(behind, "any", ["w9"]).taken, true);
+  const full = ledger([], [waiter("p", { count: 3 }, 1, { partial: true }), waiter("any", { count: 1 }, 2)]);
+  assert.equal(availability(full, "any").grantable, false, "it can use any box, so nothing is left");
+});
+
+test("only the boxes every partial count waiter ahead cannot use are left for those behind", () => {
+  const l = ledger([], [waiter("p", { count: 3 }, 1, { partial: true, cannotUse: ["w8", "w9"] }), waiter("q", { count: 2 }, 2, { partial: true, cannotUse: ["w9"] }), waiter("last", { count: 1 }, 3)]);
+  assert.deepEqual(availability(l, "last").only, ["w9"]);
+});
+
+test("a partial count waiter takes up to what it still wants", () => {
+  const l = ledger([], [waiter("p", { count: 2 }, 1, { partial: true })]);
+  assert.equal(mayTake(l, "p", ["w1"]).taken, true);
+  assert.equal(mayTake(l, "p", ["w1", "w2", "w3"]).taken, false);
+});
+
+test("an all-at-once count waiter ahead still holds the line against a partial one", () => {
+  const l = ledger([], [waiter("big", { count: 3 }, 1), waiter("p", { named: ["w1", "w2"] }, 2, { partial: true })]);
+  assert.equal(availability(l, "p").grantable, false);
+});
+
+test("a count waiter is not queued for a box it cannot use", () => {
+  const l = ledger([], [waiter("p", { count: 2 }, 1, { partial: true, cannotUse: ["w9"] })]);
+  assert.deepEqual(queuedFor(l, "w9"), []);
+  assert.deepEqual(queuedFor(l, "w1"), ["h:p"]);
+  assert.equal(mayTakeNow(l, "maintain", ["w9"], { respectQueue: true }).taken, true);
 });

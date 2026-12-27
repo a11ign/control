@@ -36,6 +36,10 @@ export type Waiter = {
   enqueuedAt: number;
   expiresAt: number;
   label: string;
+  /** It may take some of its boxes now and the rest later (A11-1065). `want` is then what it still wants. */
+  partial?: boolean;
+  /** Free boxes a partial count waiter looked at and could not use (drifting, on trial, not ready): it does not reserve them. */
+  cannotUse?: string[];
 };
 
 export type Ledger = { version: typeof LEDGER_VERSION; leases: Lease[]; queue: Waiter[] };

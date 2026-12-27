@@ -151,8 +151,8 @@ test("a queued job that is cancelled never starts, and says so", async () => {
 
 test("two jobs never run on the same box at once: the second waits until the first ends, then runs", async () => {
   const t = harness();
-  const first = t.submit({ kind: "named", names: ["w2", "w3"] });
-  const second = t.submit({ kind: "named", names: ["w3", "w4"] });
+  const first = t.submit({ kind: "named", names: ["w2", "w3"] }, { allAtOnce: true });
+  const second = t.submit({ kind: "named", names: ["w3", "w4"] }, { allAtOnce: true });
   await t.runner.tick();
   assert.equal(t.store.readState(second), null, "the second is still queued while the first holds w3");
   assert.equal(t.state(first).state, "running");
@@ -181,8 +181,8 @@ test("a job of `ready` takes the boxes no other job holds", async () => {
 
 test("a counted job that cannot have its count waits while another job holds boxes, and starts when it has them", async () => {
   const t = harness();
-  const first = t.submit({ kind: "count", count: 2 });
-  const second = t.submit({ kind: "count", count: 2 });
+  const first = t.submit({ kind: "count", count: 2 }, { allAtOnce: true });
+  const second = t.submit({ kind: "count", count: 2 }, { allAtOnce: true });
   await t.runner.tick();
   assert.equal(t.store.readState(second), null, "only one box is free, and two were asked for");
   await t.runner.settled();

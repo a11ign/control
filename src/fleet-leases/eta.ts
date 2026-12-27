@@ -62,19 +62,30 @@ export function estimateStart({ ledger, now, waiterId, fleet, durationOf }: EtaI
   return { estimatedStart: null, reason: `${waiterId} is not queued` };
 }
 
+/** The boxes a waiter may use and when each is free: a count's are all but those it cannot use. */
+const usableBy = (waiter: Waiter, free: Map<string, When>): [string, When][] => [...free].filter(([box]) => !waiter.cannotUse?.includes(box));
+
+/** An all-or-nothing waiter starts when its last box is free; a partial one (A11-1065) when its first is. */
 function startOf(waiter: Waiter, free: Map<string, When>, now: number): When {
   const want = waiter.want;
   let start: When;
-  if ("named" in want) start = latest(want.named.map((box) => free.get(box) ?? now));
-  else if (free.size === 0) start = "the inventory could not be read, so the boxes a count can use are not known";
-  else start = nthEarliest([...free], "count" in want ? want.count : 1).when;
+  if ("named" in want) {
+    const boxes = want.named.map((box): [string, When] => [box, free.get(box) ?? now]);
+    start = waiter.partial ? nthEarliest(boxes, 1).when : latest(boxes.map(([, when]) => when));
+  } else if (free.size === 0) start = "the inventory could not be read, so the boxes a count can use are not known";
+  else start = nthEarliest(usableBy(waiter, free), waiter.partial || !("count" in want) ? 1 : want.count).when;
   return start;
 }
 
 /** After a waiter starts, its boxes are busy until it ends, or unknown when its start or its length is. */
 function hold(waiter: Waiter, start: When, duration: number | string, free: Map<string, When>): void {
   const want = waiter.want;
-  const boxes = "named" in want ? want.named : nthEarliest([...free], sizeOf(waiter) ?? 1).boxes;
+  const boxes = "named" in want ? want.named : nthEarliest(usableBy(waiter, free), sizeOf(waiter) ?? 1).boxes;
   const end: When = !known(start) ? start : typeof duration === "string" ? duration : start + duration;
-  for (const box of boxes) free.set(box, end);
+  for (const box of boxes) {
+    const from = free.get(box) ?? start;
+    // A partial waiter holds each box from the time it comes free, and not at all one that is still busy when it is done.
+    if (waiter.partial && known(end) && known(from) && from >= end) continue;
+    free.set(box, end);
+  }
 }

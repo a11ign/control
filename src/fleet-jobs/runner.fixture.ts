@@ -58,3 +58,23 @@ export function harness(over: Partial<RunnerDeps> = {}, { ledger: shared }: { le
   return { dir, store, ledger, runner, deps, log, asked, peak, submit, state, drain, done: () => { rmSync(dir, { recursive: true, force: true }); rmSync(ledgerDir, { recursive: true, force: true }); } };
 }
 
+
+/** Let every promise that can go on do so. */
+export const flush = async (): Promise<void> => { for (let i = 0; i < 30; i++) await tick(); };
+
+/** Captures that end only when the test says so, to look at a job while it runs (A11-1065). */
+export function heldCaptures() {
+  const open: { box: string; page: string; end: () => void }[] = [];
+  const sent: { box: string; page: string }[] = [];
+  const capture = (box: Box, body: Record<string, unknown>): Promise<CaptureResult> => new Promise((resolve) => {
+    sent.push({ box: box.name, page: body.url as string });
+    open.push({ box: box.name, page: body.url as string, end: () => resolve({ status: 200, json: { transcript: [body.url] } }) });
+  });
+  /** End the captures in flight now, on `box` or on every box. */
+  const finish = async (box?: string): Promise<void> => {
+    for (const c of open.filter((o) => box === undefined || o.box === box)) { open.splice(open.indexOf(c), 1); c.end(); }
+    await flush();
+  };
+  const busy = (): string[] => open.map((o) => o.box).sort();
+  return { capture, finish, busy, sent };
+}

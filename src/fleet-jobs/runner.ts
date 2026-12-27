@@ -2,17 +2,19 @@ import { buildManifest, selfAgreementField, stampOf } from "./manifest.ts";
 import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
 import { HANDED_ON_FAULT, causedByPage, metForeignWindow } from "./page-faults.ts";
-import { passesRefusal, planCaptures, planCases, planEachBox, planFacts, reassign, staysOnItsBox } from "./plan.ts";
+import { UNPLACED, passesRefusal, planCaptures, planCases, planEachBox, planFacts, reassign, staysOnItsBox } from "./plan.ts";
+import { hadBoxes, roomFor, shareWith, startsOnAny, unplaced, wantedAfter, wantedBy } from "./partial-start.ts";
+import type { Wanted } from "./partial-start.ts";
 import { captureSent, idleFrom, waitOutIdle } from "./idle.ts";
 import type { Holding } from "./idle.ts";
-import type { Availability, BoxClaims } from "./claims.ts";
+import type { Availability, BoxClaims, Waiting } from "./claims.ts";
 import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
 import { trialBoxRefusal } from "./trial.ts";
 import type { Trial } from "./trial.ts";
 import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
 import type { JobStore } from "./store.ts";
-import type { Box, BoxReading, CaptureEntry, CaptureRecord, JobRequest, JobStateFile } from "./types.ts";
+import type { Awaiting, Box, BoxReading, CaptureEntry, CaptureRecord, JobRequest, JobStateFile } from "./types.ts";
 import { FACTS_STORE_VERSION, isFactsJob, isTerminal } from "./types.ts";
 import { factsFilePath, recordAttempt } from "../fleet-facts/facts-file.ts";
 import type { Attempt } from "../fleet-facts/facts-file.ts";
@@ -102,6 +104,8 @@ type Run = {
   id: string; request: JobRequest; state: JobStateFile; boxes: Map<string, Box>; streak: Map<string, number>; released: Set<string>;
   /** Each box's consecutive refusals, timeouts and foreign windows. */
   refusals: Map<string, Refusal[]>;
+  /** Ends the loop's wait for a capture: the tick may have changed the job. */
+  wake?: () => void;
 };
 
 type Bounce = { outcome: "refused" | "timed-out" | "foreign-window"; reason: string };
@@ -153,10 +157,15 @@ function trialRefusalOf(box: string, fields: Record<string, string[]>, reading: 
 const onTrialReason = ({ owner, release, startedAt }: TrialRecord): string =>
   `on ${owner}'s trial of ${release} since ${startedAt}; put it back with pnpm run fleet:deploy`;
 
-function planOf(request: JobRequest, names: string[]): CaptureEntry[] {
+/** What a join found: boxes that woke and may be taken, and ones the job gives up on, with why. */
+type Joiners = { boxes: Box[]; dropped: { box: string; reason: string }[] };
+/** Joiners with what each one's `/health` said before it was taken. */
+type ReadJoiners = Joiners & { readings: Record<string, BoxReading | null> };
+
+function planOf(request: JobRequest, names: string[], holdBack: boolean): CaptureEntry[] {
   if (isFactsJob(request)) return planFacts(names);
   if (request.cases) return planCases(request.cases, request.groups ?? {}, names);
-  return request.eachBox ? planEachBox(request.pages, names) : planCaptures(request.pages, names, request.passes);
+  return request.eachBox ? planEachBox(request.pages, names) : planCaptures(request.pages, names, request.passes, holdBack);
 }
 
 const heldByWords = (heldBy: Record<string, string[]>, is: string = "is held by"): string =>
@@ -180,6 +189,8 @@ export class Runner {
   private readonly retryAt = new Map<string, number>();
   /** When each queued job was first seen with no box it could use and nothing held. In memory: a restart only lengthens the wait. */
   private readonly noBoxSince = new Map<string, number>();
+  /** The named boxes a queued job found free and could not wake, with why, while it waits for others (A11-1065). In memory: a restart costs one more wake. */
+  private readonly unwoken = new Map<string, Map<string, string>>();
   private stopping = false;
   private ticking = false;
   private readonly d: Required<RunnerDeps>;
@@ -203,8 +214,10 @@ export class Runner {
       if (this.renewDue) { this.lastRenewAt = this.d.now(); this.renewRunning(); }
       for (const id of this.d.store.list()) {
         if (this.stopping) break;
-        if (this.runs.has(id)) continue;
-        try { await this.consider(id); } catch (error) { this.d.log(`${id}: ${(error as Error).message}`); }
+        const run = this.running.get(id);
+        // Running jobs are looked at in the same pass, oldest first among all, so a box goes to the oldest job that can use it.
+        try { await (this.runs.has(id) ? this.join(run) : this.consider(id)); } catch (error) { this.d.log(`${id}: ${(error as Error).message}`); }
+        run?.wake?.();
       }
     } finally { this.ticking = false; }
   }
@@ -212,6 +225,7 @@ export class Runner {
   /** Stop dispatching, let every capture in flight end and be recorded, and return. What is still pending is resumed by the next start. */
   async stop(): Promise<void> {
     this.stopping = true;
+    for (const run of this.running.values()) run.wake?.();
     await Promise.all(this.runs.values());
   }
 
@@ -256,16 +270,19 @@ export class Runner {
     const names = boxes.map((b) => b.name);
     // A box that did not wake is planned with the others and then left, so its work moves as a box's does that goes mid-job. A facts read cannot move.
     const planned = isFactsJob(request) ? names : [...names, ...dropped.map((b) => b.name)];
+    const gaveUp = [...(this.unwoken.get(id) ?? [])].filter(([box]) => !planned.includes(box)).map(([box, reason]) => ({ box, reason }));
+    const holdBack = wantedAfter(request, [...planned, ...gaveUp.map((g) => g.box)]).count > 0;
+    this.unwoken.delete(id);
     // A facts job's boxes are asleep until each read wakes it, so there is no `/health` to read at the start.
     const readings: Record<string, BoxReading | null> = isFactsJob(request) ? {} : Object.fromEntries(await Promise.all(boxes.map(async (box) => [box.name, await this.read(box)] as const)));
     const state: JobStateFile = {
       version: request.version, state: "running", boxes: planned, readings: { ...readings, ...Object.fromEntries(dropped.map((b) => [b.name, null])) },
-      dropped: dropped.map((b) => ({ box: b.name, reason: b.reason })), notes, captures: planOf(request, planned), startedAt: this.iso(),
+      dropped: [...dropped.map((b) => ({ box: b.name, reason: b.reason })), ...gaveUp], notes, captures: planOf(request, planned, holdBack), startedAt: this.iso(),
       // Taken after the `/health` reads above: they are the last thing sent to the boxes until the idle ends.
       ...(request.idleBefore ? { idle: idleFrom(request.idleBefore, this.d.now()) } : {}),
     };
     if (!isFactsJob(request)) for (const box of dropped) this.moveOff(request, state, box.name, names);
-    for (const box of dropped) this.d.log(`${id}: ${box.name} dropped: ${box.reason}`);
+    for (const { box, reason } of state.dropped) this.d.log(`${id}: ${box} dropped: ${reason}`);
     this.d.store.writeState(id, state);
     this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released: new Set() });
   }
@@ -276,8 +293,19 @@ export class Runner {
     if (claims.place(request.id) === null) {
       // A lease with no waiter and no state is a take the service died after: it is this job's own, so it is let go and the job queues again.
       if (claims.holds(request.id)) claims.release(request.id);
-      claims.enqueue(request);
+      claims.enqueue(request, this.queuedWaiting(request));
+    } else if (startsOnAny(request) && claims.holds(request.id)) {
+      // A job that takes some of its boxes keeps its place beside the lease, so the same death leaves both.
+      claims.release(request.id);
+      claims.enqueue(request, this.queuedWaiting(request));
     } else if (renew) claims.renew(request.id, null);
+  }
+
+  /** What a queued job's entry asks for when it is written again: everything, but the named boxes it has given up on. */
+  private queuedWaiting(request: JobRequest): Waiting | undefined {
+    const gone = this.unwoken.get(request.id);
+    const { boxes } = request;
+    return gone && boxes.kind === "named" ? { want: { named: boxes.names.filter((name) => !gone.has(name)) } } : undefined;
   }
 
   /**
@@ -310,7 +338,9 @@ export class Runner {
     const onTrial = this.onTrialFor(request);
     const drifting = this.driftFor(request);
     if (onTrial === null || drifting === null) return this.whenNoBoxChosen(request, true, "");
-    const held = Object.keys(standing.excluded);
+    const reserved = await this.reservedFrom(standing);
+    if (reserved === null) return this.whenNoBoxChosen(request, true, "");
+    const held = [...Object.keys(standing.excluded), ...reserved];
     // A trial job asked for by count or `ready` (A11-731) is chosen from the boxes that carry the release, so the others are left out of its pool, not failed.
     const notTrial = request.trial && request.boxes.kind !== "named" ? await this.leaveOutOfTrial(request, drifting, held) : [];
     if (notTrial === null) return this.whenNoBoxChosen(request, true, "");
@@ -320,12 +350,61 @@ export class Runner {
     if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
     const trialNotes = Object.entries(onTrial).map(([box, why]) => `; ${box} is ${why}`).join("");
     const waitOr = (reason: string) => this.whenNoBoxChosen(request, holdsItBack(request, standing), `${reason}${trialNotes}`);
+    const unusable = new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial]);
 
-    const choice = await this.whileRenewing(() => this.chooseBoxes(request, new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial])));
+    const flexible = startsOnAny(request);
+    const asking = flexible ? this.freeNamesOf(request, held) : request;
+    const choice = await this.whileRenewing(() => this.chooseBoxes(asking, unusable));
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
-    if ("refusal" in choice) return waitOr(choice.refusal);
-    if (held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
+    if ("refusal" in choice) {
+      if (!flexible) return waitOr(choice.refusal);
+      return request.boxes.kind === "named" ? this.noneWoke(request, asking.boxes, held, choice.refusal) : (await this.cannotUseFree(request, held, []), waitOr(choice.refusal));
+    }
+    if (!flexible && held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
+    const { boxes, dropped, short } = choice.chosen;
+    if (flexible && short) await this.cannotUseFree(request, held, [...boxes, ...dropped].map((b) => b.name));
     return this.takeChosen(request, choice.chosen);
+  }
+
+  /** The boxes a job may not have because a job ahead of it may use any box but those in `only`. Null when the fleet cannot be read. */
+  private async reservedFrom({ only }: Availability): Promise<string[] | null> {
+    if (!only) return [];
+    try { return (await this.d.boxes.known()).filter((name) => !only.includes(name)); } catch (error) {
+      this.d.log(`the fleet could not be read: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /** A job that named its boxes and starts on any of them, asking for the free ones only. */
+  private freeNamesOf(request: JobRequest, held: string[]): JobRequest {
+    if (request.boxes.kind !== "named") return request;
+    const gone = this.unwoken.get(request.id);
+    return { ...request, boxes: { kind: "named", names: request.boxes.names.filter((name) => !held.includes(name) && !gone?.has(name)) } };
+  }
+
+  /** None of the free boxes woke: they are left out of the job's later tries, and it fails only when no box is left to wait for. */
+  private noneWoke(request: JobRequest, asked: JobRequest["boxes"], held: string[], reason: string): { wait: true } | { fail: string } {
+    if (asked.kind !== "named" || request.boxes.kind !== "named") return { wait: true };
+    const gone = this.unwoken.get(request.id) ?? new Map<string, string>();
+    for (const name of asked.names) gone.set(name, reason);
+    this.unwoken.set(request.id, gone);
+    const left = request.boxes.names.filter((name) => !gone.has(name));
+    if (!left.length || !left.some((name) => held.includes(name))) { this.unwoken.delete(request.id); return { fail: reason }; }
+    this.d.claims.enqueue(request, this.queuedWaiting(request));
+    this.d.log(`${request.id}: the job stays queued: ${reason}`);
+    return { wait: true };
+  }
+
+  /** Write on a count job's entry the free boxes it looked at and did not get, so that a job behind it may use them. */
+  private async cannotUseFree(request: JobRequest, held: string[], chosen: string[]): Promise<void> {
+    if (request.boxes.kind !== "count") return;
+    let known: string[];
+    try { known = await this.d.boxes.known(); } catch (error) {
+      this.d.log(`${request.id}: the fleet could not be read: ${(error as Error).message}`);
+      return;
+    }
+    const want = this.d.claims.waiting(request.id)?.want ?? { count: request.boxes.count };
+    this.d.claims.enqueue(request, { want, cannotUse: known.filter((name) => !held.includes(name) && !chosen.includes(name)) });
   }
 
   /** The chosen boxes, judged and TAKEN in the ledger, the ones that did not wake included: a named waiter takes exactly what it named. */
@@ -334,15 +413,16 @@ export class Runner {
     // The boxes `choose` woke are read now: a box that was asleep has no `/health` before it, and one that does not answer yet is waited for, not failed.
     const trialJudged = await this.trialJudgement(request, boxes);
     if (trialJudged) return trialJudged;
-    // Counted before the drop: losing a box at the wake does not fail a job, as losing one mid-job does not.
-    const refusal = passesRefusal(boxes.length + dropped.length, request.passes);
+    // Counted before the drop: losing a box at the wake does not fail a job, as losing one mid-job does not. A box the job still waits for counts too.
+    const wanted = wantedAfter(request, [...boxes, ...dropped].map((b) => b.name).concat([...(this.unwoken.get(request.id)?.keys() ?? [])])).count;
+    const refusal = passesRefusal(boxes.length + dropped.length + wanted, request.passes);
     if (refusal) return { fail: refusal };
     const taken = isFactsJob(request) ? boxes : [...boxes, ...dropped];
     // Read again with no await before the take: a deploy may have booked, run and let go while the boxes woke, and its records are all that says so.
     const onTrial = this.onTrialFor(request);
     if (onTrial === null || taken.some((box) => onTrial[box.name])) return { wait: true };
     if (!this.d.claims.take(request.id, taken.map((b) => b.name)).claimed) return { wait: true };
-    if (boxes.length >= request.passes) return { boxes, dropped, notes };
+    if (boxes.length >= request.passes || wanted > 0) return { boxes, dropped, notes };
     return { boxes, dropped, notes: [...notes, `${boxes.length} ${boxes.length === 1 ? "box" : "boxes"} came up for ${request.passes} passes, so two passes of a page can share a box`] };
   }
 
@@ -509,6 +589,8 @@ export class Runner {
     // Only the boxes with pages left are taken again: a box the dead service had already let go of may be another job's by now, and is not this job's to resume.
     const released = new Set(stillLive.filter((name) => !this.hasWork(state, name)));
     const needed = stillLive.filter((name) => !released.has(name));
+    // A job that goes on waiting must not keep the finished boxes the dead service still had leased.
+    if (startsOnAny(request) && released.size) this.d.claims.releaseBoxes(id, [...released]);
     // Asked before `retake`, which takes a lapsed lease again and would hide that the boxes were free in between.
     const stillHeld = this.d.claims.holds(id);
     const claim = needed.length ? this.d.claims.retake(request, needed) : { claimed: true as const };
@@ -532,7 +614,7 @@ export class Runner {
       for (const entry of state.captures.filter((c) => c.box === box && c.status === "pending")) this.failFactsUnsent(request.id, entry, leftTheFleet(box, "it is no longer in the inventory"));
       return;
     }
-    if (!staysOnItsBox(request)) { reassign(state.captures, box, live); return; }
+    if (!staysOnItsBox(request)) { reassign(state.captures, box, live, undefined, wantedBy(request, state).count ? "unplace" : "share"); return; }
     if (request.eachBox) {
       const why = state.dropped.find((d) => d.box === box)!.reason;
       for (const entry of state.captures.filter((c) => c.box === box && c.status === "pending")) this.failUnsent(request.id, entry, leftTheFleet(box, why));
@@ -551,6 +633,11 @@ export class Runner {
     this.d.log(`${run.id}: running on ${run.state.boxes.join(", ")}`);
     this.d.store.writeManifest(run.id, buildManifest({ request: run.request, state: run.state, pins: this.d.pins() }));
     this.running.set(run.id, run);
+    // Its place for the boxes it did not get is there before any younger job is looked at.
+    if (startsOnAny(run.request)) {
+      this.keepPlace(run);
+      this.say(run, this.d.claims.availability(run.id));
+    }
     const finished = this.execute(run)
       .catch((error) => this.failRun(run, `internal error: ${(error as Error).stack ?? error}`))
       .finally(() => {
@@ -567,7 +654,8 @@ export class Runner {
     for (const run of this.running.values()) {
       try {
         this.retakeIfLapsed(run);
-        this.d.claims.renew(run.id, estimateFinish(run.state.captures, this.d.now()));
+        // The end on the lease is of the captures its own boxes have.
+        this.d.claims.renew(run.id, estimateFinish(run.state.captures.filter((c) => c.box !== UNPLACED), this.d.now()));
       } catch (error) { this.d.log(`${run.id}: the lease was not renewed, and will be tried again: ${(error as Error).message}`); }
     }
   }
@@ -640,10 +728,13 @@ export class Runner {
     // Only a job with an idle waits here: one without dispatches as soon as it is launched.
     const lost = run.state.idle ? await this.idleFirst(run) : null;
     if (lost) return this.failRun(run, `could not resume: ${heldByWords(lost)}`);
+    // Each wait has its own: the tick ends it, so a job with nothing in flight sees a box join, a cancel and a stop.
+    const changed = (): Promise<void> => new Promise((resolve) => { run.wake = resolve; });
     const inflight = new Map<string, Promise<void>>();
     try {
       while (!this.stopping && !this.d.store.isCancelled(run.id)) {
         this.releaseFinished(run, inflight);
+        this.placeUnplaced(run);
         // A finished box is let go first, so a drift record cannot take it out of a job it has no more work in; a box that leaves now is let go at once.
         this.dropOnTrial(run);
         this.dropDrifting(run);
@@ -651,14 +742,198 @@ export class Runner {
         this.dispatchIdleBoxes(run, inflight);
         // A box whose last groups were just skipped has no work left: it is let go now, not when another box's capture ends.
         this.releaseFinished(run, inflight);
-        if (!inflight.size) break;
-        await Promise.race(inflight.values());
+        if (!inflight.size && !this.waitsForBox(run)) break;
+        await Promise.race([...inflight.values(), changed()]);
       }
     } finally {
       // Whatever ended the loop, no capture is left running unrecorded behind a job that has let go of its boxes.
       await Promise.allSettled(inflight.values());
     }
     this.conclude(run);
+  }
+
+  /** Whether captures wait for a box: one that is still to come, or one of the job's own that another job holds for now. */
+  private waitsForBox(run: Run): boolean {
+    return unplaced(run.state.captures).length > 0 && (wantedBy(run.request, run.state).count > 0 || this.liveBoxes(run).length > 0);
+  }
+
+  /** No other box is to come, so what was held back goes to the boxes there are, and two passes of a page can share one. */
+  private placeUnplaced(run: Run): void {
+    if (!unplaced(run.state.captures).length || wantedBy(run.request, run.state).count) return;
+    const live = this.handOnTo(run, UNPLACED);
+    if (!live.length) return;
+    const moved = reassign(run.state.captures, UNPLACED, live);
+    const shared = moved.filter((m) => run.state.captures.some((c) => c !== m && c.page === m.page && c.box === m.box));
+    if (shared.length) run.state.notes.push(`no other box can come, so two passes of ${shared.length} ${shared.length === 1 ? "page" : "pages"} share a box`);
+    this.persist(run);
+  }
+
+  /** How many boxes a running job could use now, and which it waits for. */
+  private joinable(run: Run): { wanted: Wanted; room: number } {
+    const wanted = wantedBy(run.request, run.state);
+    return { wanted, room: wanted.count ? Math.min(wanted.count, roomFor(run.state.captures, this.liveBoxes(run))) : 0 };
+  }
+
+  /** The job's place in the queue says what it wants now: it has none once it could give a new box nothing. */
+  private keepPlace(run: Run): void {
+    const { claims } = this.d;
+    const { wanted, room } = this.joinable(run);
+    const entry = claims.waiting(run.id);
+    if (!room) {
+      if (entry) claims.unqueue(run.id);
+      return;
+    }
+    const want = run.request.boxes.kind === "named" ? { named: wanted.names } : { count: room };
+    if (JSON.stringify(entry?.want) !== JSON.stringify(want)) claims.enqueue(run.request, { want, cannotUse: entry?.cannotUse });
+  }
+
+  /** `awaiting` in the state: what the job waits for and who holds it, or nothing. Written only when it changes. */
+  private say(run: Run, standing: Availability | null): void {
+    const { wanted, room } = this.joinable(run);
+    const holders = (names: string[]): string[] => [...new Set(names.flatMap((name) => standing?.excluded[name] ?? []))];
+    const awaiting: Awaiting | undefined = room
+      ? { count: wanted.count, boxes: wanted.names, heldBy: holders(wanted.names.length ? wanted.names : Object.keys(standing?.excluded ?? {})) }
+      : undefined;
+    if (JSON.stringify(run.state.awaiting) === JSON.stringify(awaiting)) return;
+    run.state.awaiting = awaiting;
+    this.persist(run);
+  }
+
+  private stillGoing(run: Run): boolean {
+    return this.running.get(run.id) === run && !this.stopping && !isTerminal(run.state.state) && !this.d.store.isCancelled(run.id);
+  }
+
+  /** A running job that still waits for boxes takes the ones it can have now: woken and checked, then TAKEN, then given its share of the unsent pages. */
+  private async join(run: Run | undefined): Promise<void> {
+    if (!run || !startsOnAny(run.request) || !this.stillGoing(run)) return;
+    this.keepPlace(run);
+    if (!this.joinable(run).room) return this.say(run, null);
+    const standing = this.d.claims.availability(run.id);
+    this.say(run, standing);
+    if (!standing.grantable) { this.noBoxSince.delete(run.id); return; }
+    if ((this.retryAt.get(run.id) ?? 0) > this.d.now()) return;
+    const reserved = await this.reservedFrom(standing);
+    if (reserved === null) return;
+    const held = [...Object.keys(standing.excluded), ...reserved];
+    const found = await this.joinersFor(run, held);
+    if (found === null || !this.stillGoing(run)) return;
+    this.admit(run, found);
+    this.keepPlace(run);
+    this.say(run, standing);
+    if (!found.boxes.length && !found.dropped.length) this.foundNone(run, held);
+  }
+
+  /** The boxes that could join now, woken and judged, and the ones the job gives up on. Nothing is taken and the state is not changed. */
+  private async joinersFor(run: Run, held: string[]): Promise<ReadJoiners | null> {
+    const { request } = run;
+    const drifting = this.driftFor(request);
+    const onTrial = this.onTrialFor(request);
+    if (drifting === null || onTrial === null) return null;
+    const unfit = { ...drifting, ...onTrial };
+    const found = request.boxes.kind === "named" ? await this.namedJoiners(run, held, unfit) : await this.countedJoiners(run, held, drifting, unfit);
+    const judged = found && await this.judgeJoiners(request, found);
+    if (!judged) return null;
+    return { ...judged, readings: Object.fromEntries(await Promise.all(judged.boxes.map(async (box) => [box.name, await this.read(box)] as const))) };
+  }
+
+  private async namedJoiners(run: Run, held: string[], unfit: Record<string, string>): Promise<Joiners | null> {
+    const { wanted, room } = this.joinable(run);
+    const free = wanted.names.filter((name) => !held.includes(name));
+    const dropped: Joiners["dropped"] = [];
+    let candidates: string[];
+    try {
+      for (const name of free) {
+        const [parked] = await this.d.boxes.parked([name]);
+        const reason = parked ?? unfit[name];
+        if (reason) dropped.push({ box: name, reason });
+      }
+      candidates = free.filter((name) => !dropped.some((d) => d.box === name)).slice(0, room);
+    } catch (error) {
+      this.d.log(`${run.id}: the fleet could not be read, so no box joins: ${(error as Error).message}`);
+      return null;
+    }
+    if (!candidates.length) return { boxes: [], dropped };
+    const choice = await this.whileRenewing(() => this.chooseBoxes({ ...run.request, boxes: { kind: "named", names: candidates } }, new Set(held)));
+    if (choice === null) return { boxes: [], dropped };
+    if ("refusal" in choice) return { boxes: [], dropped: [...dropped, ...candidates.map((box) => ({ box, reason: choice.refusal }))] };
+    return { boxes: choice.chosen.boxes, dropped: [...dropped, ...choice.chosen.dropped.map((b) => ({ box: b.name, reason: b.reason }))] };
+  }
+
+  private async countedJoiners(run: Run, held: string[], drifting: Record<string, string>, unfit: Record<string, string>): Promise<Joiners | null> {
+    const { request, state } = run;
+    const had = [...hadBoxes(state)];
+    const notTrial = request.trial ? await this.leaveOutOfTrial(request, drifting, [...held, ...had]) : [];
+    if (notTrial === null) return null;
+    // `leaveOutOfTrial` takes a trial box out of `drifting`: its difference is the one it came to try.
+    const excluded = new Set([...held, ...had, ...Object.keys(unfit).filter((box) => !request.trial || drifting[box]), ...notTrial]);
+    const asked: JobRequest = { ...request, boxes: { kind: "count", count: this.joinable(run).room } };
+    const choice = await this.whileRenewing(() => this.chooseBoxes(asked, excluded));
+    if (choice === null) return null;
+    this.later(run.id);
+    const chosen = "refusal" in choice ? [] : [...choice.chosen.boxes, ...choice.chosen.dropped].map((b) => b.name);
+    if ("refusal" in choice || choice.chosen.short) await this.cannotUseFree(request, [...held, ...had], chosen);
+    if ("refusal" in choice) {
+      this.d.log(`${run.id}: no box joins: ${choice.refusal}`);
+      return { boxes: [], dropped: [] };
+    }
+    return { boxes: choice.chosen.boxes, dropped: choice.chosen.dropped.map((b) => ({ box: b.name, reason: b.reason })) };
+  }
+
+  /** A trial job's joiners must carry its release; one that does not answer `/health` yet joins later. */
+  private async judgeJoiners(request: JobRequest, found: Joiners): Promise<Joiners | null> {
+    const { trial } = request;
+    if (!trial || !found.boxes.length) return found;
+    let fields: Record<string, string[]>;
+    try { fields = this.d.driftFields(); } catch (error) {
+      this.d.log(`${request.id}: no box joins: the drift record cannot be read: ${(error as Error).message}`);
+      return null;
+    }
+    const readings = await Promise.all(found.boxes.map(async (box) => [box, await this.read(box)] as const));
+    const judged = readings.flatMap(([box, reading]) => reading === null ? [] : [{ box, why: trialRefusalOf(box.name, fields, reading, trial) }]);
+    return { boxes: judged.filter((j) => j.why === null).map((j) => j.box), dropped: [...found.dropped, ...judged.flatMap((j) => j.why === null ? [] : [{ box: j.box.name, reason: j.why }])] };
+  }
+
+  /**
+   * Give up on the unfit ones, TAKE the rest and share the unsent pages with them. The boxes are read before the take, and nothing is awaited between
+   * the check that the job still has pages to send, the take and the state that says so.
+   */
+  private admit(run: Run, { boxes, dropped, readings }: ReadJoiners): void {
+    for (const { box, reason } of dropped) {
+      run.state.dropped.push({ box, reason });
+      this.d.log(`${run.id}: ${box} dropped: ${reason}`);
+    }
+    if (dropped.length) this.persist(run);
+    const { room } = this.joinable(run);
+    const onTrial = this.onTrialFor(run.request);
+    if (onTrial === null) return;
+    const taking = boxes.filter((box) => !onTrial[box.name]).slice(0, room);
+    if (!taking.length || !this.d.claims.take(run.id, taking.map((b) => b.name)).claimed) return;
+    this.noBoxSince.delete(run.id);
+    const at = this.iso();
+    for (const box of taking) {
+      run.boxes.set(box.name, box);
+      run.released.delete(box.name);
+      run.state.boxes.push(box.name);
+      run.state.joinedAt = { ...run.state.joinedAt, [box.name]: at };
+      run.state.readings[box.name] = readings[box.name] ?? null;
+      shareWith(run.state.captures, box.name, this.liveBoxes(run));
+      this.d.log(`${run.id}: ${box.name} joined`);
+    }
+    this.persist(run);
+    this.d.store.writeManifest(run.id, buildManifest({ request: run.request, state: run.state, pins: this.d.pins() }));
+  }
+
+  /** No box could be had although nothing holds one: a job with nothing in flight gives up waiting after `noBoxWaitMs`, as a queued job does. */
+  private foundNone(run: Run, held: string[]): void {
+    const idle = !run.state.captures.some((c) => c.status === "dispatched") && unplaced(run.state.captures).length > 0;
+    if (held.length || !idle) { this.noBoxSince.delete(run.id); return; }
+    const since = this.noBoxSince.get(run.id) ?? this.d.now();
+    this.noBoxSince.set(run.id, since);
+    if (this.d.now() - since <= this.d.noBoxWaitMs) return;
+    this.noBoxSince.delete(run.id);
+    run.state.stoppedWaiting = true;
+    run.state.notes.push(`no other box could be had for ${formatDuration(this.d.noBoxWaitMs)}, so the job stopped waiting`);
+    this.persist(run);
   }
 
   /**
@@ -821,7 +1096,9 @@ export class Runner {
     const leaving = this.mustLeaveRefusing(run, name, row);
     if (dropped) this.rehome(run, name, entry, dropped.reason);
     // A window's page moves at once, even off a box about to leave: a restart before it has left must not send the page back for its one other try.
-    else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) reassign(run.state.captures, name, this.handOnTo(run, name), entry);
+    else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) {
+      reassign(run.state.captures, name, this.handOnTo(run, name), entry, wantedBy(run.request, run.state).count ? "stay" : "share");
+    }
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
     if (!(await this.waitIdle(run.boxes.get(name)!, run.id))) this.d.log(`${run.id}: ${name} still reported busy after it: ${why}`);
@@ -831,7 +1108,8 @@ export class Runner {
   /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
   private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
     const live = this.handOnTo(run, name);
-    if (live.length && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, entry);
+    const waiting = wantedBy(run.request, run.state).count > 0;
+    if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, entry, waiting ? "unplace" : "share");
     else this.failUnsent(run.id, entry, leftTheFleet(name, why));
   }
 
@@ -933,7 +1211,8 @@ export class Runner {
     const error = leftTheFleet(name, why);
     this.skipMatching(run.id, run.request, run.state, name);
     const live = this.handOnTo(run, name);
-    if (live.length && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live);
+    const waiting = wantedBy(run.request, run.state).count > 0;
+    if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, undefined, waiting ? "unplace" : "share");
     else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);
     this.persist(run);
@@ -983,6 +1262,8 @@ export class Runner {
   private finish(run: Run, state: "done" | "failed" | "cancelled", reason?: string): void {
     run.state.state = state;
     run.state.finishedAt = this.iso();
+    delete run.state.awaiting;
+    this.noBoxSince.delete(run.id);
     if (reason) run.state.reason = reason;
     this.persist(run);
     const selfAgreement = selfAgreementField({ request: run.request, state: run.state, readRecord: (file) => this.d.store.readRecord(run.id, file) });

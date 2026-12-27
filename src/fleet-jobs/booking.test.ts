@@ -18,6 +18,8 @@ import type { JobStore } from "./store.ts";
 import type { Box, JobRequest } from "./types.ts";
 
 const MIN = 60_000;
+/** The rule these two-box and count jobs are about is the all-or-nothing one; `partial-start.test.ts` holds the other. */
+const ALL = { allAtOnce: true as const };
 const requestOf = (store: JobStore, id: string): JobRequest => {
   const read = store.readRequest(id);
   assert.ok(read?.ok, `no readable request for ${id}`);
@@ -38,8 +40,8 @@ async function ticks(times: number): Promise<void> { for (let i = 0; i < times; 
 test("two jobs asking for overlapping named boxes run one after the other: the second is queued at place 1, waiting on the first, and starts only after it ends", async () => {
   const g = gated();
   const t = harness({ capture: async (box, body) => { t.asked.push({ box: box.name, page: body.url as string }); await g.gate; return { status: 200, json: {} }; } });
-  const first = t.submit({ kind: "named", names: ["w2", "w3"] });
-  const second = t.submit({ kind: "named", names: ["w3", "w4"] });
+  const first = t.submit({ kind: "named", names: ["w2", "w3"] }, ALL);
+  const second = t.submit({ kind: "named", names: ["w3", "w4"] }, ALL);
   await t.runner.tick();
   assert.equal(t.state(first).state, "running");
   assert.equal(t.store.readState(second), null, "the second stays queued while the first holds w3");
@@ -75,9 +77,9 @@ test("two runners that share one ledger never put two jobs on a box, whatever ea
   const g = gated();
   const a = harness({ capture: async (box, body) => { a.asked.push({ box: box.name, page: body.url as string }); await g.gate; return { status: 200, json: {} }; } });
   const b = harness({}, { ledger: a.ledger });
-  const firstId = a.submit({ kind: "named", names: ["w2", "w3"] });
+  const firstId = a.submit({ kind: "named", names: ["w2", "w3"] }, ALL);
   // the two runners number their jobs alike, as two services' clocks could; a job ID is the ledger's key, so this one is made distinct
-  const secondId = b.submit({ kind: "named", names: ["w3", "w4"] }, { id: "fj-20261025T090000Z-0ff0ff" });
+  const secondId = b.submit({ kind: "named", names: ["w3", "w4"] }, { id: "fj-20261025T090000Z-0ff0ff", ...ALL });
   await a.runner.tick();
   await b.runner.tick();
   assert.equal(a.state(firstId).state, "running");
@@ -111,11 +113,11 @@ test("an older queued job is served before a younger one, even when the younger 
   t.done();
 });
 
-test("a later small job does not start on free boxes while an earlier job waits for its count", async () => {
+test("a later small job does not start on free boxes while an earlier all-at-once job waits for its count", async () => {
   const g = gated();
   const t = harness({ capture: async (box, body) => { t.asked.push({ box: box.name, page: body.url as string }); await g.gate; return { status: 200, json: {} }; } });
   const holder = t.submit({ kind: "named", names: ["w2"] });
-  const big = t.submit({ kind: "count", count: 3 });
+  const big = t.submit({ kind: "count", count: 3 }, ALL);
   const small = t.submit({ kind: "named", names: ["w4"] });
   await t.runner.tick();
   assert.equal(t.state(holder).state, "running");
@@ -455,8 +457,8 @@ test("a drift record that cannot be read keeps a job that has not started queued
 function queued() {
   const clock = { at: Date.UTC(2026, 9, 25, 9, 30) };
   const t = harness({ now: () => clock.at });
-  const holder = t.submit({ kind: "named", names: ["w2", "w3"] });
-  const waiting = t.submit({ kind: "named", names: ["w3", "w4"] });
+  const holder = t.submit({ kind: "named", names: ["w2", "w3"] }, ALL);
+  const waiting = t.submit({ kind: "named", names: ["w3", "w4"] }, ALL);
   return { t, clock, holder, waiting };
 }
 
@@ -469,7 +471,7 @@ test("`fleet job status` shows a queued job's place and estimated start, and who
   const reply = remote(["status", waiting], { store: t.store, ledger: t.ledger, known: () => fleet, now: () => clock.at });
   assert.equal(reply.code, 0, reply.stderr);
   const view = JSON.parse(reply.stdout);
-  assert.deepEqual(view.queue, { place: 1, of: 1, estimatedStart: new Date(expectedEnd).toISOString(), estimateReason: null, waitingOn: [holderOf(holder)] });
+  assert.deepEqual(view.queue, { heldBoxes: ["w3"], place: 1, of: 1, estimatedStart: new Date(expectedEnd).toISOString(), estimateReason: null, waitingOn: [holderOf(holder)] });
   const text = renderView(viewJob({ request: requestOf(t.store, waiting), state: null, cancelled: false, beat: null, now: clock.at, queue: view.queue })).join("\n");
   assert.match(text, /^place: 1 of 1$/m);
   assert.match(text, new RegExp(`^estimated start: ${new Date(expectedEnd).toISOString()}$`, "m"));

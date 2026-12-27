@@ -12,13 +12,20 @@ export function passesRefusal(boxes: number, passes: number): string | null {
 
 /**
  * Pass `k` of page `i` goes to box `(i + k - 1) mod n`, as `capture_fleet.py`'s `plan()` does: every box gets the same share, and the passes of
- * a page fall on different boxes whenever `passes <= n`. PURE.
+ * a page fall on different boxes whenever `passes <= n`. With `holdBack` (a job that waits for more boxes, A11-1065), a pass that would share a box is
+ * UNPLACED: its box is empty until another joins. PURE.
  */
-export function planCaptures(pages: string[], boxes: string[], passes: number): CaptureEntry[] {
+export function planCaptures(pages: string[], boxes: string[], passes: number, holdBack = false): CaptureEntry[] {
   return pages.flatMap((page, i) => Array.from({ length: passes }, (_, k) => ({
-    page, pass: k + 1, file: recordFile(page, k + 1), box: boxes[(i + k) % boxes.length]!, status: "pending" as const,
+    page, pass: k + 1, file: recordFile(page, k + 1), box: holdBack && k >= boxes.length ? UNPLACED : boxes[(i + k) % boxes.length]!, status: "pending" as const,
   })));
 }
+
+/** The `box` of a capture that waits for another box. */
+export const UNPLACED = "";
+
+/** What `reassign` does with a page no box is free of: give it to one that has another pass, hold it back for a box to come, or leave it where it is. */
+export type NoBoxApart = "share" | "unplace" | "stay";
 
 /** Box `k` captures pass `k` of every page, so a page is captured once on each box and a pass number is one box throughout (A11-1002). PURE. */
 export function planEachBox(pages: string[], boxes: string[]): CaptureEntry[] {
@@ -31,17 +38,19 @@ export const staysOnItsBox = (request: Pick<JobRequest, "cases" | "eachBox">): b
 /**
  * Give a dropped box's unfinished captures to the boxes that are left. A capture goes to the box with the fewest unfinished captures that holds no
  * other pass of the same page; where no such box is left it goes to the least loaded one, because a finished job with two passes on one box is
- * better than a job that does not finish. `only` moves that one capture and leaves the rest of the box's. PURE: returns the captures it moved.
+ * better than a job that does not finish, unless `noBoxApart` says otherwise. `only` moves that one capture and leaves the rest of the box's. PURE:
+ * returns the captures it moved.
  */
-export function reassign(captures: CaptureEntry[], from: string, live: string[], only?: CaptureEntry): CaptureEntry[] {
+export function reassign(captures: CaptureEntry[], from: string, live: string[], only?: CaptureEntry, noBoxApart: NoBoxApart = "share"): CaptureEntry[] {
   const moved: CaptureEntry[] = [];
-  if (!live.length) return moved;
+  if (!live.length && noBoxApart !== "unplace") return moved;
   const unfinished = (box: string) => captures.filter((c) => c.box === box && (c.status === "pending" || c.status === "dispatched")).length;
   for (const capture of captures.filter((c) => c.box === from && c.status === "pending" && (only === undefined || c === only))) {
     const rivals = new Set(captures.filter((c) => c.page === capture.page && c !== capture).map((c) => c.box));
     const apart = live.filter((box) => !rivals.has(box));
-    const pool = apart.length ? apart : live;
-    capture.box = pool.reduce((best, box) => unfinished(box) < unfinished(best) ? box : best);
+    if (!apart.length && noBoxApart === "stay") continue;
+    const pool = apart.length || noBoxApart === "unplace" ? apart : live;
+    capture.box = pool.length ? pool.reduce((best, box) => unfinished(box) < unfinished(best) ? box : best) : UNPLACED;
     moved.push(capture);
   }
   return moved;
