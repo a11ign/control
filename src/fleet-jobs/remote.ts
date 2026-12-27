@@ -493,7 +493,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const ledgerPath = ledgerPathIn(ledgerDirFromEnv());
   const ledger = new LeaseLedger(ledgerPath);
   const fleetRecords = (now: number, since: number): Inputs => readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes });
-  const idleFleet = (): IdleFleet => idleFleetOf(boxes(), driftReader()(), readTrialsHere());
+  // The two record paths are the control plane's own unless a test names others.
+  const idleFleet = (): IdleFleet => idleFleetOf(boxes(), driftReader(process.env.A11Y_FLEET_DRIFT_FILE)(), readTrialsHere(process.env.A11Y_FLEET_TRIALS_FILE));
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
   if (argv[0] === "submit") {
     try { input = await withResolvedTrial(input); } catch (error) {
