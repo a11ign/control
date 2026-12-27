@@ -30,6 +30,33 @@ test("skipped structure sweeps with no modal to explain them are the box's", () 
   assert.equal(causedByPage({ fault: "structure-sweeps-skipped" }), false);
 });
 
+const sweep = (prevStop: unknown = "exhausted", nextStop: unknown = "exhausted") => ({ event: "sweep", type: "link", found: 0, prevStop, nextStop });
+
+test("skipped structure sweeps are the page's when NVDA answered every sweep with none, with no modal", () => {
+  assert.equal(causedByPage(skipped({ event: "pageState" }, sweep(), sweep(), selfCheck(null))), true);
+  assert.equal(causedByPage(skipped(sweep())), true);
+  assert.equal(causedByPage(skipped(sweep(), { event: "structural", headings: 0, landmarks: 0, formFields: 0 })), true, "the sweeps' summary mark");
+  assert.equal(causedByPage(skipped(sweep(), { event: "viewport", error: "not read" })), true, "an error on a mark that is not the sweeps'");
+});
+
+test("skipped structure sweeps are the box's when any sweep ended another way, a stop is missing, or there is no sweep", () => {
+  const notAnswered = {
+    "one prevStop differs": [sweep(), sweep("silent"), sweep()],
+    "one nextStop differs": [sweep(), sweep("exhausted", "deadline"), sweep()],
+    "no prevStop": [sweep(), { event: "sweep", nextStop: "exhausted" }],
+    "no nextStop": [sweep(), { event: "sweep", prevStop: "exhausted" }],
+    "browse mode never established": [sweep("browseModeNotEstablished", "browseModeNotEstablished")],
+    "no sweep marks": [{ event: "pageState" }],
+    "a later sweep threw": [sweep(), { event: "structural", error: "the screen reader did not answer" }],
+    "exhausted on a mark that is not a sweep": [{ event: "other", prevStop: "exhausted", nextStop: "exhausted" }],
+  };
+  for (const [name, marks] of Object.entries(notAnswered)) assert.equal(causedByPage(skipped(...marks, selfCheck(null))), false, name);
+});
+
+test("sweeps NVDA answered prove nothing under another code, or with none", () => {
+  for (const fault of ["read-only-blank", undefined]) assert.equal(causedByPage({ fault, diagnostics: [sweep(), sweep()] }), false, String(fault));
+});
+
 test("the last structureSelfCheck mark decides", () => {
   const held = selfCheck({ heading: 2, link: 3 });
   assert.equal(causedByPage(skipped(held, selfCheck(null))), false);
