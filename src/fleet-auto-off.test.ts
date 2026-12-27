@@ -1424,7 +1424,7 @@ test("#3543 4 the play ending releases the box, and the idle clock is NOT restar
 
 test("#3543 main passes the real reader: tick's default is `no play`, so only this wiring makes the signal live", () => {
   const source = readFileSync(fileURLToPath(new URL("./fleet-auto-off.ts", import.meta.url)), "utf8");
-  assert.match(source, /await tick\(\{ workers: declared, apply, playsInFlight: readPlaysInFlight, fleetLock: readFleetLock, booking: realBooking\(\) \}\)/);
+  assert.match(source, /await tick\(\{ workers: declared, apply, playsInFlight: readPlaysInFlight, fleetLock: readFleetLock, booking: realBooking\(\),\s+boxWatchPath: BOX_WATCH_PATH, leased: leasedOnThisHost\(\) \}\)/);
 });
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1693,4 +1693,42 @@ test("A11-834 a box the play left up for a job reads `keep lease-pending`, is no
   assert.deepEqual((JSON.parse(saved) as { shutdownRequestedAt: unknown }).shutdownRequestedAt, {});
   assert.match(said, /a11y-worker-2 left up: .*wanted by fleet-jobs:j/);
   assert.doesNotMatch(said, /dispatchShutdown failed/);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-1061: the box watch is fed what the probes already read, and changes no decision.
+// ---------------------------------------------------------------------------------------------------------
+
+test("probeIdle keeps what the box watch needs out of the same answer", async () => {
+  const json = { busy: false, vitals: { captures: 3, failures: 1, recoveries: 0, uptimeMinutes: 9 }, readiness: { checks: { freeMemory: { ok: false } } } };
+  const probe = await probeIdle("http://x", { request: async () => ({ status: 200, ok: true, text: "", json }) });
+  assert.deepEqual((probe as { health?: unknown }).health, { counts: { captures: 3, failures: 1, recoveries: 0 }, uptimeMinutes: 9, memoryOk: false });
+});
+
+test("A11-1061: power-off decisions are the same with the box watch working, failing to write and handed a bad answer", async () => {
+  const run = async (boxWatchPath: string | undefined, health?: unknown) => (await tick({
+    workers: WORKERS, probe: async () => ({ outcome: "idle", ...(health ? { health: health as never } : {}) }), now: () => IDLE_THRESHOLD_MS, statePath: "x.json",
+    proofTransport: provenAt0, read: alreadyIdleSince0,
+    write: ((path: string) => { if (path === "nowhere") throw new Error("EACCES"); }) as never, boxWatchPath,
+  })).decisions.map((d) => d.decision);
+  const without = await run(undefined);
+  assert.deepEqual(without, [{ action: "off", reason: "idle-five-minutes" }]);
+  assert.deepEqual(await run("watch.json"), without);
+  assert.deepEqual(await run("nowhere"), without);
+  assert.deepEqual(await run("watch.json", { recentErrors: "nonsense", counts: null }), without);
+});
+
+test("A11-1061: the watch counts a box as expected on unless this switched it off and no lease holds it", async () => {
+  const quietSince = async (stamped: boolean, leased: boolean) => {
+    const dir = mkdtempSync(join(tmpdir(), "auto-off-watch-"));
+    const boxWatchPath = join(dir, "watch.json");
+    writeFileSync(boxWatchPath, JSON.stringify({ version: 1, boxes: { "a11y-worker-2": { quietSince: 1, errors: [], counts: null, bootAt: null, silentSaid: false, memoryLow: false, answeredAt: 1 } } }));
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ idleSince: {}, shutdownRequestedAt: stamped ? { "a11y-worker-2": 1 } : {} }));
+    await tick({ workers: WORKERS, probe: async () => ({ outcome: "no-answer", detail: "x" }), now: () => 5000, statePath: join(dir, "state.json"),
+      capturesPath: join(dir, "captures.json"), proofPath: join(dir, "proof.json"), boxWatchPath, leased: () => leased });
+    return JSON.parse(readFileSync(boxWatchPath, "utf8")).boxes["a11y-worker-2"].quietSince;
+  };
+  assert.equal(await quietSince(false, false), 1);
+  assert.equal(await quietSince(true, true), 1);
+  assert.equal(await quietSince(true, false), 5000);
 });

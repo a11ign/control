@@ -1,0 +1,143 @@
+/**
+ * THE FLEET'S FIGURES (A11-1061), worked out from what the control plane already holds. PURE: `read.ts` reads, this counts. An input that could not be read
+ * is null, and what needs it gives NO figure: never a guess. `a11y_fleet_source_read` says which.
+ */
+import { booksBox } from "./leased.ts";
+import type { Inputs, Job } from "./inputs.ts";
+import { SILENT_AFTER_MS } from "./box-watch.ts";
+import { READERS } from "./kinds.ts";
+import type { Reader } from "./kinds.ts";
+import { isFactsJob } from "../fleet-jobs/types.ts";
+import type { CaptureEntry, JobRequest } from "../fleet-jobs/types.ts";
+
+export type Sample = { name: string; labels: Record<string, string>; value: number };
+
+export const BOX_STATES = ["capturing", "held", "idle", "unreachable", "off_on_purpose"] as const;
+export type BoxStateName = (typeof BOX_STATES)[number];
+export const JOB_STATES = ["running", "waiting"] as const;
+export const OUTCOMES = ["done", "failed"] as const;
+export const STATS = ["median", "p90"] as const;
+
+const HOUR_MS = 3_600_000;
+/** `HEARTBEAT_STALE_MS` of the job service (`fleet-jobs/view.ts`); a test holds the two equal. */
+export const SERVICE_STALE_MS = 30_000;
+
+const sample = (name: string, value: number, labels: Record<string, string> = {}): Sample => ({ name: `a11y_fleet_${name}`, labels, value });
+
+/** The reader a capture asked for, as the worker itself decides: `guidepup` when the body does not say `own`. */
+export function readerOf(request: JobRequest, entry: CaptureEntry): Reader {
+  const body = (entry.case === undefined ? undefined : request.cases?.find((c) => c.id === entry.case)?.body) ?? request.body;
+  return body?.screenReaderBackend === "own" ? "own" : "guidepup";
+}
+
+/** The boxes with a capture on them in a running page or case job. */
+function capturingBoxes(jobs: Job[]): Set<string> {
+  return new Set(jobs.flatMap(({ request, state }) => (state?.state !== "running" || isFactsJob(request)
+    ? [] : state.captures.filter((c) => c.status === "dispatched").map((c) => c.box))));
+}
+
+/** Not switched off by the idle power-off, or leased all the same. Null when the power-off's state could not be read and no lease answers it. */
+export function shouldBeOn(box: { name: string; parked: boolean }, leased: boolean, offBoxes: string[] | null): boolean | null {
+  if (box.parked) return false;
+  if (leased) return true;
+  return offBoxes === null ? null : !offBoxes.includes(box.name);
+}
+
+/** Whether the box is to be read as unreachable, or null when a record that would say so could not be read. */
+function unreachable(box: string, inputs: Inputs, on: boolean | null): boolean | null {
+  const { watch, sweep, now } = inputs;
+  if (!watch || !sweep) return null;
+  const record = watch.boxes[box];
+  // The sweep woke it and it did not answer, and the watch has heard nothing from it since.
+  const sweptSilent = Boolean(sweep.boxes[box]?.unreachableSince) && !((record?.answeredAt ?? 0) > Date.parse(sweep.sweptAt));
+  if (sweptSilent) return true;
+  if (on === null) return null;
+  return on && record !== undefined && now - record.quietSince >= SILENT_AFTER_MS;
+}
+
+/** The first state that applies, or null when it cannot be told. */
+function stateOf(box: { name: string; parked: boolean }, inputs: Inputs, capturing: Set<string>): BoxStateName | null {
+  const leased = booksBox(inputs.ledger!, box.name);
+  if (leased) return capturing.has(box.name) ? "capturing" : "held";
+  if (box.parked) return "off_on_purpose";
+  const silent = unreachable(box.name, inputs, shouldBeOn(box, leased, inputs.offBoxes));
+  if (silent === null) return null;
+  return silent ? "unreachable" : "idle";
+}
+
+function boxStates(inputs: Inputs): Sample[] {
+  const { inventory, ledger, jobs } = inputs;
+  if (!inventory || !ledger || !jobs) return [];
+  const capturing = capturingBoxes(jobs);
+  return inventory.flatMap((box) => {
+    const state = stateOf(box, inputs, capturing);
+    return state === null ? [] : BOX_STATES.map((name) => sample("box_state", name === state ? 1 : 0, { box: box.name, state: name }));
+  });
+}
+
+/** Time since the last answer, for the boxes that should be on: a parked box and one the power-off switched off have none. */
+/** The figure the sender times (A11-1061): boxes that stand idle while a job waits. */
+export const IDLE_WHILE_WAITING = "a11y_fleet_idle_boxes_while_jobs_wait";
+
+/** How many boxes are `idle` while at least one job is waiting, 0 when none is waiting. Absent when the states or the jobs cannot be told. */
+function idleWhileWaiting(states: Sample[], jobs: Job[] | null): Sample[] {
+  if (!jobs || !states.length) return [];
+  const waiting = jobs.some((job) => !job.state && !job.cancelled);
+  const idle = states.filter((s) => s.labels.state === "idle" && s.value === 1).length;
+  return [{ name: IDLE_WHILE_WAITING, labels: {}, value: waiting ? idle : 0 }];
+}
+
+function silentSeconds({ inventory, ledger, offBoxes, watch, now }: Inputs): Sample[] {
+  if (!inventory || !ledger || !watch) return [];
+  return inventory.flatMap((box) => {
+    const record = watch.boxes[box.name];
+    if (!record || shouldBeOn(box, booksBox(ledger, box.name), offBoxes) !== true) return [];
+    return [sample("box_silent_seconds", Math.max(0, Math.round((now - record.quietSince) / 1000)), { box: box.name })];
+  });
+}
+
+function jobCounts(jobs: Job[]): Sample[] {
+  const running = jobs.filter((job) => job.state?.state === "running").length;
+  const waiting = jobs.filter((job) => !job.state && !job.cancelled).length;
+  return [sample("jobs", running, { state: "running" }), sample("jobs", waiting, { state: "waiting" })];
+}
+
+type Ended = { reader: Reader; outcome: (typeof OUTCOMES)[number]; seconds: number };
+
+/** The captures that ended in the last hour: `done` or `failed` with both times. A facts read, a skipped capture and one never sent are not captures. */
+function endedInTheLastHour(jobs: Job[], now: number): Ended[] {
+  return jobs.flatMap(({ request, state }) => (!state || isFactsJob(request) ? [] : state.captures.flatMap((entry) => {
+    const { status, startedAt, finishedAt } = entry;
+    if ((status !== "done" && status !== "failed") || !startedAt || !finishedAt) return [];
+    const ended = Date.parse(finishedAt);
+    return ended > now - HOUR_MS && ended <= now ? [{ reader: readerOf(request, entry), outcome: status, seconds: (ended - Date.parse(startedAt)) / 1000 }] : [];
+  })));
+}
+
+const median = (sorted: number[]): number => (sorted[Math.floor((sorted.length - 1) / 2)]! + sorted[Math.ceil((sorted.length - 1) / 2)]!) / 2;
+/** The nearest-rank 90th percentile. */
+const p90 = (sorted: number[]): number => sorted[Math.ceil(sorted.length * 0.9) - 1]!;
+
+function captureFigures(jobs: Job[], now: number): Sample[] {
+  const ended = endedInTheLastHour(jobs, now);
+  return READERS.flatMap((reader) => {
+    const mine = ended.filter((c) => c.reader === reader);
+    const counts = OUTCOMES.map((outcome) => sample("captures_last_hour", mine.filter((c) => c.outcome === outcome).length, { reader, outcome }));
+    const times = mine.filter((c) => c.outcome === "done").map((c) => c.seconds).sort((a, b) => a - b);
+    if (!times.length) return counts;
+    return [...counts, sample("capture_seconds_last_hour", median(times), { reader, stat: "median" }), sample("capture_seconds_last_hour", p90(times), { reader, stat: "p90" })];
+  });
+}
+
+export function figuresFrom(inputs: Inputs): Sample[] {
+  const { jobs, beat, now } = inputs;
+  const states = boxStates(inputs);
+  return [
+    ...states,
+    ...idleWhileWaiting(states, jobs),
+    ...silentSeconds(inputs),
+    ...(jobs ? [...jobCounts(jobs), ...captureFigures(jobs, now)] : []),
+    sample("service_up", beat && now - Date.parse(beat.heartbeatAt) < SERVICE_STALE_MS ? 1 : 0),
+    ...Object.entries(inputs.sources).map(([source, readable]) => sample("source_read", readable ? 1 : 0, { source })),
+  ];
+}

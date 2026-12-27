@@ -1,0 +1,116 @@
+---
+# Install the user timer that sends the fleet's figures and errors to the monitoring, from the agents host (A11-1061).
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-figures-schedule.yml
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-figures-schedule.yml -e fleet_figures_timer=absent   # take it away again
+#
+# Run it ON the agents host, as the user who owns `~/.atomaut/fleet-cli` (it targets localhost over a local connection, as `fleet-cli-follow-schedule.yml` does), once that
+# checkout holds `src/fleet-figures/`. The timer fires once a minute; `src/fleet-figures/push.ts` records its last run in `~/.local/state/a11ign/fleet-figures.json`.
+- name: The timer that sends the fleet's figures, on the agents host (A11-1061)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fleet_figures_timer: present
+    fleet_figures_home: "{{ lookup('ansible.builtin.env', 'HOME') }}"
+    fleet_figures_program: "{{ fleet_figures_home }}/.atomaut/fleet-cli/src/fleet-figures/push.ts"
+    fleet_figures_unit_dir: "{{ fleet_figures_home }}/.config/systemd/user"
+    fleet_figures_units:
+      - a11ign-fleet-figures.timer
+      - a11ign-fleet-figures.service
+
+  tasks:
+    - name: The timer is asked to be there or gone
+      ansible.builtin.assert:
+        that: fleet_figures_timer in ['present', 'absent']
+        fail_msg: "fleet_figures_timer is `present` or `absent`, not {{ fleet_figures_timer }}. Nothing was changed."
+
+    - name: Install the timer
+      when: fleet_figures_timer == 'present'
+      block:
+        - name: Is the program the timer runs in the checkout
+          ansible.builtin.stat:
+            path: "{{ fleet_figures_program }}"
+          register: fleet_figures_program_found
+
+        - name: Refuse to install a timer whose program is not there
+          ansible.builtin.assert:
+            that: fleet_figures_program_found.stat.exists
+            fail_msg: "{{ fleet_figures_program }} does not exist: the checkout is not on `main` yet (fleet-cli-agents-install.yml moves it). Nothing was installed."
+
+        - name: The user's unit folder exists
+          ansible.builtin.file:
+            path: "{{ fleet_figures_unit_dir }}"
+            state: directory
+            mode: "0755"
+
+        - name: Install the unit files
+          ansible.builtin.copy:
+            src: "files/{{ item }}"
+            dest: "{{ fleet_figures_unit_dir }}/{{ item }}"
+            mode: "0644"
+          loop: "{{ fleet_figures_units }}"
+
+        - name: Pick up the units
+          ansible.builtin.systemd:
+            daemon_reload: true
+            scope: user
+
+        - name: Enable and start the timer
+          ansible.builtin.systemd:
+            name: a11ign-fleet-figures.timer
+            scope: user
+            state: started
+            enabled: true
+
+        # Read back over systemd's own view: the timer must be listed with a next firing.
+        - name: Read the timer's own state back
+          ansible.builtin.command:
+            argv: [systemctl, --user, list-timers, a11ign-fleet-figures.timer, --no-legend]
+          register: fleet_figures_listed
+          changed_when: false
+          check_mode: false
+
+        - name: The timer must be listed with a next firing
+          ansible.builtin.assert:
+            that: "'a11ign-fleet-figures.timer' in fleet_figures_listed.stdout"
+            fail_msg: "`systemctl --user list-timers a11ign-fleet-figures.timer` must list the timer. Got: {{ fleet_figures_listed.stdout }}"
+
+    - name: Take the timer away
+      when: fleet_figures_timer == 'absent'
+      block:
+        - name: Is the timer's unit file there
+          ansible.builtin.stat:
+            path: "{{ fleet_figures_unit_dir }}/a11ign-fleet-figures.timer"
+          register: fleet_figures_installed
+
+        - name: Stop and disable the timer
+          ansible.builtin.systemd:
+            name: a11ign-fleet-figures.timer
+            scope: user
+            state: stopped
+            enabled: false
+          when: fleet_figures_installed.stat.exists
+
+        - name: Remove the unit files
+          ansible.builtin.file:
+            path: "{{ fleet_figures_unit_dir }}/{{ item }}"
+            state: absent
+          loop: "{{ fleet_figures_units }}"
+
+        - name: Forget the units
+          ansible.builtin.systemd:
+            daemon_reload: true
+            scope: user
+
+        - name: Read back that the timer is gone
+          ansible.builtin.command:
+            argv: [systemctl, --user, list-timers, --all, a11ign-fleet-figures.timer, --no-legend]
+          register: fleet_figures_gone
+          changed_when: false
+          check_mode: false
+
+        - name: The timer must not be listed
+          ansible.builtin.assert:
+            that: "'a11ign-fleet-figures.timer' not in fleet_figures_gone.stdout"
+            fail_msg: "a11ign-fleet-figures.timer is still listed: {{ fleet_figures_gone.stdout }}"

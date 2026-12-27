@@ -1,0 +1,107 @@
+/**
+ * ONE LINE FOR EACH ERROR (A11-1061), out of the same inputs as the figures. PURE. Every line has a fixed `id` made from its source, so an error read
+ * twice is one line: the sender remembers the ids. A line holds closed words, a box name and a job ID, and never a message.
+ */
+import { readerOf } from "./figures.ts";
+import type { Inputs, Job } from "./inputs.ts";
+import type { LineReader } from "./kinds.ts";
+import { isFactsJob, isTerminal } from "../fleet-jobs/types.ts";
+import type { CaptureEntry } from "../fleet-jobs/types.ts";
+import { JOB_ID } from "../fleet-jobs/store.ts";
+
+export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader };
+
+/** How far back an error is ever asked for. */
+export const LOOKBACK_MS = 7 * 24 * 3_600_000;
+
+const BOX_NAME = /^[\w.-]{1,64}$/;
+/** A worker's `fault` is a short code; anything else could be a message. */
+const FAULT_CODE = /^[a-z][a-z0-9-]{0,40}$/;
+/** The capture client's own deadline, which it says in words and no code. */
+const CLIENT_DEADLINE = /did not finish within/;
+/** How the runner words a bounce (`WHY` in `runner.ts`). */
+const BOUNCE_KINDS: [string, string][] = [["refused", "capture-refused"], ["timed out", "capture-timed-out"], ["a foreign window", "foreign-window"]];
+
+function failureKind(inputs: Inputs, job: string, entry: CaptureEntry): string {
+  const fault = (inputs.record(job, entry.file)?.capture as { fault?: unknown } | null | undefined)?.fault;
+  if (typeof fault === "string" && FAULT_CODE.test(fault)) return fault;
+  if (entry.httpStatus !== 0) return "capture-failed";
+  return CLIENT_DEADLINE.test(entry.error ?? "") ? "capture-timed-out" : "capture-no-answer";
+}
+
+/** A capture that was sent and failed. One never sent is its box's leaving, which has its own line. */
+function failedCaptures(inputs: Inputs, { id, request, state }: Job, since: number): ErrorLine[] {
+  return state!.captures.flatMap((entry) => {
+    const at = Date.parse(entry.finishedAt ?? "");
+    if (entry.status !== "failed" || !entry.startedAt || !(at >= since)) return [];
+    return [{ id: `${id}:${entry.file}:${at}`, at, box: entry.box, kind: failureKind(inputs, id, entry), job: id, reader: readerOf(request, entry) }];
+  });
+}
+
+function handedBack({ id, request, state }: Job, since: number): ErrorLine[] {
+  return state!.captures.flatMap((entry) => (entry.bounces ?? []).flatMap((bounce) => {
+    const at = Date.parse(bounce.at);
+    const kind = BOUNCE_KINDS.find(([words]) => bounce.reason.startsWith(words))?.[1];
+    return at >= since && kind ? [{ id: `${id}:${entry.file}:bounce:${at}`, at, box: bounce.box, kind, job: id, reader: readerOf(request, entry) }] : [];
+  }));
+}
+
+/** The store keeps no time for a box's leaving, so the last thing the job says of the box stands for it, and the job's start when it says nothing. */
+function lastSeenIn({ state }: Job, box: string): number {
+  const times = state!.captures.flatMap((c) => [...(c.box === box ? [c.finishedAt] : []), ...(c.bounces ?? []).filter((b) => b.box === box).map((b) => b.at)]);
+  return Math.max(...[...times, state!.startedAt].map((at) => Date.parse(at ?? "")).filter(Number.isFinite), 0);
+}
+
+/**
+ * Its time can be older than the last read, so it is held to the lookback and not to `since`: the sender's memory keeps it one line.
+ */
+function leftBoxes(job: Job, floor: number): ErrorLine[] {
+  const { id, state } = job;
+  if (isTerminal(state!.state) && !(Date.parse(state!.finishedAt ?? "") >= floor)) return [];
+  return state!.dropped.flatMap(({ box }) => {
+    const at = lastSeenIn(job, box);
+    return at >= floor ? [{ id: `${id}:${box}:left`, at, box, kind: "box-left-job", job: id, reader: "none" as const }] : [];
+  });
+}
+
+function jobErrors(inputs: Inputs, since: number, floor: number): ErrorLine[] {
+  return (inputs.jobs ?? []).flatMap((job) => {
+    if (!job.state || isFactsJob(job.request) || !JOB_ID.test(job.id)) return [];
+    return [...failedCaptures(inputs, job, since), ...handedBack(job, since), ...leftBoxes(job, floor)];
+  });
+}
+
+const ofNoJob = (line: Omit<ErrorLine, "job" | "reader">, reader: LineReader = "none"): ErrorLine => ({ ...line, job: "none", reader });
+
+function watchErrors({ watch }: Inputs, since: number): ErrorLine[] {
+  return Object.entries(watch?.boxes ?? {}).flatMap(([box, record]) => record.errors.filter((e) => e.at >= since)
+    .map((e) => ofNoJob({ id: e.id, at: e.at, box, kind: e.kind }, e.reader)));
+}
+
+/** A box the sweep woke and got no answer from. One the watch has already said is silent is not said twice. A parked box is off on purpose. */
+function sweepErrors({ sweep, watch, inventory }: Inputs, floor: number): ErrorLine[] {
+  const expected = new Set((inventory ?? []).filter((box) => !box.parked).map((box) => box.name));
+  return Object.entries(sweep?.boxes ?? {}).flatMap(([box, { unreachableSince }]) => {
+    const at = Date.parse(unreachableSince ?? "");
+    return at >= floor && expected.has(box) && !watch?.boxes[box]?.silentSaid ? [ofNoJob({ id: `sweep:${box}:${at}`, at, box, kind: "box-unreachable" })] : [];
+  });
+}
+
+/** A freeze lever that did not hold, and a deploy, provision or patch that failed on a box. */
+function updateErrors({ freeze, plays }: Inputs, since: number, floor: number): ErrorLine[] {
+  const unheld = Object.entries(freeze?.missed ?? {}).flatMap(([box, miss]) => {
+    const at = Date.parse(miss.since);
+    return miss.why === "not-held" && at >= floor ? [ofNoJob({ id: `freeze:${box}:${at}`, at, box, kind: "update-failed" })] : [];
+  });
+  const failed = (plays ?? []).filter((play) => play.at >= since).map((play) => ofNoJob({ id: `play:${play.unit}:${play.box}:${play.at}`, at: play.at, box: play.box, kind: "update-failed" }));
+  return [...unheld, ...failed];
+}
+
+/** Every error since `since` (never more than the lookback ago), oldest first. */
+export function errorsFrom(inputs: Inputs, since: number): ErrorLine[] {
+  const floor = inputs.now - LOOKBACK_MS;
+  const from = Math.max(since, floor);
+  return [...jobErrors(inputs, from, floor), ...watchErrors(inputs, from), ...sweepErrors(inputs, floor), ...updateErrors(inputs, from, floor)]
+    .filter((line) => BOX_NAME.test(line.box))
+    .sort((a, b) => a.at - b.at);
+}

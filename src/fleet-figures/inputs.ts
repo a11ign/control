@@ -1,0 +1,30 @@
+import type { JobRequest, JobStateFile, CaptureRecord } from "../fleet-jobs/types.ts";
+import type { ServiceBeat } from "../fleet-jobs/view.ts";
+import type { Ledger } from "../fleet-leases/types.ts";
+import type { FreezeDay } from "../fleet-leases/freeze-day.ts";
+import type { SinceRecord } from "../fleet-since.ts";
+import type { BoxWatch } from "./box-watch.ts";
+
+export type Job = { id: string; request: JobRequest; state: JobStateFile | null; cancelled: boolean };
+/** One line of a play's recap that counts a failure: an update that failed on a box. */
+export type PlayFailure = { unit: string; box: string; at: number };
+
+export const SOURCES = ["inventory", "ledger", "jobs", "sweep", "freeze", "plays", "box_watch", "power", "service"] as const;
+export type Source = (typeof SOURCES)[number];
+
+/** Everything the figures and the errors are worked out from. Null is a record that could not be read. */
+export type Inputs = {
+  now: number;
+  inventory: { name: string; parked: boolean }[] | null;
+  ledger: Ledger | null;
+  jobs: Job[] | null;
+  record: (job: string, file: string) => CaptureRecord | null;
+  sweep: SinceRecord | null;
+  freeze: FreezeDay | null;
+  plays: PlayFailure[] | null;
+  watch: BoxWatch | null;
+  /** The boxes the idle power-off has switched off. */
+  offBoxes: string[] | null;
+  beat: ServiceBeat | null;
+  sources: Record<Source, boolean>;
+};
