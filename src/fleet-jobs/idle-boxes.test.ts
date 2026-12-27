@@ -63,8 +63,52 @@ test("a count job that needs all its boxes at once says how many are free, and `
     `${id} (A11-243) needs all 2 boxes at once and 1 is free; waits for w3, held by ${HOLDER}; w4, held by ${HOLDER}`,
   ]);
   t.claims.release(id);
+  t.done();
+});
+
+const firstInLine = (id: string, boxes: string): string =>
+  `${id} (A11-243) is first in line for ${boxes} and has not taken a box yet: the service wakes and checks a box before it takes it`;
+
+test("a `ready` job takes what is ready, and a count with nothing held starts on what it can have: neither is said to wait for all", () => {
+  const t = rig({ parked: ["w4"] });
+  const short = t.queue(count(3), { allAtOnce: true });
+  assert.equal(t.lines()[1], firstInLine(short, "w2, w3"));
+  t.claims.release(short);
+  t.hold(["w3"]);
   const ready = t.queue({ kind: "ready" });
-  assert.equal(t.lines()[1], `${ready} (A11-243) wants every ready box at once; waits for w3, held by ${HOLDER}; w4, held by ${HOLDER}`);
+  assert.equal(t.lines()[1], firstInLine(ready, "w2"));
+  t.done();
+});
+
+test("a trial job that asks for a count is given only a box the trial records say carries its release", () => {
+  const trial = { layer: "nvda-worker", package: "p", version: "1.0.0", code: "new" } as const;
+  const record = { box: "w4", owner: "A11-243", release: "p@1.0.0", code: "new", core: "c", startedAt: "2026-10-25T09:00:00Z" };
+  const t = rig({ trials: [record] });
+  t.hold(["w4"]);
+  t.queue(count(1), { trial });
+  assert.deepEqual(t.lines(), ["2 boxes are idle and no waiting job can use them: w2, w3 (the waiting jobs could not use them)"]);
+  t.ledger.releaseAll("fj-holder");
+  assert.equal(t.lines()[0], "1 box is idle while 1 job waits: w4");
+  t.done();
+});
+
+test("a box a running job has had, or a queued job named and gave up on, is not said to be one it never asked for", () => {
+  const t = rig({}, ["w2", "w3", "w4", "w5"]);
+  t.hold(["w4"]);
+  const running = t.queue(count(3));
+  assert.ok(t.ledger.take(running, ["w2", "w3"]).taken);
+  t.store.writeState(running, { version: 1, state: "running", boxes: ["w2", "w3"], readings: {}, dropped: [], captures: [], notes: [], startedAt: null });
+  t.ledger.releaseBoxes(running, ["w2"]);
+  const entry = () => t.claims.enqueue(t.requestOf(running), { want: { count: 1 }, cannotUse: ["w2", "w5"] });
+  entry();
+  assert.deepEqual(t.lines(), [
+    "1 box is idle and no waiting job can use it: w2 (the waiting jobs have had it)",
+    "1 box is idle and no waiting job can use it: w5 (the waiting jobs could not use it)",
+  ]);
+  t.claims.release(running);
+  const queued = t.queue(named("w4", "w5"));
+  t.claims.enqueue(t.requestOf(queued), { want: { named: ["w4"] } });
+  assert.ok(t.lines().includes("1 box is idle and no waiting job can use it: w5 (the waiting jobs could not use it)"), t.lines().join("\n"));
   t.done();
 });
 

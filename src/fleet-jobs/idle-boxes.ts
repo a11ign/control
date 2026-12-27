@@ -23,14 +23,17 @@ export type IdleInputs = IdleFleet & {
   ledger: Ledger;
   /** The request of each job that waits, by its ID. */
   requests: ReadonlyMap<string, JobRequest>;
+  /** The boxes each running one has had and not dropped, by its ID. */
+  had: ReadonlyMap<string, readonly string[]>;
 };
 
 type Box = IdleFleet["boxes"][number];
 
 const counted = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 const idleBoxes = (n: number): string => `${counted(n, "box is", "boxes are")} idle`;
+const byNumber = (a: string, b: string): number => a.localeCompare(b, "en", { numeric: true });
 
-/** Why no capture job may use a box, or null when one may. */
+/** What keeps a box out of capture, or null when nothing does. */
 function unfitReason({ name, parked }: Box, { drifting, trials }: IdleInputs): string | null {
   if (parked) return parkedWords(parked);
   if (drifting[name]) return drifting[name]!;
@@ -38,17 +41,23 @@ function unfitReason({ name, parked }: Box, { drifting, trials }: IdleInputs): s
   return trial ? `on ${trial.owner}'s trial of ${trial.release} since ${trial.startedAt}` : null;
 }
 
-/** Whether this job may use a box with that against it: a trial job and a facts job are not held to the manifest, and neither is given a parked box. */
-function mayHave(request: JobRequest, box: Box, inputs: IdleInputs): boolean {
-  if (unfitReason(box, inputs) === null) return true;
-  return !box.parked && (isFactsJob(request) || request.trial !== undefined);
+/**
+ * Whether the service would give this job the box. No job is given a parked one, and a facts job is not held to the manifest. A trial job is held to its
+ * release instead: its named boxes are its own, and a count or `ready` takes only a box the trial records say carries that code.
+ */
+function wouldBeGiven(request: JobRequest, box: Box, inputs: IdleInputs): boolean {
+  if (box.parked) return false;
+  if (isFactsJob(request)) return true;
+  const { trial, boxes } = request;
+  if (trial) return boxes.kind === "named" || inputs.trials.some((record) => record.box === box.name && record.code === trial.code);
+  return unfitReason(box, inputs) === null;
 }
 
 /** The first in the queue that could have the box: a waiting job, or a scheduled `maintain`, which a box out of capture is nothing to. */
 function firstInLine(box: Box, inputs: IdleInputs): Waiter | undefined {
   return inOrder(inputs.ledger.queue).find((w) => {
     const request = inputs.requests.get(w.id);
-    return mayUse(w, box.name) && (request ? mayHave(request, box, inputs) : unfitReason(box, inputs) === null);
+    return mayUse(w, box.name) && (request ? wouldBeGiven(request, box, inputs) : unfitReason(box, inputs) === null);
   });
 }
 
@@ -59,7 +68,7 @@ type Standing = { waiter: Waiter; excluded: Availability["excluded"]; inputs: Id
 
 /** How many idle boxes an all-or-nothing count job could take now. */
 const freeFor = ({ waiter, excluded, inputs, idle }: Standing): number =>
-  idle.filter((box) => !excluded[box.name] && mayHave(inputs.requests.get(waiter.id)!, box, inputs)).length;
+  idle.filter((box) => !excluded[box.name] && wouldBeGiven(inputs.requests.get(waiter.id)!, box, inputs)).length;
 
 /** Why a job that must have its boxes together does not have them, or null when nothing of the booking keeps it from them. */
 function shortWords(standing: Standing): string | null {
@@ -70,10 +79,10 @@ function shortWords(standing: Standing): string | null {
     return held.length ? `needs all ${want.named.length} of its boxes at once and waits for ${heldWords(held, excluded)}` : null;
   }
   const held = Object.keys(excluded);
-  const waits = held.length ? `; waits for ${heldWords(held, excluded)}` : "";
-  if ("ready" in want) return held.length ? `wants every ready box at once${waits}` : null;
+  // The service starts a `ready` job on what is ready, and a short count on what it got when nothing is held.
+  if ("ready" in want || !held.length) return null;
   const free = freeFor(standing);
-  return free < want.count ? `needs all ${want.count} boxes at once and ${counted(free, "is", "are")} free${waits}` : null;
+  return free < want.count ? `needs all ${want.count} boxes at once and ${counted(free, "is", "are")} free; waits for ${heldWords(held, excluded)}` : null;
 }
 
 /** What the first in line for some idle boxes is waiting for. */
@@ -101,17 +110,32 @@ function heldBackLines(firsts: Map<Waiter, Box[]>, inputs: IdleInputs, idle: Box
   return [`${idleBoxes(boxes.length)} while ${jobs}: ${boxes.join(", ")}`, ...reasons];
 }
 
-const byNumber = (a: string, b: string): number => a.localeCompare(b, "en", { numeric: true });
+/** The reasons a waiting job does not ask for a box, in the order a line gives them. */
+const PASSED_OVER = ["name other boxes", "have had", "could not use"] as const;
 
-/** Why the waiting jobs can use none of these boxes: they named others, or (a count) looked at them and could not use them. */
-function unwantedLine(boxes: Box[], inputs: IdleInputs): string[] {
-  if (!boxes.length) return [];
-  const waiting = inputs.ledger.queue.filter((w) => inputs.requests.has(w.id));
-  const named = waiting.filter((w) => "named" in w.want).length;
-  const it = boxes.length === 1 ? "it" : "them";
-  const couldNot = `could not use ${it}`;
-  const why = named === waiting.length ? "name other boxes" : named ? `name other boxes, or ${couldNot}` : couldNot;
-  return [`${idleBoxes(boxes.length)} and no waiting job can use ${it}: ${boxes.map((box) => box.name).join(", ")} (the waiting jobs ${why})`];
+function passedOver(waiter: Waiter, box: string, inputs: IdleInputs): (typeof PASSED_OVER)[number] {
+  if (inputs.had.get(waiter.id)?.includes(box)) return "have had";
+  const { boxes } = inputs.requests.get(waiter.id)!;
+  return boxes.kind === "named" && !boxes.names.includes(box) ? "name other boxes" : "could not use";
+}
+
+/** Why no waiting job asks for a box, ending in the pronoun `them` where a reason needs one. */
+function whyUnwanted(box: string, inputs: IdleInputs, them: "it" | "them"): string {
+  const found = new Set(inputs.ledger.queue.filter((w) => inputs.requests.has(w.id)).map((w) => passedOver(w, box, inputs)));
+  return PASSED_OVER.filter((why) => found.has(why)).map((why) => why === "name other boxes" ? why : `${why} ${them}`).join(", or ");
+}
+
+/** The idle boxes that no waiting job asks for, one line for each reason. */
+function unwantedLines(boxes: Box[], inputs: IdleInputs): string[] {
+  const byWhy = new Map<string, string[]>();
+  for (const { name } of boxes) {
+    const why = whyUnwanted(name, inputs, "it");
+    byWhy.set(why, [...(byWhy.get(why) ?? []), name]);
+  }
+  return [...byWhy.values()].map((names) => {
+    const them = names.length === 1 ? "it" : "them";
+    return `${idleBoxes(names.length)} and no waiting job can use ${them}: ${names.join(", ")} (the waiting jobs ${whyUnwanted(names[0]!, inputs, them)})`;
+  });
 }
 
 /** One line or more when boxes are idle while jobs wait, and none otherwise. PURE. */
@@ -129,7 +153,7 @@ export function idleBoxLines(inputs: IdleInputs): string[] {
     if (unfit) outOfCapture.push(`${box.name} is idle and out of capture: ${unfit}`);
     else unwanted.push(box);
   }
-  return [...heldBackLines(firsts, inputs, idle), ...unwantedLine(unwanted, inputs), ...outOfCapture];
+  return [...heldBackLines(firsts, inputs, idle), ...unwantedLines(unwanted, inputs), ...outOfCapture];
 }
 
 /** The request of a queue entry's job, when it is a fleet job that still waits: one cancelled or ended is only waiting to be let go. */
@@ -141,20 +165,31 @@ function waitingRequest(store: JobStore, { id, holder }: Waiter): JobRequest | n
   return request?.ok ? request.value : null;
 }
 
+function hadBy(store: JobStore, id: string): string[] {
+  const state = store.readState(id);
+  if (!state?.ok) return [];
+  const { boxes, dropped } = state.value;
+  return boxes.filter((box) => !dropped.some((d) => d.box === box));
+}
+
 export type IdleSources = { ledger: LeaseLedger; store: JobStore; fleet: () => IdleFleet };
 
 function linesFrom({ ledger, store, fleet }: IdleSources): string[] {
   const read = ledger.live();
   if (!read.ok) throw new Error(read.reason);
   const requests = new Map<string, JobRequest>();
+  const had = new Map<string, string[]>();
   const queue = read.ledger.queue.filter((w) => {
     if (w.holder !== holderOf(w.id)) return true;
     const request = waitingRequest(store, w);
-    if (request) requests.set(w.id, request);
+    if (request) {
+      requests.set(w.id, request);
+      had.set(w.id, hadBy(store, w.id));
+    }
     return request !== null;
   });
   // With no job waiting nothing is said, and the fleet is not read.
-  return requests.size ? idleBoxLines({ ...fleet(), ledger: { ...read.ledger, queue }, requests }) : [];
+  return requests.size ? idleBoxLines({ ...fleet(), ledger: { ...read.ledger, queue }, requests, had }) : [];
 }
 
 /** What `fleet job list` adds on stderr: the lines, or one that says why they cannot be told. It never throws, since the jobs are listed either way. */
