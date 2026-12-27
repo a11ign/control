@@ -66,6 +66,41 @@ test("skipped structure sweeps with no modal still take the box out", async () =
   assert.equal(state.state, "failed");
 });
 
+const sweptTo = (stop: string): CaptureResult => ({
+  status: 500,
+  json: {
+    error: "the page has 0 headings and 1 links, but the structure is empty",
+    fault: "structure-sweeps-skipped",
+    diagnostics: [{ event: "sweep", type: "heading", prevStop: stop, nextStop: stop }, { event: "structureSelfCheck", behindModal: null }],
+  },
+});
+
+test("five pages NVDA answered none for, twice each on two boxes, fail alone and both boxes stay (A11-1019)", async () => {
+  const empty = ["end-main-empty-div", "empty-divs", "hidden-live-div", "live-div", "nothing"].map(url);
+  const ordinary = ["one", "two", "three"].map(url);
+  const emptyAnswer = sweptTo("exhausted");
+  const t = harness({ capture: async (_box, body) => (empty.includes(body.url as string) ? emptyAnswer : ok) });
+  const id = t.submit({ kind: "count", count: 2 }, { pages: [...empty, ...ordinary], passes: 2 });
+  await t.drain();
+  const state = t.state(id);
+  assert.equal(state.state, "done");
+  assert.deepEqual(state.dropped, []);
+  assert.equal(state.captures.length, 16);
+  for (const entry of state.captures) {
+    const isEmpty = empty.includes(entry.page!);
+    assert.equal(entry.status, isEmpty ? "failed" : "done", entry.page);
+    if (isEmpty) assert.equal(entry.error, "the page has 0 headings and 1 links, but the structure is empty");
+  }
+  t.done();
+});
+
+test("sweeps that all ended out of browse mode still take the box out", async () => {
+  const broken = sweptTo("browseModeNotEstablished");
+  const state = await answering([broken, broken, broken, ok]);
+  assert.equal(state.dropped.length, 1);
+  assert.equal(state.state, "failed");
+});
+
 test("a page's failure still resets the refusal count", async () => {
   let refusals = 0;
   const t = harness({ capture: async (_box, body) => {

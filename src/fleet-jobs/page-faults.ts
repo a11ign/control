@@ -28,12 +28,25 @@ const fieldsOf = (value: unknown): Fields => (typeof value === "object" && value
 const marksOf = (diagnostics: unknown): Fields[] => (Array.isArray(diagnostics) ? diagnostics.map(fieldsOf) : []);
 
 /**
- * Whether a modal dialog held headings or links of the page. A broken worker also finds no structure, so without this the code stays the box's fault.
- * The last `structureSelfCheck` mark decides: it is the answered attempt's.
+ * Whether a modal dialog held headings or links of the page. A broken worker also finds no structure, so without this or the proof below the code stays
+ * the box's fault. The last `structureSelfCheck` mark decides: it is the answered attempt's.
  */
 function heldByModal(diagnostics: unknown): boolean {
   const { heading, link } = fieldsOf(marksOf(diagnostics).filter((mark) => mark.event === "structureSelfCheck").at(-1)?.behindModal);
   return Number(heading) > 0 || Number(link) > 0;
+}
+
+/**
+ * Whether NVDA answered every sweep with "none" (A11-1019): at least one `sweep` mark, and each ended `exhausted`, its own "no next heading", both ways. A
+ * mute or stuck box, or one not in browse mode, ends a sweep some other way. A sweep that threw leaves no `sweep` mark, only a `structural` mark with an
+ * `error`, so that mark fails the proof. Known limit: a box whose browse buffer is truly empty
+ * could also say "none" to every sweep. The worker fails the known form of that first, a read-through of only `blank` lines, as `read-only-blank`, which stays the box's fault.
+ */
+function answeredEverySweep(diagnostics: unknown): boolean {
+  const marks = marksOf(diagnostics);
+  if (marks.some((mark) => mark.event === "structural" && mark.error !== undefined)) return false;
+  const sweeps = marks.filter((mark) => mark.event === "sweep");
+  return sweeps.length > 0 && sweeps.every((sweep) => sweep.prevStop === "exhausted" && sweep.nextStop === "exhausted");
 }
 
 /**
@@ -45,7 +58,7 @@ const measuredOverLimit = (diagnostics: unknown): boolean => marksOf(diagnostics
 /** Whether the page caused the failure this answer body reports. A body that does not say so is the box's fault. PURE. */
 export function causedByPage(body: unknown): boolean {
   const { fault, diagnostics } = fieldsOf(body);
-  if (fault === PAGE_FAULT.STRUCTURE_SWEEPS_SKIPPED) return heldByModal(diagnostics);
+  if (fault === PAGE_FAULT.STRUCTURE_SWEEPS_SKIPPED) return heldByModal(diagnostics) || answeredEverySweep(diagnostics);
   if (fault === PAGE_FAULT.RENDERER_OVER_LIMIT) return measuredOverLimit(diagnostics);
   return ALWAYS_THE_PAGES.includes(fault);
 }
