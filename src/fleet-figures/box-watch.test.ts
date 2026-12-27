@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { advanceBoxWatch, healthOf, MAX_ERRORS_PER_BOX, parseBoxWatch, recordBoxAnswers, SILENT_AFTER_MS, TICK_GAP_MS } from "./box-watch.ts";
 import type { BoxAnswer, BoxWatch } from "./box-watch.ts";
+import { BOX_KINDS } from "./kinds.ts";
 
 const MINUTE = 60_000;
 const T0 = 100 * MINUTE;
@@ -86,4 +87,11 @@ test("a pause between ticks longer than the gap says nothing of any box", () => 
   const after = advanceBoxWatch(first, [silent()], T0 + SILENT_AFTER_MS + 1);
   assert.deepEqual([after.boxes.b!.errors, after.boxes.b!.quietSince], [[], T0 + SILENT_AFTER_MS + 1]);
   assert.equal(advanceBoxWatch(first, [silent()], T0 + TICK_GAP_MS).boxes.b!.quietSince, T0, "a shorter one is silence like any other");
+});
+
+test("the worker's own sample answer is taken whole: the same file is its fixture (screenreader-worker src/fixtures/recent-errors.json)", () => {
+  const recentErrors = JSON.parse(readFileSync(join(import.meta.dirname, "worker-recent-errors.json"), "utf8")) as { id: string; at: string; kind: string; reader: string }[];
+  const watch = fed([answer(body({ recentErrors }))]);
+  assert.deepEqual(watch.boxes.b!.errors, recentErrors.map(({ id, at, kind, reader }) => ({ id: `box:b:${id}`, at: Date.parse(at), kind, reader })));
+  assert.deepEqual(recentErrors.map((error) => error.kind), [...BOX_KINDS], "one of each kind a box tells");
 });
