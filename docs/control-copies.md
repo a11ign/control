@@ -31,8 +31,8 @@ Control runs from checkouts on two machines, and each follows `main` by itself (
 ### When it fails
 
 - A build or a read-back that fails before step 3 removes the folder it built. The link has not moved.
-- A wrapper that fails after step 3 switches the link back to the folder before.
-- The updater does not try the same commit again for 60 minutes. A newer commit on `main` is tried at the next firing, and so is a fetch that failed. When the link is already on the commit (the play was cut short after the switch), the play is run again at the next firing.
+- A wrapper that fails after step 3 switches the link back to the folder before. When the play is a rerun on the commit the link already names, there is no folder before: the link stays.
+- The updater does not try a commit whose play failed again for 60 minutes, whatever in the play failed. A newer commit on `main` is tried at the next firing, and so is the updater's own fetch when that is what failed. When the link is already on the commit (the play was cut short after the switch), the play is run again at the next firing.
 - To go back by hand: `ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml -e fleet_cli_ref=<ref>`. The updater leaves a commit that is not on `main` alone.
 
 ### The first move

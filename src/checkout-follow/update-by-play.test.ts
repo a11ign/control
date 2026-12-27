@@ -82,6 +82,7 @@ for (const copy of COPIES) {
     assert.equal(update(box, none), 1);
     assert.equal(box.head(), next, "the tree is on main");
     assert.equal(box.state(copy.state).failure?.step, "play");
+    assert.equal(box.state(copy.state).failure?.commit, null, "the commit is recorded for a copy behind a link only");
     assert.match(box.state(copy.state).failure!.reason, /fatal: \[x\]: FAILED! => msg: the heartbeat is old/);
     assert.equal(update(box, () => copy.reads.unreadable(box)), 1);
     assert.equal(box.state(copy.state).unfinishedPlayFrom, old, "a failed read does not make the unfinished play forgotten");

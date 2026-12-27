@@ -159,6 +159,17 @@ test("when the command fails through the link, the link goes back and the play n
   assert.match(run.output, new RegExp(`failed its read-back on ${next}[\\s\\S]*switched back to ${old}`));
 }));
 
+test("a rerun on the version already in use says there is none to go back to, not that it switched back", { skip }, () => onHost((host) => {
+  assert.equal(host.play().status, 0);
+  const inUse = readlinkSync(host.link);
+  host.fail("wrapper");
+  const run = host.play();
+  assert.notEqual(run.status, 0);
+  assert.equal(readlinkSync(host.link), inUse);
+  assert.match(run.output, /was not moved: there is no other version before it/);
+  assert.doesNotMatch(run.output, /was switched back to/);
+}));
+
 test("on the first run, a command that fails through the link goes back to the checkout that was there", { skip }, () => onHost((host) => {
   host.oldCheckout();
   const old = host.git(host.link, "rev-parse", "HEAD");

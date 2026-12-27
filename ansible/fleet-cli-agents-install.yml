@@ -211,17 +211,18 @@
             switch_link: "{{ fleet_cli_dir }}"
             switch_to: "{{ fleet_cli_previous }}"
             switch_versions: "{{ fleet_cli_versions }}/versions"
-          when: fleet_cli_previous | length > 0
+          when: fleet_cli_previous not in ['', version_dir]
 
         - name: The commit of the version before
           ansible.builtin.command:
             argv: [git, -C, "{{ fleet_cli_previous }}", rev-parse, HEAD]
           register: fleet_cli_previous_head
           changed_when: false
-          when: fleet_cli_previous | length > 0
+          when: fleet_cli_previous not in ['', version_dir]
 
         - name: Say which commits, and stop
           ansible.builtin.fail:
             msg: >-
               The command failed its read-back on {{ version_commit }} ({{ fleet_cli_ref }}), and {{ fleet_cli_dir }}
-              {{ 'was switched back to ' ~ (fleet_cli_previous_head.stdout | trim) if fleet_cli_previous | length > 0 else 'has no version before it to go back to' }}.
+              {{ 'was switched back to ' ~ (fleet_cli_previous_head.stdout | trim) if fleet_cli_previous not in ['', version_dir]
+              else 'was not moved: there is no other version before it to go back to' }}.

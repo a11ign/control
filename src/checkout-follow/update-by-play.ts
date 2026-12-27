@@ -40,23 +40,27 @@ function update(copy: PlayedCopy, { git, gitDir, previous, playStartsFrom }: Att
   const unfinishedFrom = head === target ? previous?.unfinishedPlayFrom ?? null : null;
   if (relation === "current" && unfinishedFrom === null) return { kind: "current", did: null };
 
-  const inPlace = copy.readJobs !== undefined;
-  // `head !== target`: the link is back on the version before. On the target, the play was cut short after the switch, and is run again now.
-  if (!inPlace && head !== target && failedLately(previous, target)) return { kind: "held" };
-  if (copy.readJobs) {
-    const waiting = waitForNoJob(copy.readJobs, copy.proveInstall ? () => withStaging(gitDir, (staging) => during("install", () => installInto(staging, git, target))) : null);
-    if (waiting) return waiting;
-  }
-
+  const { readJobs } = copy;
   const from = unfinishedFrom ?? head;
-  playStartsFrom(from);
-  // A play that moves a checkout in place acts on what it sees change, so a play that is done over starts from where the first one did. A link's play needs no such
-  // thing, and taking a version's own folder back would leave it named for a commit it does not hold.
-  if (inPlace && from !== head) during("play", () => git.read("reset", "--keep", "--quiet", from));
-  onBehalfOf(target, () => {
+  const play = (): void => {
     withStaging(gitDir, (staging) => during("play", () => runPlay(copy, { staging, git, commit: target })));
     if (!git.succeeds("merge-base", "--is-ancestor", target, "HEAD")) throw new StepFailure("play", `${copy.play} succeeded and ${copy.checkout} is still not on ${target}`);
-  });
+  };
+  if (readJobs) {
+    const prove = (): void => { if (copy.proveInstall) withStaging(gitDir, (staging) => during("install", () => installInto(staging, git, target))); };
+    const waiting = waitForNoJob(readJobs, prove);
+    if (waiting) return waiting;
+    playStartsFrom(from);
+    // A play that moves a checkout in place acts on what it sees change, so a play that is done over starts from where the first one did.
+    if (from !== head) during("play", () => git.read("reset", "--keep", "--quiet", from));
+    play();
+  } else {
+    // `head !== target`: the link is back on the version before. On the target, the play was cut short after the switch, and is run again now.
+    if (head !== target && failedLately(previous, target)) return { kind: "held" };
+    playStartsFrom(from);
+    // No reset: taking a version's own folder back would leave it named for a commit it does not hold.
+    onBehalfOf(target, play);
+  }
   return { kind: "current", did: `moved ${from} to ${target} with ${copy.play}` };
 }
 
@@ -66,8 +70,8 @@ function failedLately(previous: FollowState | null, commit: string): boolean {
 }
 
 /** The outcome to stop at while a job is queued or running, or null. The install is proven between two asks: the second is just before the play that restarts the service. */
-function waitForNoJob(readJobs: () => JobsReading, proveInstall: (() => void) | null): Outcome | null {
-  if (activeJobs(readJobs).length === 0) proveInstall?.();
+function waitForNoJob(readJobs: () => JobsReading, proveInstall: () => void): Outcome | null {
+  if (activeJobs(readJobs).length === 0) proveInstall();
   const jobs = activeJobs(readJobs);
   return jobs.length ? { kind: "waiting", reason: `a job is queued or running (${jobs.join(", ")})` } : null;
 }
