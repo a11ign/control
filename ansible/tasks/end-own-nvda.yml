@@ -1,8 +1,11 @@
 ---
-# End OUR NVDA on a box (`own-nvda.yml`, A11-814), then restart the worker that held it.
+# End OUR NVDA on a box (`own-nvda.yml`, A11-814), free the files still held, and restart the worker that held ours.
 #
 # The worker keeps its screen reader running between captures, so an idle box (`/health` not busy, asked by the caller) may still run ours. Only processes whose
 # executable is under the install are ended, by PID and never by name: guidepup's NVDA has the same name. The restart leaves the worker holding no dead session.
+#
+# IT MAY REBOOT THE BOX (A11-1022). NVDA loads a helper DLL into processes that do not run from our folder, so ending ours does not free it, and a delete then
+# fails halfway and leaves a damaged install. When a file is still held, the box is rebooted before anything is deleted, unless the worker has become busy.
 - name: End what runs from our NVDA's folder
   ansible.windows.win_powershell:
     parameters:
@@ -21,6 +24,39 @@
       }
   register: own_nvda_ended
 
-- name: Restart the worker that held it
-  when: own_nvda_ended is changed
-  ansible.builtin.include_tasks: restart-worker.yml
+# A failure from here on, this box's or another's (the play stops every box), must not leave a worker whose NVDA was ended without a restart.
+- name: Free what is still held, and restart the worker that held ours
+  block:
+    - name: Look for held files, before anything is deleted
+      ansible.builtin.include_tasks: own-nvda-held-files.yml
+
+    - name: Restart the worker that held it
+      when: own_nvda_ended is changed and own_nvda_held.held == 0
+      ansible.builtin.include_tasks: restart-worker.yml
+
+    - name: Free the held files with a reboot, which also restarts the worker, one box at a time
+      when: own_nvda_reboot_box == inventory_hostname and own_nvda_held.held > 0
+      ansible.builtin.include_tasks: own-nvda-reboot.yml
+      loop: "{{ ansible_play_hosts }}"
+      loop_control:
+        loop_var: own_nvda_reboot_box
+
+  rescue:
+    - name: Ask whether a worker that was not restarted is busy
+      # A box with nothing held was restarted above, and a rebooted one with its box.
+      when: own_nvda_ended is changed and (own_nvda_held is undefined or own_nvda_held.held > 0) and not (own_nvda_rebooted | default(false))
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "{{ a11y_health_url }}"
+        return_content: true
+        timeout: 10
+      register: own_nvda_health_after_failure
+      failed_when: false
+
+    - name: Restart it, unless a capture is running that the restart would end
+      when: own_nvda_health_after_failure is not skipped and not (own_nvda_health_after_failure.json.busy | default(false))
+      ansible.builtin.include_tasks: restart-worker.yml
+
+    - name: Fail all the same
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_result.msg | default('another box failed, so nothing was deleted here') }}"

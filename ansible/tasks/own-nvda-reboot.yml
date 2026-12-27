@@ -1,0 +1,55 @@
+---
+# Free the held files of ONE box with a reboot (A11-1022). `end-own-nvda.yml` includes it box after box, so ten are never down together (`patch.yml`), and
+# each is asked whether it is busy right before its own reboot, however long the boxes before it took.
+- name: Ask whether the worker is busy now
+  delegate_to: localhost
+  ansible.builtin.uri:
+    url: "{{ a11y_health_url }}"
+    return_content: true
+    timeout: 10
+  register: own_nvda_health_before_reboot
+  failed_when: false
+
+- name: Refuse to reboot a worker that has become busy
+  ansible.builtin.assert:
+    that:
+      - own_nvda_health_before_reboot.status == 200
+      - not (own_nvda_health_before_reboot.json.busy | default(true))
+    fail_msg: >-
+      {{ inventory_hostname }} is busy, or does not answer /health. It was not rebooted, and nothing was deleted.
+
+# A connection that outlives the restart is the suspect for the hang that `patch.yml` records, and `reboot_timeout` did not end it: the task's `timeout` does.
+- name: Close the connection before the restart
+  ansible.builtin.meta: reset_connection
+
+- name: Reboot
+  # The reboot's timings, and the wait below, are `verify-code.yml`'s.
+  throttle: 1
+  timeout: 900
+  ansible.windows.win_reboot:
+    reboot_timeout: 600
+    post_reboot_delay: 15
+
+- name: Remember that the worker was restarted with its box
+  ansible.builtin.set_fact:
+    own_nvda_rebooted: true
+
+- name: Wait for the worker to serve /health after the reboot
+  delegate_to: localhost
+  ansible.builtin.uri:
+    url: "{{ a11y_health_url }}"
+    status_code: 200
+    timeout: 10
+  register: own_nvda_health_after_reboot
+  retries: 40
+  delay: 10
+  until: own_nvda_health_after_reboot.status is defined and own_nvda_health_after_reboot.status == 200
+
+- name: Look for held files again
+  ansible.builtin.include_tasks: own-nvda-held-files.yml
+
+- name: Fail while a file is still held
+  ansible.builtin.assert:
+    that: own_nvda_held.held == 0
+    fail_msg: >-
+      {{ own_nvda_held.held }} path(s) are still held after a reboot: {{ own_nvda_held.files | join('; ') }}. Nothing was deleted.
