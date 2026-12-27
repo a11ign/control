@@ -1,11 +1,11 @@
-# A11-1065: `fleet job list` says when boxes are idle while jobs wait, and why
+# A11-1065: a page job starts on the boxes that are free and takes the others as they come free
 
-Step 2 of 2. When boxes are idle while jobs wait, `list` names them on stderr with the reason: a job needs all its boxes at once, a job is first in line and has not taken them yet, no waiting job can use them, or they are out of capture. `--json` on stdout is the same list. The control plane checks a submit's `allAtOnce`.
+A page job that names two or more boxes, or asks for a count of two or more, starts when one is free and takes each other box when it comes free. `--all-at-once` keeps the old rule, and `fleet capture submit` says whether the job runs or waits.
 
 Acceptance:
 
 ```bash
-node --test src/fleet-jobs/idle-boxes.test.ts src/fleet-jobs/partial-start.test.ts src/fleet-jobs/queue-replay.test.ts src/fleet-leases/grant.test.ts
+node --test src/fleet-jobs/partial-start.test.ts src/fleet-jobs/queue-replay.test.ts src/fleet-jobs/submit-standing.test.ts src/fleet-leases/grant.test.ts src/fleet-leases/ledger.test.ts src/fleet-leases/eta.test.ts
 ```
 
-**What the block shows:** `idle-boxes.test.ts` runs `list` over a real store and lease ledger in temp folders, one case for each kind of line, one for no line, one that `--json` on stdout is unchanged and one for a ledger that cannot be read. The other files are step 1's two Done-when lines: a ten-box job with one box held starts on nine and takes the tenth, a one-box job behind it gets its turn, the all-at-once option waits, and the queue of 2026-12-27 replayed puts the nine idle boxes to work. No box is touched.
+**What the block shows:** over a real store and lease ledger in temp folders, with a fake fleet: a ten-box job with one box held starts on nine and takes the tenth; a one-box job behind it gets its turn; the all-at-once options wait; the queue of 2026-12-27 replayed puts the nine idle boxes to work. No box is touched.
