@@ -83,3 +83,9 @@ test("--all-at-once is sent with the job, and refused beside `ready`", async () 
   assert.equal(refused.payload, null);
   assert.match(refused.err, /--all-at-once is for a number of boxes or box names/);
 });
+
+test("`ready` is submitted without the option, and --every-box is sent with the job", async () => {
+  assert.equal((await submit([runningView(10)], { args: ["--boxes", "ready"] })).exit, 0);
+  assert.equal((await submit([runningView(10)], { args: ["--every-box"] })).payload?.everyBox, true);
+  assert.equal((await submit([runningView(10)])).payload?.everyBox, undefined);
+});

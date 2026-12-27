@@ -616,3 +616,36 @@ test("a job that ends while a box is still waking for it leaves no place in the 
   assert.deepEqual(after.ledger.queue, []);
   t.done();
 });
+
+test("auto-off keeps a box a waiting count job may use, and not one it cannot", () => {
+  const t = rig();
+  t.ledger.enqueue({ id: "fj-c", holder: holderOf("fj-c"), kind: "capture", label: "a count job", want: { count: 2 }, partial: true, cannotUse: ["w4"], enqueuedAt: 1 });
+  assert.deepEqual(["w2", "w4"].map((box) => signalsOf(t.ledger).leasePending(box)), [true, false]);
+  t.done();
+});
+
+test("a resumed job whose box is gone holds its second passes back for the box still to come", async () => {
+  const gone = new Set<string>();
+  const inner = staticResolver(boxesNamed("w2", "w3", "w4"));
+  const boxes: BoxResolver = { ...inner, async locate(names) {
+    const found = await inner.locate(names.filter((n) => !gone.has(n)));
+    return { found: found.found, missing: names.filter((n) => gone.has(n)) };
+  } };
+  const t = rig(["w2", "w3", "w4"], { boxes });
+  t.hold("w4");
+  const id = t.submit(named("w2", "w3", "w4"), { pages: pages(3), passes: 2 });
+  await t.step();
+  const stopped = t.runner.stop();
+  await t.captures.finish();
+  await stopped;
+  gone.add("w2");
+  const next = new Runner(t.deps);
+  await t.step(next);
+  assertApart(t, id);
+  assert.ok(t.state(id).captures.some((c) => c.box === ""), "held for w4, not shared on w3");
+  t.letGo();
+  await t.finishAll([id], next);
+  assertEveryPassOnce(t, id, 6);
+  assertApart(t, id);
+  t.done();
+});
