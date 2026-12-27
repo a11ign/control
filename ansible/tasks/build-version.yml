@@ -35,7 +35,7 @@
 # `main` always, whatever ref is asked for: the updater reads `origin/main` to say how far behind a version is.
 - name: Fetch main, then the ref asked for
   ansible.builtin.command:
-    argv: [git, -C, "{{ version_root }}/repo.git", fetch, --force, --quiet, origin, "{{ item }}"]
+    argv: [git, -c, core.hooksPath=a11y-no-hooks, -C, "{{ version_root }}/repo.git", fetch, --force, --quiet, origin, "{{ item }}"]
   loop: ["+refs/heads/main:refs/remotes/origin/main", "{{ version_ref }}"]
   changed_when: false
 

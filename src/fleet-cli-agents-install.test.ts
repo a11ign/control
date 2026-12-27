@@ -33,6 +33,7 @@ const BUILD = taskFile("build-version.yml");
 
 test("each version is a detached worktree, built with no repository hook and never pulled", () => {
   assert.match(BUILD, /core\.hooksPath=a11y-no-hooks, -C, "\{\{ version_root \}\}\/repo\.git", worktree, add, --detach/);
+  assert.match(BUILD, /core\.hooksPath=a11y-no-hooks, -C, "\{\{ version_root \}\}\/repo\.git", fetch,/, "a fetch moves refs, which can run a hook too");
   assert.ok(![TASKS, BUILD, taskFile("switch-version.yml")].some((text) => /\bpull\b|\bmerge\b/.test(text)), "an appliance checkout is never merged");
 });
 
