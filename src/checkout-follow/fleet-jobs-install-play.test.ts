@@ -61,6 +61,8 @@ case "$1" in
 esac`);
 
   const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: at("home"), ANSIBLE_HOME: at("ansible-home"), ANSIBLE_LOCAL_TEMP: at("ansible-tmp"),
+    // A local connection finds `~` in the password database, not in HOME, so without this a run writes in the real one.
+    ANSIBLE_REMOTE_TEMP: at("ansible-remote-tmp"),
     A11Y_PVE_KEY: "/dev/null",
     // East of UTC: a heartbeat's time read as local time there is an hour old.
     TZ: "Europe/Berlin" };
