@@ -302,7 +302,7 @@ playTest("it installs the build whole, changes nothing the second time, repairs 
   mkdirSync(join(home, "own-nvda-state"));
   const removed = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
   assert.equal(removed.status, 0, removed.output);
-  for (const name of ["own-nvda", "own-nvda-state", "own-nvda.files.sha256"]) assert.equal(existsSync(join(home, name)), false, name);
+  for (const name of ["own-nvda", "own-nvda.held-probe", "own-nvda-state", "own-nvda.files.sha256"]) assert.equal(existsSync(join(home, name)), false, name);
   const gone = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
   assert.match(gone.output, /box-a +: ok=\d+ +changed=0 /);
 });
@@ -420,7 +420,7 @@ playTest("a file held by a process that does not run from the install is freed w
     assert.equal(fleet.reboots().length, 1);
     assert.deepEqual(fleet.reboots()[0].slice(2), [600, 15], "verify-code.yml's timings");
     assert.equal(fleet.askedAt.length - before, 4, "it asked until /health answered 200");
-    assert.match(removed.output, new RegExp(`1 file\\(s\\) of \\S+ are held: \\S+library\\.zip \\(held by python[\\d.]* \\(PID ${holder.pid}\\)\\)\\.`));
+    assert.match(removed.output, new RegExp(`1 path\\(s\\) of \\S+ are held: \\S+library\\.zip \\(held by python[\\d.]* \\(PID ${holder.pid}\\)\\)\\.`));
     assert.equal(fleet.workerStarts(), 0, "the reboot replaces the restart");
     assert.equal(existsSync(fleet.installed), false);
   });
@@ -465,11 +465,27 @@ playTest("a holder that shows no module of the install is said to be unidentifie
   try {
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
     assert.notEqual(failed.status, 0);
-    assert.match(failed.output, /1 file\(s\) are still held after a reboot: \S+library\.zip \(holder not identified\)\. Nothing was deleted/);
+    assert.match(failed.output, /1 path\(s\) are still held after a reboot: \S+library\.zip \(holder not identified\)\. Nothing was deleted/);
     assert.equal(fleet.reboots().length, 1);
     assert.deepEqual(installedFiles(fleet.installed), BUILD);
   } finally {
     holder.kill("SIGKILL");
+  }
+});
+
+playTest("a folder that cannot be moved while no file is held is freed with a reboot, and failed if it stays so", async (fleet) => {
+  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  // Windows refuses to rename a folder a process works in; Linux does not, so the folder above is closed to renames instead.
+  const above = dirname(fleet.installed);
+  chmodSync(above, 0o555);
+  try {
+    const failed = await fleet.run(...ONE_BOX, ...ABSENT);
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.output, /1 path\(s\) are still held after a reboot: \S+own-nvda \(holder not identified\)\. Nothing was deleted/);
+    assert.equal(fleet.reboots().length, 1);
+    assert.deepEqual(installedFiles(fleet.installed), BUILD);
+  } finally {
+    chmodSync(above, 0o755);
   }
 });
 
@@ -482,10 +498,10 @@ playTest("a failure names every held file, past the five the log lists, each wit
     for (const name of unseen) holders.push(await holdFile(join(fleet.installed, name), { listedAsModule: false }));
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
     assert.notEqual(failed.status, 0);
-    const [, named] = /6 file\(s\) are still held after a reboot: (.*)\. Nothing was deleted/.exec(failed.output) ?? [];
+    const [, named] = /6 path\(s\) are still held after a reboot: (.*)\. Nothing was deleted/.exec(failed.output) ?? [];
     assert.match(named, new RegExp(`library\\.zip \\(held by python[\\d.]* \\(PID ${holders[0].pid}\\)\\)`));
     for (const name of unseen) assert.ok(named.includes(`${name} (holder not identified)`), name);
-    const [, logged] = /6 file\(s\) of \S+ are held: (.*)/.exec(failed.output) ?? [];
+    const [, logged] = /6 path\(s\) of \S+ are held: (.*)/.exec(failed.output) ?? [];
     assert.equal(logged.match(/\((held by|holder not identified)/g)?.length, 5);
   } finally {
     for (const holder of holders) holder.kill("SIGKILL");

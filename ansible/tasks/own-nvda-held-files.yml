@@ -1,9 +1,9 @@
 ---
-# Which files of our install does another process hold? Changes nothing but a read-only mark, and deletes nothing (A11-1022).
+# Which files of our install does another process hold, or is the folder itself held? Deletes nothing, and leaves no change but a cleared read-only mark (A11-1022).
 #
 # `end-own-nvda.yml` includes it before anything is deleted, and `own-nvda-reboot.yml` again after the reboot. A file is held when it cannot be opened for writing and shared with nobody. NVDA loads its
 # helper DLL into other processes, which do not run from our folder, and Windows will not delete the file while one still has it.
-# The answer is `own_nvda_held`: `held`, how many files; `files`, every one of them, each with the processes seen to have loaded it, or `holder not
+# The answer is `own_nvda_held`: `held`, how many files; `files`, every one of them (or the install folder), each with the processes seen to have loaded it, or `holder not
 # identified`: not every process shows its modules, and one that only works in the folder loads nothing. The holders decide nothing.
 - name: Look for files of our install that are held
   ansible.windows.win_powershell:
@@ -26,6 +26,14 @@
             catch [IO.IOException], [UnauthorizedAccessException] { $file.FullName }
           }
         })
+        if ($held.Count -eq 0 -and (Test-Path -LiteralPath $Install)) {
+          # A process that only works in the folder holds no file, and Windows refuses to rename a folder that one works in. So it is renamed and back.
+          $aside = "$Install.held-probe"
+          $moved = $false
+          try { [IO.Directory]::Move($Install, $aside); $moved = $true }
+          catch [IO.IOException], [UnauthorizedAccessException] { $held = @($Install) }
+          if ($moved) { [IO.Directory]::Move($aside, $Install) }
+        }
         if ($held.Count -eq 0 -or [DateTime]::UtcNow -ge $deadline) { break }
         Start-Sleep -Milliseconds 500
       }
@@ -54,4 +62,4 @@
   when: own_nvda_held.held > 0
   ansible.builtin.debug:
     msg: >-
-      {{ own_nvda_held.held }} file(s) of {{ own_nvda_box.install }} are held: {{ own_nvda_held.files[:5] | join('; ') }}.
+      {{ own_nvda_held.held }} path(s) of {{ own_nvda_box.install }} are held: {{ own_nvda_held.files[:5] | join('; ') }}.
