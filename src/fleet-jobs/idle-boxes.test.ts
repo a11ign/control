@@ -1,0 +1,197 @@
+/**
+ * WHAT `fleet job list` SAYS OF IDLE BOXES (A11-1065): through `remote.ts`'s own `list`, over a real job store and a real lease ledger in temp folders,
+ * and through the `fleet` command. No box and no control plane.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { holderOf, ledgerClaims } from "./claims.ts";
+import { EXIT, main, realDeps } from "./cli.ts";
+import type { IdleFleet } from "./idle-boxes.ts";
+import { remote, submitRefusal } from "./remote.ts";
+import type { SubmitPayload } from "./remote.ts";
+import { harness } from "./runner.fixture.ts";
+import type { BoxRequest, JobRequest } from "./types.ts";
+
+const NOW = Date.UTC(2026, 9, 25, 10, 0, 0);
+const FLEET = ["w2", "w3", "w4"];
+const named = (...names: string[]): BoxRequest => ({ kind: "named", names });
+const count = (n: number): BoxRequest => ({ kind: "count", count: n });
+
+type Records = Partial<Pick<IdleFleet, "drifting" | "trials">> & { parked?: string[] };
+
+function rig(records: Records = {}, fleet: string[] = FLEET) {
+  const t = harness({ now: () => NOW });
+  const claims = ledgerClaims(t.ledger);
+  const requestOf = (id: string): JobRequest => (t.store.readRequest(id) as { ok: true; value: JobRequest }).value;
+  const queue = (boxes: BoxRequest, over: Partial<JobRequest> = {}): string => {
+    const id = t.submit(boxes, over);
+    claims.enqueue(requestOf(id));
+    return id;
+  };
+  const hold = (boxes: string[], holder = "fj-holder", kind: "capture" | "maintain" | "read" = "capture") => {
+    assert.ok(t.ledger.tryTake({ id: holder, holder: holderOf(holder), kind, label: "another", boxes }).taken);
+  };
+  const idleFleet = (): IdleFleet => ({
+    boxes: fleet.map((name) => ({ name, ...(records.parked?.includes(name) ? { parked: { since: "2026-10-20", reason: "no answer" } } : {}) })),
+    drifting: records.drifting ?? {}, trials: records.trials ?? [],
+  });
+  const list = (...args: string[]) => remote(["list", ...args], { store: t.store, ledger: t.ledger, idleFleet, now: () => NOW });
+  const lines = (): string[] => list().stderr.split("\n").filter(Boolean);
+  return { ...t, claims, requestOf, queue, hold, list, lines, idleFleet };
+}
+
+const HOLDER = "fleet-jobs:fj-holder";
+
+test("a job that needs all its boxes at once is named, with the box it waits for and who holds it", () => {
+  const t = rig();
+  t.hold(["w4"]);
+  const id = t.queue(named("w2", "w3", "w4"), { allAtOnce: true });
+  assert.deepEqual(t.lines(), [
+    "2 boxes are idle while 1 job waits: w2, w3",
+    `${id} (A11-243) needs all 3 of its boxes at once and waits for w4, held by ${HOLDER}`,
+  ]);
+  t.done();
+});
+
+test("a count job that needs all its boxes at once says how many are free, and `ready` that it wants every ready one", () => {
+  const t = rig();
+  t.hold(["w3", "w4"]);
+  const id = t.queue(count(2), { allAtOnce: true });
+  assert.deepEqual(t.lines(), [
+    "1 box is idle while 1 job waits: w2",
+    `${id} (A11-243) needs all 2 boxes at once and 1 is free; waits for w3, held by ${HOLDER}; w4, held by ${HOLDER}`,
+  ]);
+  t.claims.release(id);
+  const ready = t.queue({ kind: "ready" });
+  assert.equal(t.lines()[1], `${ready} (A11-243) wants every ready box at once; waits for w3, held by ${HOLDER}; w4, held by ${HOLDER}`);
+  t.done();
+});
+
+test("a job that can take its idle boxes is first in line for them, and each job held back says which boxes", () => {
+  const t = rig();
+  const first = t.queue(named("w2"));
+  const second = t.queue(named("w3", "w4"), { label: "A11-9" });
+  assert.deepEqual(t.lines(), [
+    "3 boxes are idle while 2 jobs wait: w2, w3, w4",
+    `${first} (A11-243) is first in line for w2 and has not taken a box yet: the service wakes and checks a box before it takes it (this holds back w2)`,
+    `${second} (A11-9) is first in line for w3, w4 and has not taken a box yet: the service wakes and checks a box before it takes it (this holds back w3, w4)`,
+  ]);
+  t.done();
+});
+
+test("a running job that still wants boxes counts as waiting, and idle boxes it did not name are said to be of no use to it", () => {
+  const t = rig();
+  t.hold(["w4"]);
+  const id = t.queue(named("w3", "w4"));
+  assert.ok(t.ledger.take(id, ["w3"]).taken);
+  t.store.writeState(id, { version: 1, state: "running", boxes: ["w3"], readings: {}, dropped: [], captures: [], notes: [], startedAt: null });
+  assert.deepEqual(t.lines(), ["1 box is idle and no waiting job can use it: w2 (the waiting jobs name other boxes)"]);
+  t.done();
+});
+
+test("a count job that looked at an idle box and could not use it says so", () => {
+  const t = rig();
+  t.hold(["w3", "w4"]);
+  const id = t.queue(count(2));
+  t.claims.enqueue(t.requestOf(id), { want: { count: 2 }, cannotUse: ["w2"] });
+  assert.deepEqual(t.lines(), ["1 box is idle and no waiting job can use it: w2 (the waiting jobs could not use it)"]);
+  t.queue(named("w3"));
+  assert.deepEqual(t.lines(), ["1 box is idle and no waiting job can use it: w2 (the waiting jobs name other boxes, or could not use it)"]);
+  t.done();
+});
+
+test("an idle box that is parked, off the manifest or on a trial is out of capture, with the reason", () => {
+  const trial = { box: "w4", owner: "A11-1", release: "nvda-worker@1.0.0", code: "c", core: "c", startedAt: "2026-10-25T09:00:00Z" };
+  const t = rig({ parked: ["w2"], drifting: { w3: "off the manifest: Edge is 1, the manifest wants 2" }, trials: [trial] }, ["w2", "w3", "w4", "w5"]);
+  t.hold(["w5"]);
+  t.queue(count(1));
+  assert.deepEqual(t.lines(), [
+    "w2 is idle and out of capture: parked since 2026-10-20: no answer",
+    "w3 is idle and out of capture: off the manifest: Edge is 1, the manifest wants 2",
+    "w4 is idle and out of capture: on A11-1's trial of nvda-worker@1.0.0 since 2026-10-25T09:00:00Z",
+  ]);
+  t.done();
+});
+
+test("a trial job and a facts job may use a box that is off the manifest, and neither is given a parked one", () => {
+  const t = rig({ parked: ["w2"], drifting: { w3: "off the manifest: Worker code" } }, ["w2", "w3"]);
+  const id = t.queue(named("w2", "w3"), { allAtOnce: true, trial: { layer: "nvda-worker", package: "p", version: "1.0.0", code: "c" } });
+  assert.deepEqual(t.lines(), [
+    "1 box is idle while 1 job waits: w3",
+    `${id} (A11-243) is first in line for w3 and has not taken a box yet: the service wakes and checks a box before it takes it`,
+    "w2 is idle and out of capture: parked since 2026-10-20: no answer",
+  ]);
+  t.claims.release(id);
+  t.queue(named("w3"), { kind: "facts" });
+  assert.equal(t.lines()[0], "1 box is idle while 1 job waits: w3");
+  t.done();
+});
+
+test("a scheduled maintain ahead of the jobs is named, and a box under a `read` lease is still idle", () => {
+  const t = rig({}, ["w2", "w3"]);
+  t.hold(["w3"], "fj-reader", "read");
+  t.ledger.enqueue({ id: "freeze", holder: "fleet-freeze:run", kind: "maintain", label: "freeze", want: { named: ["w2"] }, enqueuedAt: 1 });
+  t.queue(named("w2"));
+  assert.deepEqual(t.lines(), [
+    "1 box is idle while 1 job waits: w2",
+    "fleet-freeze:run is ahead of the jobs for w2",
+    "1 box is idle and no waiting job can use it: w3 (the waiting jobs name other boxes)",
+  ]);
+  t.done();
+});
+
+test("with no idle box, or no job waiting, `list` adds nothing: a cancelled or ended job does not wait, and the fleet is then not read", () => {
+  const t = rig();
+  assert.equal(t.list().stderr, "");
+  t.hold(FLEET);
+  const id = t.queue(named("w2"));
+  assert.equal(t.list().stderr, "", "every box is held");
+  t.ledger.releaseAll("fj-holder");
+  t.store.markCancelled(id, new Date(NOW).toISOString());
+  const unread = () => assert.fail("the fleet was read with no job waiting");
+  assert.equal(remote(["list"], { store: t.store, ledger: t.ledger, idleFleet: unread, now: () => NOW }).stderr, "");
+  t.done();
+});
+
+test("`--json` on stdout is the same list, whatever is said of idle boxes, and whatever `--label` chose", () => {
+  const t = rig();
+  t.queue(named("w2"));
+  const without = remote(["list"], { store: t.store, ledger: t.ledger, now: () => NOW });
+  const with_ = t.list();
+  assert.equal(with_.stdout, without.stdout);
+  assert.equal(without.stderr, "");
+  assert.notEqual(with_.stderr, "");
+  assert.equal(t.list("--label", "nobody").stderr, with_.stderr);
+  t.done();
+});
+
+test("a ledger or an inventory that cannot be read is said in one line, and the jobs are still listed", () => {
+  const t = rig();
+  t.queue(named("w2"));
+  const noFleet = remote(["list"], { store: t.store, ledger: t.ledger, idleFleet: () => { throw new Error("the control plane could not be reached"); }, now: () => NOW });
+  assert.equal(noFleet.stderr, "whether boxes are idle while jobs wait cannot be told: the control plane could not be reached\n");
+  assert.equal((JSON.parse(noFleet.stdout) as unknown[]).length, 1);
+  writeFileSync(t.ledger.path, "not json");
+  const noLedger = t.list();
+  assert.equal(noLedger.code, 0);
+  assert.match(noLedger.stderr, /^whether boxes are idle while jobs wait cannot be told: .*JSON.*\n$/);
+  assert.equal((JSON.parse(noLedger.stdout) as unknown[]).length, 1);
+  t.done();
+});
+
+test("`fleet job list` prints what the control plane says of idle boxes on stderr, and only the jobs on stdout", async () => {
+  let out = "";
+  let err = "";
+  const transport = () => ({ file: "sh", args: ["-c", "echo '[]'; echo '1 box is idle' >&2"] });
+  const code = await main(["job", "list", "--json"], { ...realDeps(), transport, out: (text) => { out += text; }, err: (text) => { err += text; } });
+  assert.deepEqual([code, out, err], [EXIT.OK, "[]\n", "1 box is idle\n"]);
+});
+
+test("a submit's `allAtOnce` is true or absent, and not beside `ready`", () => {
+  const payload: SubmitPayload = { label: "A11-1", pages: ["https://x.test/a"], boxes: count(2), passes: 1, body: {}, freeze: null, submittedBy: "t@h" };
+  const refusal = (over: Partial<Record<keyof SubmitPayload, unknown>>) => submitRefusal({ ...payload, ...over } as SubmitPayload, { now: NOW, known: null });
+  assert.equal(refusal({ allAtOnce: true }), null);
+  assert.equal(refusal({ allAtOnce: false }), "allAtOnce is true or absent");
+  assert.match(refusal({ allAtOnce: true, boxes: { kind: "ready" } })!, /^--all-at-once is for a number of boxes/);
+});

@@ -20,6 +20,10 @@ import { ledgerClaims } from "./claims.ts";
 import { bodyRefusal, casesRefusal } from "./cases.ts";
 import { passesRefusal } from "./plan.ts";
 import { idleRefusal } from "./idle.ts";
+import { idleBoxNotes } from "./idle-boxes.ts";
+import type { IdleFleet } from "./idle-boxes.ts";
+import { driftReader } from "./drift.ts";
+import { readTrialsHere } from "../fleet-trials-here.ts";
 import { LABEL_WORDS, validLabel } from "./label.ts";
 import { estimateFor, queueViewOf } from "./queue-view.ts";
 import { JOB_ID, JobStore, newJobId } from "./store.ts";
@@ -52,6 +56,8 @@ export type RemoteDeps = {
   ledger?: LeaseLedger;
   /** What `figures` and `errors` are worked out from, with the errors since `since`. */
   fleetRecords?: (now: number, since: number) => Inputs;
+  /** The boxes and what keeps each out of capture, for `list` to say which are idle and why. Without it, or without a ledger, `list` says nothing of them. */
+  idleFleet?: () => IdleFleet;
 };
 
 /** What `submit` reads on stdin, from the CLI. */
@@ -67,6 +73,8 @@ export type SubmitPayload = {
   trial?: Trial;
   /** `--every-box`, with named boxes only. */
   everyBox?: true;
+  /** `--all-at-once`: the job starts only when it has every box. */
+  allAtOnce?: true;
   /** `--idle-before`, in minutes. */
   idleBefore?: number;
   /** `--each-box`: no cases, and one pass. */
@@ -139,8 +147,18 @@ function trialRefusal(p: SubmitPayload): string | null {
   return trialOf(p.trial) === null ? "the trial in this submit is not a layer, package, exact version and worker code" : null;
 }
 
-/** The first thing wrong with `--idle-before` or `--each-box`, or null. */
-function submitOptionsRefusal({ idleBefore, eachBox, cases, passes }: SubmitPayload): string | null {
+/** `--all-at-once` waits for a number of boxes, which `ready` does not name. */
+function allAtOnceRefusal({ allAtOnce, boxes }: SubmitPayload): string | null {
+  if (allAtOnce === undefined) return null;
+  if (allAtOnce !== true) return "allAtOnce is true or absent";
+  return boxes?.kind === "ready" ? "--all-at-once is for a number of boxes or box names: `ready` names no number to wait for" : null;
+}
+
+/** The first thing wrong with `--all-at-once`, `--idle-before` or `--each-box`, or null. */
+function submitOptionsRefusal(payload: SubmitPayload): string | null {
+  const atOnce = allAtOnceRefusal(payload);
+  if (atOnce) return atOnce;
+  const { idleBefore, eachBox, cases, passes } = payload;
   const idle = idleBefore === undefined ? null : idleRefusal(idleBefore);
   if (idle || eachBox === undefined) return idle;
   if (eachBox !== true) return "eachBox is true or absent";
@@ -352,10 +370,12 @@ function cancel(deps: RemoteDeps, id: string, now: number): RemoteResult {
   return ok({ id, cancelRequested: true, state: view.state });
 }
 
-function list(store: JobStore, { label, state, limit }: { label?: string; state?: string; limit: number }, now: number): RemoteResult {
+function list({ store, ledger, idleFleet }: RemoteDeps, { label, state, limit }: { label?: string; state?: string; limit: number }, now: number): RemoteResult {
   const views = store.list().reverse().flatMap((id) => { const v = viewOf({ store }, id, now); return isResult(v) ? [] : [v]; });
   const chosen = views.filter((v) => (!label || v.label === label) && (!state || v.state === state)).slice(0, limit);
-  return ok(chosen.map(({ id, label: l, state: s, submittedAt, startedAt, finishedAt, total, done, failed }) => ({ id, label: l, state: s, submittedAt, startedAt, finishedAt, total, done, failed })));
+  const rows = chosen.map(({ id, label: l, state: s, submittedAt, startedAt, finishedAt, total, done, failed }) => ({ id, label: l, state: s, submittedAt, startedAt, finishedAt, total, done, failed }));
+  // Of the whole fleet, whatever `--label` or `--state` chose, and on stderr so that the list on stdout stays the list.
+  return { ...ok(rows), stderr: ledger && idleFleet ? idleBoxNotes({ ledger, store, fleet: idleFleet }) : "" };
 }
 
 /** `fleet lease list`: the live leases and the queue in the order it is served, each waiter with its place and estimated start. Read-only. */
@@ -401,7 +421,7 @@ function listCommand(rest: string[], deps: RemoteDeps, now: number): RemoteResul
   if (values.state && !STATES.includes(values.state as JobState)) return refuse(`--state is one of ${STATES.join(", ")}`);
   const limit = values.limit === undefined ? 50 : Number(values.limit);
   if (!Number.isInteger(limit) || limit < 1) return refuse("--limit is a whole number, at least 1");
-  return list(deps.store, { label: values.label, state: values.state, limit }, now);
+  return list(deps, { label: values.label, state: values.state, limit }, now);
 }
 
 const COMMANDS: Record<string, Handler> = {
@@ -473,6 +493,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const ledgerPath = ledgerPathIn(ledgerDirFromEnv());
   const ledger = new LeaseLedger(ledgerPath);
   const fleetRecords = (now: number, since: number): Inputs => readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes });
+  const idleFleet = (): IdleFleet => {
+    const trials = readTrialsHere();
+    if ("unreadable" in trials) throw new Error(trials.unreadable);
+    return { boxes: boxes(), drifting: driftReader()(), trials: trials.records };
+  };
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
   if (argv[0] === "submit") {
     try { input = await withResolvedTrial(input); } catch (error) {
@@ -480,7 +505,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       await exitWhenFlushed(REMOTE_EXIT.REFUSED);
     }
   }
-  const result = remote(argv, { store, known, ledger, fleetRecords, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
+  const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   await exitWhenFlushed(result.code);

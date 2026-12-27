@@ -37,6 +37,17 @@ queued on 0 of 10 boxes, place 1 of 1; its boxes are being woken and checked
 submitted, but its state could not be read: <reason>; ask with fleet job status <id>
 ```
 
+**Idle boxes.** `job list` keeps its rows and, when boxes are idle while jobs wait, adds on stderr which and why (`--json` on stdout is the same list). An idle box is one in the inventory under no `capture` or `maintain` lease; a running job that still wants boxes counts as waiting. It asks no box anything, so a box that is busy or warming is not told apart from a ready one:
+
+```
+9 boxes are idle while 1 job waits: a11y-worker-6, ...
+fj-... (A11-1052) needs all 10 of its boxes at once and waits for a11y-worker-15, held by fleet-jobs:fj-...
+1 box is idle and no waiting job can use it: a11y-worker-9 (the waiting jobs name other boxes)
+a11y-worker-9 is idle and out of capture: <why it is parked, off the manifest or on a trial>
+```
+
+A job that is **first in line** for an idle box and has not taken it is named as such: the service wakes and checks a box before it takes it. With no idle box or no job waiting, `list` adds nothing. A ledger, inventory, drift or trial record that cannot be read is said in one line, and the jobs are still listed.
+
 `job status` of a running job that waits adds `waits for: <boxes>, held by <holders>`, and `30 captures wait for another box` while some are unplaced (`--json`: `awaiting`, `null` when it waits for none, and `unplaced`). Its estimated finish is then unknown.
 
 ### Idle first, and each box (A11-1002)

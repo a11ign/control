@@ -373,6 +373,8 @@ function listJobs(options: JobOptions, deps: Deps): number {
   if (options.json) deps.out(`${JSON.stringify(rows)}\n`);
   else if (!rows.length) deps.out("no jobs\n");
   else for (const r of rows) deps.out(`${r.id}  ${r.state.padEnd(9)} ${r.label.padEnd(12)} ${r.done}/${r.total}${r.failed ? ` (${r.failed} failed)` : ""}  ${r.submittedAt}\n`);
+  // What the control plane says of idle boxes.
+  deps.err(reply.stderr);
   return EXIT.OK;
 }
 
