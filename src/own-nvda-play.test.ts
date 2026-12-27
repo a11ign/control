@@ -376,7 +376,7 @@ playTest("a process that exits after it was listed does not fail the removal", a
 });
 
 /** A process that holds a file of the install open and locked without running from it, as one that loaded our DLL does. */
-async function holdFile(path: string) {
+async function holdFile(path: string, { listedAsModule = true } = {}) {
   // .NET on Linux takes an exclusive lock for `FileShare.None`, so this shared one stops that open and not a read, as a loaded DLL does on Windows. It
   // lists a mapped file as a module of the process.
   const program = [
@@ -387,7 +387,7 @@ async function holdFile(path: string) {
     "print('held', flush=True)",
     "time.sleep(300)",
   ].join("\n");
-  const holder = spawn("python3", ["-I", "-c", program, path, "mapped"], { stdio: ["ignore", "pipe", "inherit"] });
+  const holder = spawn("python3", ["-I", "-c", program, path, ...(listedAsModule ? ["mapped"] : [])], { stdio: ["ignore", "pipe", "inherit"] });
   await once(holder.stdout, "data");
   return holder;
 }
@@ -420,8 +420,7 @@ playTest("a file held by a process that does not run from the install is freed w
     assert.equal(fleet.reboots().length, 1);
     assert.deepEqual(fleet.reboots()[0].slice(2), [600, 15], "verify-code.yml's timings");
     assert.equal(fleet.askedAt.length - before, 4, "it asked until /health answered 200");
-    assert.match(removed.output, /1 file\(s\) of \S+ are held: \S+library\.zip\./);
-    assert.match(removed.output, new RegExp(`Held by: python[\\d.]* \\(PID ${holder.pid}\\)`));
+    assert.match(removed.output, new RegExp(`1 file\\(s\\) of \\S+ are held: \\S+library\\.zip \\(held by python[\\d.]* \\(PID ${holder.pid}\\)\\)\\.`));
     assert.equal(fleet.workerStarts(), 0, "the reboot replaces the restart");
     assert.equal(existsSync(fleet.installed), false);
   });
@@ -452,12 +451,45 @@ playTest("a file still held after the reboot fails the play, names the file, and
   await withHeldFile(fleet, async () => {
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
     assert.notEqual(failed.status, 0);
-    assert.match(failed.output, /still held after a reboot: \S+library\.zip\. .*Nothing was deleted/);
+    assert.match(failed.output, /still held after a reboot: \S+library\.zip \(held by python.*Nothing was deleted/);
     assert.equal(fleet.reboots().length, 1);
     assert.equal(running.signalCode, "SIGKILL");
     assert.equal(fleet.workerStarts(), 0, "the reboot restarted the worker");
     assert.deepEqual(installedFiles(fleet.installed), BUILD);
   }).finally(() => running.kill());
+});
+
+playTest("a holder that shows no module of the install is said to be unidentified, and changes nothing else", async (fleet) => {
+  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  const holder = await holdFile(join(fleet.installed, "library.zip"), { listedAsModule: false });
+  try {
+    const failed = await fleet.run(...ONE_BOX, ...ABSENT);
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.output, /1 file\(s\) are still held after a reboot: \S+library\.zip \(holder not identified\)\. Nothing was deleted/);
+    assert.equal(fleet.reboots().length, 1);
+    assert.deepEqual(installedFiles(fleet.installed), BUILD);
+  } finally {
+    holder.kill("SIGKILL");
+  }
+});
+
+playTest("a failure names every held file, past the five the log lists, each with its own holder", async (fleet) => {
+  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  const unseen = ["extra-1", "extra-2", "extra-3", "extra-4", "extra-5"];
+  for (const name of unseen) writeFileSync(join(fleet.installed, name), name);
+  const holders = [await holdFile(join(fleet.installed, "library.zip"))];
+  try {
+    for (const name of unseen) holders.push(await holdFile(join(fleet.installed, name), { listedAsModule: false }));
+    const failed = await fleet.run(...ONE_BOX, ...ABSENT);
+    assert.notEqual(failed.status, 0);
+    const [, named] = /6 file\(s\) are still held after a reboot: (.*)\. Nothing was deleted/.exec(failed.output) ?? [];
+    assert.match(named, new RegExp(`library\\.zip \\(held by python[\\d.]* \\(PID ${holders[0].pid}\\)\\)`));
+    for (const name of unseen) assert.ok(named.includes(`${name} (holder not identified)`), name);
+    const [, logged] = /6 file\(s\) of \S+ are held: (.*)/.exec(failed.output) ?? [];
+    assert.equal(logged.match(/\((held by|holder not identified)/g)?.length, 5);
+  } finally {
+    for (const holder of holders) holder.kill("SIGKILL");
+  }
 });
 
 playTest("a worker that became busy after the first check, or that does not answer, is not rebooted", async (fleet) => {
@@ -594,6 +626,6 @@ playTest("a file that may not be opened at all counts as held", async (fleet) =>
   const failed = await fleet.run(...ONE_BOX, ...ABSENT);
   chmodSync(join(fleet.installed, "library.zip"), 0o644);
   assert.notEqual(failed.status, 0);
-  assert.match(failed.output, /still held after a reboot: \S+library\.zip\./);
+  assert.match(failed.output, /still held after a reboot: \S+library\.zip \(holder not identified\)\./);
   assert.deepEqual(installedFiles(fleet.installed), BUILD);
 });

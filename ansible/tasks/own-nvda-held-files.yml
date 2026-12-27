@@ -3,8 +3,8 @@
 #
 # `end-own-nvda.yml` includes it before anything is deleted, and `own-nvda-reboot.yml` again after the reboot. A file is held when it cannot be opened for writing and shared with nobody. NVDA loads its
 # helper DLL into other processes, which do not run from our folder, and Windows will not delete the file while one still has it.
-# The answer is `own_nvda_held`: `held`, how many files; `first`, up to five of them; `holders`, the processes seen to have a module from the install, for
-# the log only, because not every process shows its modules.
+# The answer is `own_nvda_held`: `held`, how many files; `files`, every one of them, each with the processes seen to have loaded it, or `holder not
+# identified`: not every process shows its modules, and one that only works in the folder loads nothing. The holders decide nothing.
 - name: Look for files of our install that are held
   ansible.windows.win_powershell:
     parameters:
@@ -29,15 +29,21 @@
         if ($held.Count -eq 0 -or [DateTime]::UtcNow -ge $deadline) { break }
         Start-Sleep -Milliseconds 500
       }
-      $holders = @(if ($held.Count -gt 0) {
+      $files = @(if ($held.Count -gt 0) {
         $prefix = $Install + [IO.Path]::DirectorySeparatorChar
-        foreach ($process in Get-Process) {
-          if ($process.Modules | Where-Object { $_.FileName -and $_.FileName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }) {
-            "$($process.ProcessName) (PID $($process.Id))"
+        $loaded = @(foreach ($process in Get-Process) {
+          foreach ($module in $process.Modules) {
+            if ($module.FileName -and $module.FileName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+              [pscustomobject]@{ File = $module.FileName; By = "$($process.ProcessName) (PID $($process.Id))" }
+            }
           }
+        })
+        foreach ($file in $held) {
+          $by = @($loaded | Where-Object File -EQ $file | ForEach-Object By | Select-Object -Unique)
+          "$file ($(if ($by) { 'held by ' + ($by -join ', ') } else { 'holder not identified' }))"
         }
       })
-      [ordered]@{ held = $held.Count; first = @($held | Select-Object -First 5); holders = $holders }
+      [ordered]@{ held = $held.Count; files = $files }
   register: own_nvda_held_files
 
 - name: Remember what is held, and say so
@@ -48,5 +54,4 @@
   when: own_nvda_held.held > 0
   ansible.builtin.debug:
     msg: >-
-      {{ own_nvda_held.held }} file(s) of {{ own_nvda_box.install }} are held: {{ own_nvda_held.first | join(', ') }}.
-      Held by: {{ own_nvda_held.holders | join(', ') if own_nvda_held.holders else 'holder not identified' }}.
+      {{ own_nvda_held.held }} file(s) of {{ own_nvda_box.install }} are held: {{ own_nvda_held.files[:5] | join('; ') }}.

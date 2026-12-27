@@ -52,5 +52,4 @@
   ansible.builtin.assert:
     that: own_nvda_held.held == 0
     fail_msg: >-
-      {{ own_nvda_held.held }} file(s) are still held after a reboot: {{ own_nvda_held.first | join(', ') }}.
-      Held by: {{ own_nvda_held.holders | join(', ') if own_nvda_held.holders else 'holder not identified' }}. Nothing was deleted.
+      {{ own_nvda_held.held }} file(s) are still held after a reboot: {{ own_nvda_held.files | join('; ') }}. Nothing was deleted.
