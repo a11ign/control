@@ -91,6 +91,8 @@ test("jobs running and waiting, and the last hour's captures by reader: a facts 
 test("boxes idle while a job waits are counted, and 0 when none waits", () => {
   const f = known();
   assert.deepEqual(lines(figures(f), "idle_boxes_while_jobs_wait"), ["=3"]);
+  f.job(7, { request: { kind: "facts", version: 3 } });
+  assert.deepEqual(lines(figures(f), "jobs"), ["running=1", "waiting=1"], "a queued facts read is no job waiting for a box");
   f.store.markCancelled(jobId(2), f.iso(0));
   assert.deepEqual(lines(figures(f), "idle_boxes_while_jobs_wait"), ["=0"]);
 });
