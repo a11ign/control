@@ -20,7 +20,7 @@ import { ledgerClaims } from "./claims.ts";
 import { bodyRefusal, casesRefusal } from "./cases.ts";
 import { passesRefusal } from "./plan.ts";
 import { idleRefusal } from "./idle.ts";
-import { idleBoxNotes } from "./idle-boxes.ts";
+import { idleBoxNotes, idleFleetOf } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
 import { driftReader } from "./drift.ts";
 import { readTrialsHere } from "../fleet-trials-here.ts";
@@ -493,11 +493,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const ledgerPath = ledgerPathIn(ledgerDirFromEnv());
   const ledger = new LeaseLedger(ledgerPath);
   const fleetRecords = (now: number, since: number): Inputs => readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes });
-  const idleFleet = (): IdleFleet => {
-    const trials = readTrialsHere();
-    if ("unreadable" in trials) throw new Error(trials.unreadable);
-    return { boxes: boxes(), drifting: driftReader()(), trials: trials.records };
-  };
+  const idleFleet = (): IdleFleet => idleFleetOf(boxes(), driftReader()(), readTrialsHere());
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
   if (argv[0] === "submit") {
     try { input = await withResolvedTrial(input); } catch (error) {

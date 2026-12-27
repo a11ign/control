@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { holderOf, ledgerClaims } from "./claims.ts";
 import { EXIT, main, realDeps } from "./cli.ts";
+import { idleBoxLines, idleFleetOf } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
 import { remote, submitRefusal } from "./remote.ts";
 import type { SubmitPayload } from "./remote.ts";
@@ -83,10 +84,14 @@ test("a `ready` job takes what is ready, and a count with nothing held starts on
 test("a trial job that asks for a count is given only a box the trial records say carries its release", () => {
   const trial = { layer: "nvda-worker", package: "p", version: "1.0.0", code: "new" } as const;
   const record = { box: "w4", owner: "A11-243", release: "p@1.0.0", code: "new", core: "c", startedAt: "2026-10-25T09:00:00Z" };
-  const t = rig({ trials: [record] });
+  const another = { ...record, box: "w2", code: "older" };
+  const t = rig({ trials: [record, another] });
   t.hold(["w4"]);
   t.queue(count(1), { trial });
-  assert.deepEqual(t.lines(), ["2 boxes are idle and no waiting job can use them: w2, w3 (the waiting jobs could not use them)"]);
+  assert.deepEqual(t.lines(), [
+    "1 box is idle and no waiting job can use it: w3 (the waiting jobs could not use it)",
+    "w2 is idle and out of capture: on A11-243's trial of p@1.0.0 since 2026-10-25T09:00:00Z",
+  ]);
   t.ledger.releaseAll("fj-holder");
   assert.equal(t.lines()[0], "1 box is idle while 1 job waits: w4");
   t.done();
@@ -235,7 +240,94 @@ test("`fleet job list` prints what the control plane says of idle boxes on stder
 test("a submit's `allAtOnce` is true or absent, and not beside `ready`", () => {
   const payload: SubmitPayload = { label: "A11-1", pages: ["https://x.test/a"], boxes: count(2), passes: 1, body: {}, freeze: null, submittedBy: "t@h" };
   const refusal = (over: Partial<Record<keyof SubmitPayload, unknown>>) => submitRefusal({ ...payload, ...over } as SubmitPayload, { now: NOW, known: null });
+  assert.equal(refusal({}), null);
   assert.equal(refusal({ allAtOnce: true }), null);
   assert.equal(refusal({ allAtOnce: false }), "allAtOnce is true or absent");
   assert.match(refusal({ allAtOnce: true, boxes: { kind: "ready" } })!, /^--all-at-once is for a number of boxes/);
+});
+
+test("a count job that needs all its boxes counts only those it could be given, and is not short when enough are free", () => {
+  const t = rig({ parked: ["w3"] }, ["w2", "w3", "w4", "w5"]);
+  t.hold(["w4", "w5"]);
+  const id = t.queue(count(2), { allAtOnce: true });
+  assert.match(t.lines()[1]!, /needs all 2 boxes at once and 1 is free;/);
+  t.claims.release(id);
+  const three = rig();
+  three.hold(["w4"]);
+  const exact = three.queue(count(2), { allAtOnce: true });
+  assert.equal(three.lines()[1], firstInLine(exact, "w2, w3"));
+  three.claims.release(exact);
+  const short = three.queue(count(3), { allAtOnce: true });
+  assert.equal(three.lines()[1], `${short} (A11-243) needs all 3 boxes at once and 2 are free; waits for w4, held by ${HOLDER}`);
+  t.done();
+  three.done();
+});
+
+test("a box a job ahead has reserved is not counted as free for a count behind it", () => {
+  const t = rig();
+  t.hold(["w4"]);
+  const older = t.queue(named("w2", "w4"), { allAtOnce: true });
+  const younger = t.queue(count(2), { allAtOnce: true });
+  const text = t.lines().join("\n");
+  assert.ok(text.includes(`${younger} (A11-243) needs all 2 boxes at once and 1 is free;`), text);
+  assert.ok(text.includes(`${older} (A11-243) needs all 2 of its boxes`), text);
+  t.done();
+});
+
+test("a job that takes some of its boxes is not said to need all of them", () => {
+  const t = rig();
+  t.hold(["w4"]);
+  const id = t.queue(named("w3", "w4"));
+  assert.equal(t.lines()[1], firstInLine(id, "w3"));
+  t.done();
+});
+
+test("a trial job behind a job that holds the whole line is said to wait for it", () => {
+  const t = rig({ drifting: { w3: "off the manifest: Worker code" } });
+  const head = t.queue(count(2), { allAtOnce: true });
+  const trial = t.queue(named("w3"), { trial: { layer: "nvda-worker", package: "p", version: "1.0.0", code: "c" } });
+  assert.ok(t.lines().includes(`${trial} (A11-243) waits: fleet-jobs:${head} is ahead of it in the queue, waiting for 2 boxes (this holds back w3)`), t.lines().join("\n"));
+  t.done();
+});
+
+test("boxes are listed by their number, not letter by letter", () => {
+  const t = rig({}, ["w10", "w2"]);
+  t.queue(named("w10", "w2"));
+  assert.equal(t.lines()[0], "2 boxes are idle while 1 job waits: w2, w10");
+  t.done();
+});
+
+test("an entry a cancelled or ended job has left behind is not first in line", () => {
+  const t = rig();
+  const cancelled = t.queue(named("w2"));
+  const ended = t.queue(named("w2"));
+  const live = t.queue(named("w2"));
+  t.store.markCancelled(cancelled, new Date(NOW).toISOString());
+  t.store.writeState(ended, { version: 1, state: "failed", boxes: [], readings: {}, dropped: [], captures: [], notes: [], startedAt: null });
+  assert.deepEqual(t.lines().slice(0, 2), ["1 box is idle while 1 job waits: w2", firstInLine(live, "w2")]);
+  t.done();
+});
+
+test("a box a running job dropped is not one it has had", () => {
+  const t = rig();
+  t.hold(["w4"]);
+  const id = t.queue(count(3));
+  t.store.writeState(id, { version: 1, state: "running", boxes: ["w2", "w3"], readings: {}, dropped: [{ box: "w3", reason: "gone" }], captures: [], notes: [], startedAt: null });
+  t.claims.enqueue(t.requestOf(id), { want: { count: 1 }, cannotUse: ["w2", "w3"] });
+  assert.deepEqual(t.lines(), [
+    "1 box is idle and no waiting job can use it: w2 (the waiting jobs have had it)",
+    "1 box is idle and no waiting job can use it: w3 (the waiting jobs could not use it)",
+  ]);
+  t.done();
+});
+
+test("with no job waiting the pure function says nothing, and unreadable trial records are not read as none", () => {
+  const t = rig();
+  assert.deepEqual(idleBoxLines({ ...t.idleFleet(), ledger: { version: 1, leases: [], queue: [] }, requests: new Map(), had: new Map() }), []);
+  t.queue(named("w2"));
+  assert.equal(remote(["list"], { store: t.store, idleFleet: t.idleFleet, now: () => NOW }).stderr, "", "without a ledger nothing is said");
+  assert.throws(() => idleFleetOf([], {}, { unreadable: "trials.json is not JSON" }), /trials.json is not JSON/);
+  const record = { box: "w2", owner: "o", release: "r", code: "c", core: "c", startedAt: "2026-10-25T09:00:00Z" };
+  assert.deepEqual(idleFleetOf([{ name: "w2" }], { w2: "x" }, { records: [record] }), { boxes: [{ name: "w2" }], drifting: { w2: "x" }, trials: [record] });
+  t.done();
 });

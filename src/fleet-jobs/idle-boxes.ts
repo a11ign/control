@@ -5,7 +5,7 @@
  */
 import { parkedWords } from "../fleet-parked.ts";
 import type { Parked } from "../fleet-parked.ts";
-import type { TrialRecord } from "../fleet-trials.ts";
+import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
 import { availability, inOrder, mayUse } from "../fleet-leases/grant.ts";
 import type { Availability } from "../fleet-leases/grant.ts";
 import type { LeaseLedger } from "../fleet-leases/ledger.ts";
@@ -28,6 +28,12 @@ export type IdleInputs = IdleFleet & {
 };
 
 type Box = IdleFleet["boxes"][number];
+
+/** The records as they were read. Trial records that cannot be read are not proof that no box is on trial, so they are not taken as none. */
+export function idleFleetOf(boxes: IdleFleet["boxes"], drifting: IdleFleet["drifting"], trials: TrialsRead): IdleFleet {
+  if ("unreadable" in trials) throw new Error(trials.unreadable);
+  return { boxes, drifting, trials: trials.records };
+}
 
 const counted = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 const idleBoxes = (n: number): string => `${counted(n, "box is", "boxes are")} idle`;
@@ -156,9 +162,9 @@ export function idleBoxLines(inputs: IdleInputs): string[] {
   return [...heldBackLines(firsts, inputs, idle), ...unwantedLines(unwanted, inputs), ...outOfCapture];
 }
 
-/** The request of a queue entry's job, when it is a fleet job that still waits: one cancelled or ended is only waiting to be let go. */
-function waitingRequest(store: JobStore, { id, holder }: Waiter): JobRequest | null {
-  if (holder !== holderOf(id) || store.isCancelled(id)) return null;
+/** The request of a fleet job's queue entry, when the job still waits: one cancelled or ended is only waiting to be let go. */
+function waitingRequest(store: JobStore, { id }: Waiter): JobRequest | null {
+  if (store.isCancelled(id)) return null;
   const state = store.readState(id);
   if (state?.ok && isTerminal(state.value.state)) return null;
   const request = store.readRequest(id);
