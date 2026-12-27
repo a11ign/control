@@ -173,6 +173,16 @@
           "expr": "last_over_time(a11y_fleet_box_silent_seconds[5m])",
           "legendFormat": "{{box}}",
           "instant": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "legendFormat": "{{box}}",
+          "instant": true,
+          "expr": "label_set(0 * max(last_over_time(a11y_fleet_source_read{source=\"box_watch\"}[5m]) == 1), \"box\", \"no box should be on\") unless on() count(last_over_time(a11y_fleet_box_silent_seconds[5m]))"
         }
       ],
       "fieldConfig": {

@@ -1722,7 +1722,7 @@ test("A11-1061: the watch counts a box as expected on unless this switched it of
   const quietSince = async (stamped: boolean, leased: boolean) => {
     const dir = mkdtempSync(join(tmpdir(), "auto-off-watch-"));
     const boxWatchPath = join(dir, "watch.json");
-    writeFileSync(boxWatchPath, JSON.stringify({ version: 1, boxes: { "a11y-worker-2": { quietSince: 1, errors: [], counts: null, bootAt: null, silentSaid: false, memoryLow: false, answeredAt: 1 } } }));
+    writeFileSync(boxWatchPath, JSON.stringify({ version: 1, at: 1, boxes: { "a11y-worker-2": { quietSince: 1, errors: [], counts: null, bootAt: null, silentSaid: false, memoryLow: false, answeredAt: 1 } } }));
     writeFileSync(join(dir, "state.json"), JSON.stringify({ idleSince: {}, shutdownRequestedAt: stamped ? { "a11y-worker-2": 1 } : {} }));
     await tick({ workers: WORKERS, probe: async () => ({ outcome: "no-answer", detail: "x" }), now: () => 5000, statePath: join(dir, "state.json"),
       capturesPath: join(dir, "captures.json"), proofPath: join(dir, "proof.json"), boxWatchPath, leased: () => leased });

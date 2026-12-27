@@ -14,9 +14,7 @@ export type Sample = { name: string; labels: Record<string, string>; value: numb
 
 export const BOX_STATES = ["capturing", "held", "idle", "unreachable", "off_on_purpose"] as const;
 export type BoxStateName = (typeof BOX_STATES)[number];
-export const JOB_STATES = ["running", "waiting"] as const;
 export const OUTCOMES = ["done", "failed"] as const;
-export const STATS = ["median", "p90"] as const;
 
 const HOUR_MS = 3_600_000;
 /** `HEARTBEAT_STALE_MS` of the job service (`fleet-jobs/view.ts`); a test holds the two equal. */
@@ -45,14 +43,14 @@ export function shouldBeOn(box: { name: string; parked: boolean }, leased: boole
 
 /** Whether the box is to be read as unreachable, or null when a record that would say so could not be read. */
 function unreachable(box: string, inputs: Inputs, on: boolean | null): boolean | null {
-  const { watch, sweep, now } = inputs;
+  const { watch, sweep } = inputs;
   if (!watch || !sweep) return null;
   const record = watch.boxes[box];
   // The sweep woke it and it did not answer, and the watch has heard nothing from it since.
   const sweptSilent = Boolean(sweep.boxes[box]?.unreachableSince) && !((record?.answeredAt ?? 0) > Date.parse(sweep.sweptAt));
   if (sweptSilent) return true;
   if (on === null) return null;
-  return on && record !== undefined && now - record.quietSince >= SILENT_AFTER_MS;
+  return on && record !== undefined && watch.at - record.quietSince >= SILENT_AFTER_MS;
 }
 
 /** The first state that applies, or null when it cannot be told. */
@@ -75,30 +73,33 @@ function boxStates(inputs: Inputs): Sample[] {
   });
 }
 
-/** Time since the last answer, for the boxes that should be on: a parked box and one the power-off switched off have none. */
 /** The figure the sender times (A11-1061): boxes that stand idle while a job waits. */
 export const IDLE_WHILE_WAITING = "a11y_fleet_idle_boxes_while_jobs_wait";
 
 /** How many boxes are `idle` while at least one job is waiting, 0 when none is waiting. Absent when the states or the jobs cannot be told. */
 function idleWhileWaiting(states: Sample[], jobs: Job[] | null): Sample[] {
   if (!jobs || !states.length) return [];
-  const waiting = jobs.some((job) => !job.state && !job.cancelled);
+  const waiting = jobs.some(isWaiting);
   const idle = states.filter((s) => s.labels.state === "idle" && s.value === 1).length;
   return [{ name: IDLE_WHILE_WAITING, labels: {}, value: waiting ? idle : 0 }];
 }
 
-function silentSeconds({ inventory, ledger, offBoxes, watch, now }: Inputs): Sample[] {
+/** Time since the last answer, for the boxes that should be on: a parked box and one the power-off switched off have none. */
+function silentSeconds({ inventory, ledger, offBoxes, watch }: Inputs): Sample[] {
   if (!inventory || !ledger || !watch) return [];
   return inventory.flatMap((box) => {
     const record = watch.boxes[box.name];
     if (!record || shouldBeOn(box, booksBox(ledger, box.name), offBoxes) !== true) return [];
-    return [sample("box_silent_seconds", Math.max(0, Math.round((now - record.quietSince) / 1000)), { box: box.name })];
+    return [sample("box_silent_seconds", Math.max(0, Math.round((watch.at - record.quietSince) / 1000)), { box: box.name })];
   });
 }
 
+/** A page or case job in the queue. A facts read asks for no box to capture on, so it neither waits nor runs here. */
+const isWaiting = (job: Job): boolean => !job.state && !job.cancelled && !isFactsJob(job.request);
+
 function jobCounts(jobs: Job[]): Sample[] {
-  const running = jobs.filter((job) => job.state?.state === "running").length;
-  const waiting = jobs.filter((job) => !job.state && !job.cancelled).length;
+  const running = jobs.filter((job) => job.state?.state === "running" && !isFactsJob(job.request)).length;
+  const waiting = jobs.filter(isWaiting).length;
   return [sample("jobs", running, { state: "running" }), sample("jobs", waiting, { state: "waiting" })];
 }
 

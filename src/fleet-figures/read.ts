@@ -23,6 +23,8 @@ export const UPDATE_UNITS = ["a11y-fleet-deploy.service", "a11y-fleet-patch.serv
 
 const RECAP = /^(\S+)\s*:\s+ok=\d+\s+changed=\d+\s+unreachable=(\d+)\s+failed=(\d+)/;
 const DAY_MS = 24 * 3_600_000;
+/** The power-off ticks every 10 s and can be held up by a shutdown it dispatched; a watch older than this is not being kept. */
+export const WATCH_STALE_MS = 15 * 60_000;
 
 export type Run = (file: string, args: string[]) => { status: number | null; stdout: string; stderr: string };
 const runProcess: Run = (file, args) => {
@@ -101,7 +103,10 @@ export function readInputs({ storeDir, ledgerPath, now, since, inventory, checko
     sweep: fileOf(sinceRecord, parseSince),
     freeze: fileOf(join(checkout, FREEZE_DAY_PATH), parseFreezeDay),
     plays: attempt(() => plays(since)),
-    watch: fileOf(join(checkout, BOX_WATCH_PATH), parseBoxWatch),
+    watch: fileOf(join(checkout, BOX_WATCH_PATH), (text) => {
+      const watch = parseBoxWatch(text);
+      return watch && now - watch.at <= WATCH_STALE_MS ? watch : null;
+    }),
     offBoxes: fileOf(join(checkout, AUTO_OFF_STATE), parseOffBoxes),
     beat: fileOf(store.servicePath(), (text) => { const beat = JSON.parse(text) as Partial<ServiceBeat>; return typeof beat.heartbeatAt === "string" ? (beat as ServiceBeat) : null; }),
   };

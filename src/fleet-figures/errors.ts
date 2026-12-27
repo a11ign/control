@@ -73,27 +73,38 @@ function jobErrors(inputs: Inputs, since: number, floor: number): ErrorLine[] {
 
 const ofNoJob = (line: Omit<ErrorLine, "job" | "reader">, reader: LineReader = "none"): ErrorLine => ({ ...line, job: "none", reader });
 
-function watchErrors({ watch }: Inputs, since: number): ErrorLine[] {
-  return Object.entries(watch?.boxes ?? {}).flatMap(([box, record]) => record.errors.filter((e) => e.at >= since)
+/**
+ * Held to the lookback and not to `since`: a box's own error carries the box's clock, and the sender's memory keeps it one line. A parked box is off on
+ * purpose, so its silence is no error.
+ */
+function watchErrors({ watch, inventory }: Inputs, floor: number): ErrorLine[] {
+  const parked = new Set((inventory ?? []).filter((box) => box.parked).map((box) => box.name));
+  return Object.entries(watch?.boxes ?? {}).flatMap(([box, record]) => record.errors.filter((e) => e.at >= floor && !(e.kind === "box-unreachable" && parked.has(box)))
     .map((e) => ofNoJob({ id: e.id, at: e.at, box, kind: e.kind }, e.reader)));
 }
 
-/** A box the sweep woke and got no answer from. One the watch has already said is silent is not said twice. A parked box is off on purpose. */
-function sweepErrors({ sweep, watch, inventory }: Inputs, floor: number): ErrorLine[] {
+/**
+ * A box the sweep woke and got no answer from, told only where the watch cannot tell it: a box the power-off switched off, or one the watch has no
+ * record of. A box the watch counts is its to say, so one outage is one line. A parked box is off on purpose.
+ */
+function sweepErrors({ sweep, watch, inventory, offBoxes }: Inputs, floor: number): ErrorLine[] {
+  const theWatchs = (box: string): boolean => Boolean(watch?.boxes[box]) && !offBoxes?.includes(box);
   const expected = new Set((inventory ?? []).filter((box) => !box.parked).map((box) => box.name));
   return Object.entries(sweep?.boxes ?? {}).flatMap(([box, { unreachableSince }]) => {
     const at = Date.parse(unreachableSince ?? "");
-    return at >= floor && expected.has(box) && !watch?.boxes[box]?.silentSaid ? [ofNoJob({ id: `sweep:${box}:${at}`, at, box, kind: "box-unreachable" })] : [];
+    return at >= floor && expected.has(box) && !theWatchs(box) && !watch?.boxes[box]?.silentSaid ? [ofNoJob({ id: `sweep:${box}:${at}`, at, box, kind: "box-unreachable" })] : [];
   });
 }
 
 /** A freeze lever that did not hold, and a deploy, provision or patch that failed on a box. */
-function updateErrors({ freeze, plays }: Inputs, since: number, floor: number): ErrorLine[] {
+function updateErrors({ freeze, plays, inventory }: Inputs, since: number, floor: number): ErrorLine[] {
   const unheld = Object.entries(freeze?.missed ?? {}).flatMap(([box, miss]) => {
     const at = Date.parse(miss.since);
     return miss.why === "not-held" && at >= floor ? [ofNoJob({ id: `freeze:${box}:${at}`, at, box, kind: "update-failed" })] : [];
   });
-  const failed = (plays ?? []).filter((play) => play.at >= since).map((play) => ofNoJob({ id: `play:${play.unit}:${play.box}:${play.at}`, at: play.at, box: play.box, kind: "update-failed" }));
+  // A recap also names the hosts that are no box, such as `localhost`.
+  const boxes = inventory && new Set(inventory.map((box) => box.name));
+  const failed = (plays ?? []).filter((play) => play.at >= since && (boxes?.has(play.box) ?? true)).map((play) => ofNoJob({ id: `play:${play.unit}:${play.box}:${play.at}`, at: play.at, box: play.box, kind: "update-failed" }));
   return [...unheld, ...failed];
 }
 
@@ -101,7 +112,7 @@ function updateErrors({ freeze, plays }: Inputs, since: number, floor: number): 
 export function errorsFrom(inputs: Inputs, since: number): ErrorLine[] {
   const floor = inputs.now - LOOKBACK_MS;
   const from = Math.max(since, floor);
-  return [...jobErrors(inputs, from, floor), ...watchErrors(inputs, from), ...sweepErrors(inputs, floor), ...updateErrors(inputs, from, floor)]
+  return [...jobErrors(inputs, from, floor), ...watchErrors(inputs, floor), ...sweepErrors(inputs, floor), ...updateErrors(inputs, from, floor)]
     .filter((line) => BOX_NAME.test(line.box))
     .sort((a, b) => a.at - b.at);
 }

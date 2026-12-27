@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { controlPlaneTransport } from "../fleet-jobs/cli.ts";
+import { controlPlaneTransport, loadFleetEnv } from "../fleet-jobs/cli.ts";
 import type { Transport } from "../fleet-jobs/cli.ts";
 import { writeJsonAtomic } from "../fleet-jobs/store.ts";
 import { LOOKBACK_MS } from "./errors.ts";
@@ -181,6 +181,8 @@ export async function print(deps: PushDeps): Promise<number> {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
+  // How to reach the control machine, for a run from a shell; the unit's own `EnvironmentFile` already says it.
+  loadFleetEnv();
   const state = join(homedir(), ".local/state/a11ign");
   const deps: PushDeps = {
     metrics: () => metricsAddress(process.env.ATOMAUT_HOST || join(homedir(), ".atomaut/host.json")),

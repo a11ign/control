@@ -35,7 +35,10 @@ export type BoxRecord = {
   memoryLow: boolean;
   errors: BoxError[];
 };
-export type BoxWatch = { version: 1; boxes: Record<string, BoxRecord> };
+/** `at` is the tick that wrote it: silence is told as of then, and never for time nobody was asking. */
+export type BoxWatch = { version: 1; at: number; boxes: Record<string, BoxRecord> };
+/** A pause between ticks longer than this says nothing about any box, so silence is counted again from the tick that ends it. */
+export const TICK_GAP_MS = 5 * 60_000;
 
 type Fields = Record<string, unknown>;
 const fieldsOf = (value: unknown): Fields => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : {});
@@ -108,21 +111,23 @@ const unseen = (now: number): BoxRecord => ({ answeredAt: null, quietSince: now,
 
 /** The watch, one tick on. PURE. A box that is no longer asked drops out. */
 export function advanceBoxWatch(previous: BoxWatch | null, answers: BoxAnswer[], now: number): BoxWatch {
+  const resumed = previous !== null && now - previous.at > TICK_GAP_MS;
   const boxes = Object.fromEntries(answers.map((answer) => {
-    const before = previous?.boxes[answer.name] ?? unseen(now);
+    const kept = previous?.boxes[answer.name] ?? unseen(now);
+    const before = resumed ? { ...kept, quietSince: now } : kept;
     const next = answer.answered ? answeredRecord(before, answer, now) : silentRecord(before, answer, now);
     return [answer.name, { ...next, errors: next.errors.slice(-MAX_ERRORS_PER_BOX) }];
   }));
-  return { version: 1, boxes };
+  return { version: 1, at: now, boxes };
 }
 
 /** The watch out of its file's text, or null when it is not one. */
 export function parseBoxWatch(text: string): BoxWatch | null {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return null; }
-  const { version, boxes } = fieldsOf(parsed);
+  const { version, at, boxes } = fieldsOf(parsed);
   const whole = Object.values(fieldsOf(boxes)).every((record) => isNumber(fieldsOf(record).quietSince) && Array.isArray(fieldsOf(record).errors));
-  return version === 1 && typeof boxes === "object" && boxes !== null && whole ? (parsed as BoxWatch) : null;
+  return version === 1 && isNumber(at) && typeof boxes === "object" && boxes !== null && whole ? (parsed as BoxWatch) : null;
 }
 
 /** Read, advance and write. A file that is missing or unreadable starts the watch again. Throws when it cannot be written. */

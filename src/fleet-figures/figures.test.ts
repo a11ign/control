@@ -13,7 +13,7 @@ import { SINCE_RECORD_PATH } from "../fleet-since.ts";
 import { SERVICE_STALE_MS } from "./figures.ts";
 import type { Sample } from "./figures.ts";
 import type { ErrorLine } from "./errors.ts";
-import { AUTO_OFF_STATE, SINCE_RECORD, readInputs, readPlayFailures } from "./read.ts";
+import { AUTO_OFF_STATE, SINCE_RECORD, WATCH_STALE_MS, readInputs, readPlayFailures } from "./read.ts";
 import type { ReadOptions } from "./read.ts";
 import { fleet, jobId, MINUTE, PRIVATE } from "./fleet.fixture.ts";
 
@@ -42,7 +42,7 @@ function known() {
   f.job(4, { request: { kind: "facts", version: 3 }, state: { version: 3 }, captures: [{ ...ran("idle", "done", MINUTE, 5) }, { box: "idle", status: "dispatched" }] });
   f.job(5, { request: { body: { screenReaderBackend: "own" } }, state: { state: "done", finishedAt: iso(2 * MINUTE) }, captures: [ran("idle", "done", 2 * MINUTE, 40)] });
   f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: { off: now - MINUTE } });
-  f.runs("fleet-box-watch.json", { version: 1, boxes: {
+  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: {
     cap: quiet(now, 1000), held: quiet(now, 2000), freeze: quiet(now, 1000), shared: quiet(now, 1000), parked: quiet(now, 60 * MINUTE),
     gone: quiet(now, 11 * MINUTE), off: quiet(now, 0), swept: quiet(now, 40 * MINUTE, { quietSince: now }), idle: quiet(now, 9 * MINUTE),
   } });
@@ -83,7 +83,7 @@ test("silence is told only for a box that should be on: never a parked one or on
 
 test("jobs running and waiting, and the last hour's captures by reader: a facts job, a cancelled job and a skipped capture are none", () => {
   const samples = figures(known());
-  assert.deepEqual(lines(samples, "jobs"), ["running=2", "waiting=1"]);
+  assert.deepEqual(lines(samples, "jobs"), ["running=1", "waiting=1"]);
   assert.deepEqual(lines(samples, "captures_last_hour"), ["guidepup done=3", "guidepup failed=1", "own done=1", "own failed=0"]);
   assert.deepEqual(lines(samples, "capture_seconds_last_hour"), ["guidepup median=20", "guidepup p90=90", "own median=40", "own p90=40"]);
 });
@@ -124,7 +124,7 @@ test("a job that ended long ago is not read; a queued one is, however old", () =
   const old = new Date(f.now - 3 * 24 * 3_600_000);
   for (const id of [jobId(1), jobId(5)]) utimesSync(join(f.store.jobDir(id), "state.json"), old, old);
   utimesSync(join(f.store.jobDir(jobId(2)), "request.json"), old, old);
-  assert.deepEqual(lines(figures(f), "jobs"), ["running=1", "waiting=1"]);
+  assert.deepEqual(lines(figures(f), "jobs"), ["running=0", "waiting=1"]);
 });
 
 test("each kind of error once, from a known record, with its box, job and reader", () => {
@@ -147,7 +147,7 @@ test("each kind of error once, from a known record, with its box, job and reader
     held: { why: "not-held", reason: PRIVATE[2], since: iso(90 * MINUTE) }, idle: { why: "not-reached", reason: "x", since: iso(MINUTE) } } });
   const watch = [{ id: "box:shared:reader-restarted:1", at: now - MINUTE, kind: "reader-restarted", reader: "none" },
     { id: "box:shared:memory-low:0", at: now - 120 * MINUTE, kind: "memory-low", reader: "none" }];
-  f.runs("fleet-box-watch.json", { version: 1, boxes: { shared: quiet(now, 0, { errors: watch }), off: quiet(now, 0, { silentSaid: true }) } });
+  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: { shared: quiet(now, 0, { errors: watch }), off: quiet(now, 0, { silentSaid: true }) } });
   f.json(f.sinceRecord, { version: 1, sweptAt: iso(30 * MINUTE), boxes: {
     swept: { unreachableSince: iso(35 * MINUTE) }, parked: { unreachableSince: iso(35 * MINUTE) }, off: { unreachableSince: iso(35 * MINUTE) } } });
   const over = { plays: () => [{ unit: "a11y-fleet-deploy.service", box: "cap", at: now - MINUTE }] };
@@ -162,6 +162,7 @@ test("each kind of error once, from a known record, with its box, job and reader
     "capture-timed-out idle 6 own",
     "capture-timed-out idle 6 own",
     "foreign-window idle 6 own",
+    "memory-low shared none none",
     "own-nvda-no-document cap 1 guidepup",
     "reader-restarted shared none none",
     "update-failed cap none none",
@@ -196,4 +197,26 @@ test("an update play's failures are the recap lines that count one, and a journa
 test("the paths the reader spells are the ones their writers use", () => {
   assert.equal(AUTO_OFF_STATE, DEFAULT_STATE_PATH);
   assert.equal(SINCE_RECORD, SINCE_RECORD_PATH);
+});
+
+test("one outage is one line: the sweep tells a box only when the watch cannot, and never a parked one or a host that is no box", () => {
+  const f = known();
+  const { iso, now } = f;
+  const silence = { id: "box:parked:box-unreachable:1", at: now - MINUTE, kind: "box-unreachable", reader: "none" };
+  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: { swept: quiet(now, 0), off: quiet(now, 0), parked: quiet(now, 0, { errors: [silence] }) } });
+  f.json(f.sinceRecord, { version: 1, sweptAt: iso(30 * MINUTE), boxes: { swept: { unreachableSince: iso(35 * MINUTE) }, off: { unreachableSince: iso(35 * MINUTE) } } });
+  const plays = () => [{ unit: "a11y-fleet-patch.service", box: "localhost", at: now - MINUTE }];
+  assert.deepEqual(errors(f, { plays }).errors.filter((e) => e.job === "none").map((e) => `${e.kind} ${e.box}`), ["box-unreachable off"]);
+});
+
+test("silence is told as of the watch's last tick, a watch nobody keeps is not read, and a box's own slow clock loses nothing", () => {
+  const f = known();
+  const own = { id: "box:idle:1", at: f.now - 3 * 3_600_000, kind: "disk-low", reader: "none" };
+  const watch = (at: number) => f.runs("fleet-box-watch.json", { version: 1, at, boxes: { idle: quiet(f.now, 14 * MINUTE, { errors: [own] }) } });
+  watch(f.now - 9 * MINUTE);
+  assert.deepEqual(lines(figures(f), "box_silent_seconds"), ["idle=300"]);
+  assert.equal(states(figures(f)).idle, "idle");
+  assert.ok(errors(f).errors.some((e) => e.kind === "disk-low"), "older than `since`, and told all the same");
+  watch(f.now - WATCH_STALE_MS - 1);
+  assert.ok(lines(figures(f), "source_read").includes("box_watch=0"));
 });

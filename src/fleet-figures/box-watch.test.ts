@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advanceBoxWatch, healthOf, MAX_ERRORS_PER_BOX, parseBoxWatch, recordBoxAnswers, SILENT_AFTER_MS } from "./box-watch.ts";
+import { advanceBoxWatch, healthOf, MAX_ERRORS_PER_BOX, parseBoxWatch, recordBoxAnswers, SILENT_AFTER_MS, TICK_GAP_MS } from "./box-watch.ts";
 import type { BoxAnswer, BoxWatch } from "./box-watch.ts";
 
 const MINUTE = 60_000;
@@ -78,5 +78,12 @@ test("a box keeps at most its newest errors, and the file reads back", () => {
   const read = parseBoxWatch(readFileSync(path, "utf8"))!;
   assert.equal(read.boxes.b!.errors.length, MAX_ERRORS_PER_BOX);
   assert.equal(read.boxes.b!.errors[0]!.id, "box:b:5");
-  for (const text of ["", "[]", '{"version":2,"boxes":{}}', '{"version":1,"boxes":{"b":{}}}']) assert.equal(parseBoxWatch(text), null, text);
+  for (const text of ["", "[]", '{"version":2,"at":1,"boxes":{}}', '{"version":1,"boxes":{}}', '{"version":1,"at":1,"boxes":{"b":{}}}']) assert.equal(parseBoxWatch(text), null, text);
+});
+
+test("a pause between ticks longer than the gap says nothing of any box", () => {
+  const first = advanceBoxWatch(null, [answer(body())], T0);
+  const after = advanceBoxWatch(first, [silent()], T0 + SILENT_AFTER_MS + 1);
+  assert.deepEqual([after.boxes.b!.errors, after.boxes.b!.quietSince], [[], T0 + SILENT_AFTER_MS + 1]);
+  assert.equal(advanceBoxWatch(first, [silent()], T0 + TICK_GAP_MS).boxes.b!.quietSince, T0, "a shorter one is silence like any other");
 });

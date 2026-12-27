@@ -45,7 +45,7 @@ export function fleet(now = Date.now()) {
 
   json(sinceRecord, { version: 1, sweptAt: iso(30 * MINUTE), boxes: {} });
   runs("fleet-auto-off-state.json", { shutdownRequestedAt: {} });
-  runs("fleet-box-watch.json", { version: 1, boxes: {} });
+  runs("fleet-box-watch.json", { version: 1, at: now, boxes: {} });
   writeFileSync(store.servicePath(), JSON.stringify({ pid: 1, commit: "x", startedAt: iso(MINUTE), heartbeatAt: iso(1000) }));
 
   const options = (over: Partial<ReadOptions> = {}): ReadOptions => ({
