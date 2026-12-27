@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { holderOf } from "./claims.ts";
+import { signalsOf } from "../fleet-leases/booking.ts";
 import { staticResolver } from "./fake-fleet.ts";
 import { roomFor, shareWith, startsOnAny, wantedAfter } from "./partial-start.ts";
 import { planCaptures, reassign } from "./plan.ts";
@@ -481,5 +482,113 @@ test("when the last box leaves and no other can come, the job fails with the rea
   await t.finishAll([id]);
   assert.equal(t.state(id).state, "failed");
   assert.match(t.state(id).reason ?? "", /^no box was left to capture \d+ pages/);
+  t.done();
+});
+
+test("a waiting count job does not reserve a box it has had and let go", async () => {
+  const t = rig(["w2", "w3", "w4"]);
+  t.hold("w4");
+  const big = t.submit(count(3), { pages: pages(12) });
+  await t.step();
+  for (let i = 0; i < 6; i++) await t.captures.finish("w2");
+  const one = t.submit(count(1), { pages: pages(1) });
+  await t.step();
+  await t.step();
+  assert.equal(t.state(big).state, "running");
+  assert.equal(t.state(one).state, "running", "w2 is free and the big job takes no box twice");
+  assert.deepEqual(t.state(one).boxes, ["w2"]);
+  assert.equal(signalsOf(t.ledger).batchQueued, false, "and auto-off is asked box by box");
+  t.letGo();
+  await t.finishAll([big, one]);
+  t.done();
+});
+
+test("a job behind a waiting count job waits for the boxes that one reserves, and does not fail", async () => {
+  const clock = { at: Date.UTC(2026, 9, 25, 9, 30) };
+  const t = rig(["w2", "w3", "w4"], { boxes: countCannotUse("w4", boxesNamed("w2", "w3", "w4")), now: () => clock.at, noBoxWaitMs: 60_000, retryQueuedMs: 0 });
+  // Nothing is leased: w2 and w3 are only reserved, and w4 is one a count cannot use.
+  t.ledger.enqueue({ id: "fj-ahead", holder: holderOf("fj-ahead"), kind: "capture", label: "a count job ahead", want: { count: 1 }, partial: true, cannotUse: ["w4"], enqueuedAt: 1 });
+  const one = t.submit(count(1), { pages: pages(1) });
+  await t.step();
+  clock.at += 61_000;
+  t.ledger.renew("fj-ahead");
+  await t.step();
+  assert.equal(t.store.readState(one), null, "w2 and w3 are reserved, not missing");
+  t.done();
+});
+
+test("a job that fails with captures still waiting for a box records each of them", async () => {
+  const drift: Record<string, string> = {};
+  const t = rig(["w2", "w3"], { drift: () => drift });
+  t.hold("w3");
+  const id = t.submit(named("w2", "w3"), { passes: 2 });
+  await t.step();
+  drift.w2 = "Edge differs";
+  drift.w3 = "Edge differs";
+  await t.step();
+  t.letGo();
+  await t.finishAll([id]);
+  const left = t.state(id).captures.filter((c) => c.status !== "done");
+  assert.ok(left.length && left.every((c) => c.status === "failed"), left.map((c) => c.status).join());
+  assert.ok(left.every((c) => t.store.readRecord(id, c.file) !== null));
+  t.done();
+});
+
+test("a foreign window's page is not sent to the same box again while another box is to come", async () => {
+  const captures = heldCaptures();
+  const sent: string[] = [];
+  const t = rig(["w2", "w3", "w4"], { capture: async (box, body) => {
+    if (box.name === "w2" && String(body.url).endsWith("p0")) { sent.push(box.name); return { status: 500, json: { fault: "foreign-window", error: "a window" } }; }
+    return captures.capture(box, body);
+  } });
+  t.hold("w4");
+  const id = t.submit(named("w2", "w3", "w4"), { pages: pages(1), passes: 2 });
+  await t.step();
+  await t.step();
+  assert.deepEqual(sent, ["w2"]);
+  assert.ok(t.state(id).captures.some((c) => c.box === "" && c.status === "pending"), "it waits for w4");
+  t.letGo();
+  for (let i = 0; i < 4; i++) { await captures.finish(); await t.step(); }
+  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.deepEqual(t.state(id).captures.map((c) => c.status), ["done", "done"]);
+  t.done();
+});
+
+test("a named box that has left the inventory is dropped by itself when it would join, and fails the job at its start", async () => {
+  const gone = new Set<string>();
+  const inner = staticResolver(boxesNamed("w2", "w3", "w4"));
+  const boxes: BoxResolver = { ...inner, async locate(names) {
+    const found = await inner.locate(names.filter((n) => !gone.has(n)));
+    return { found: found.found, missing: names.filter((n) => gone.has(n)) };
+  } };
+  const t = rig(["w2", "w3", "w4"], { boxes });
+  t.hold("w3", "w4");
+  const id = t.submit(named("w2", "w3", "w4"), { pages: pages(9) });
+  await t.step();
+  gone.add("w3");
+  t.letGo();
+  await t.step();
+  assert.deepEqual(t.state(id).dropped, [{ box: "w3", reason: "no longer in the inventory" }]);
+  assert.deepEqual(t.state(id).boxes, ["w2", "w4"]);
+  const late = t.submit(named("w2", "w3"));
+  await t.finishAll([id, late]);
+  assert.equal(t.state(late).reason, "not in the inventory: w3");
+  t.done();
+});
+
+test("another job's lease on a box this one has had does not keep it waiting for ever", async () => {
+  const clock = { at: Date.UTC(2026, 9, 25, 9, 30) };
+  const t = rig(["w2", "w3"], { boxes: countCannotUse("w3", boxesNamed("w2", "w3")), now: () => clock.at, noBoxWaitMs: 60_000, retryQueuedMs: 0 });
+  const id = t.submit(count(2), { passes: 2 });
+  await t.step();
+  for (let i = 0; i < 4; i++) { await t.captures.finish(); await t.step(); }
+  t.hold("w2");
+  await t.step();
+  clock.at += 61_000;
+  t.ledger.renew("fj-holder");
+  await t.step();
+  assert.equal(t.state(id).stoppedWaiting, true);
+  t.letGo();
+  await t.finishAll([id]);
   t.done();
 });

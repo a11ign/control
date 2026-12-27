@@ -141,8 +141,8 @@ type Start = { boxes: Box[]; dropped: DroppedBox[]; notes: string[] };
  * Whether what other jobs hold can be why this job got no box. A named job waits only for a box of its own: a held box it did not name frees nothing it
  * asked for, so a named box that did not wake fails it now.
  */
-const holdsItBack = ({ boxes }: JobRequest, { excluded }: Availability): boolean =>
-  boxes.kind === "named" ? boxes.names.some((name) => excluded[name]) : Object.keys(excluded).length > 0;
+const holdsItBack = ({ boxes }: JobRequest, held: string[]): boolean =>
+  boxes.kind === "named" ? boxes.names.some((name) => held.includes(name)) : held.length > 0;
 
 /** Short of ready boxes, a job waits for the held ones. A count short only because a chosen box did not wake runs on the rest. */
 const shortOfReadyBoxes = ({ boxes: asked }: JobRequest, { boxes, dropped, short }: Chosen): boolean =>
@@ -349,10 +349,12 @@ export class Runner {
     const named = request.boxes.kind === "named" ? request.boxes.names.filter((name) => drifting[name]) : [];
     if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
     const trialNotes = Object.entries(onTrial).map(([box, why]) => `; ${box} is ${why}`).join("");
-    const waitOr = (reason: string) => this.whenNoBoxChosen(request, holdsItBack(request, standing), `${reason}${trialNotes}`);
+    const waitOr = (reason: string) => this.whenNoBoxChosen(request, holdsItBack(request, held), `${reason}${trialNotes}`);
     const unusable = new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial]);
 
     const flexible = startsOnAny(request);
+    const gone = flexible ? await this.notInInventory(request) : null;
+    if (gone) return gone;
     const asking = flexible ? this.freeNamesOf(request, held) : request;
     const choice = await this.whileRenewing(() => this.chooseBoxes(asking, unusable));
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
@@ -372,6 +374,18 @@ export class Runner {
     try { return (await this.d.boxes.known()).filter((name) => !only.includes(name)); } catch (error) {
       this.d.log(`the fleet could not be read: ${(error as Error).message}`);
       return null;
+    }
+  }
+
+  /** A named box that has left the inventory fails the job, as it always did, and before the others are asked for without it. */
+  private async notInInventory({ id, boxes }: JobRequest): Promise<{ wait: true } | { fail: string } | null> {
+    if (boxes.kind !== "named") return null;
+    try {
+      const { missing } = await this.d.boxes.locate(boxes.names);
+      return missing.length ? { fail: `not in the inventory: ${missing.join(", ")}` } : null;
+    } catch (error) {
+      this.d.log(`${id}: the fleet could not be read, so the job stays queued: ${(error as Error).message}`);
+      return { wait: true };
     }
   }
 
@@ -784,7 +798,10 @@ export class Runner {
       return;
     }
     const want = run.request.boxes.kind === "named" ? { named: wanted.names } : { count: room };
-    if (JSON.stringify(entry?.want) !== JSON.stringify(want)) claims.enqueue(run.request, { want, cannotUse: entry?.cannotUse });
+    // A count job takes no box twice, so one it has had, and may have let go, is not held against the jobs behind it.
+    const had = run.request.boxes.kind === "count" ? [...hadBoxes(run.state)] : [];
+    const cannotUse = [...new Set([...(entry?.cannotUse ?? []), ...had])];
+    if (JSON.stringify(entry?.want) !== JSON.stringify(want) || cannotUse.length !== (entry?.cannotUse?.length ?? 0)) claims.enqueue(run.request, { want, cannotUse });
   }
 
   /** `awaiting` in the state: what the job waits for and who holds it, or nothing. Written only when it changes. */
@@ -842,9 +859,10 @@ export class Runner {
     const dropped: Joiners["dropped"] = [];
     let candidates: string[];
     try {
+      const { missing } = await this.d.boxes.locate(free);
       for (const name of free) {
         const [parked] = await this.d.boxes.parked([name]);
-        const reason = parked ?? unfit[name];
+        const reason = missing.includes(name) ? "no longer in the inventory" : parked ?? unfit[name];
         if (reason) dropped.push({ box: name, reason });
       }
       candidates = free.filter((name) => !dropped.some((d) => d.box === name)).slice(0, room);
@@ -871,7 +889,8 @@ export class Runner {
     if (choice === null) return null;
     this.later(run.id);
     const chosen = "refusal" in choice ? [] : [...choice.chosen.boxes, ...choice.chosen.dropped].map((b) => b.name);
-    if ("refusal" in choice || choice.chosen.short) await this.cannotUseFree(request, [...held, ...had], chosen);
+    // The boxes it has had are listed too: it takes none of them again.
+    if ("refusal" in choice || choice.chosen.short) await this.cannotUseFree(request, held.filter((box) => !had.includes(box)), chosen);
     if ("refusal" in choice) {
       this.d.log(`${run.id}: no box joins: ${choice.refusal}`);
       return { boxes: [], dropped: [] };
@@ -926,7 +945,8 @@ export class Runner {
   /** No box could be had although nothing holds one: a job with nothing in flight gives up waiting after `noBoxWaitMs`, as a queued job does. */
   private foundNone(run: Run, held: string[]): void {
     const idle = !run.state.captures.some((c) => c.status === "dispatched") && unplaced(run.state.captures).length > 0;
-    if (held.length || !idle) { this.noBoxSince.delete(run.id); return; }
+    const had = hadBoxes(run.state);
+    if (held.some((box) => !had.has(box)) || !idle) { this.noBoxSince.delete(run.id); return; }
     const since = this.noBoxSince.get(run.id) ?? this.d.now();
     this.noBoxSince.set(run.id, since);
     if (this.d.now() - since <= this.d.noBoxWaitMs) return;
@@ -1097,7 +1117,9 @@ export class Runner {
     if (dropped) this.rehome(run, name, entry, dropped.reason);
     // A window's page moves at once, even off a box about to leave: a restart before it has left must not send the page back for its one other try.
     else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) {
-      reassign(run.state.captures, name, this.handOnTo(run, name), entry, wantedBy(run.request, run.state).count ? "stay" : "share");
+      // While another box is to come, a refused or slow page stays rather than share one; a window's page never stays, and waits for that box.
+      const held = outcome === "foreign-window" ? "unplace" : "stay";
+      reassign(run.state.captures, name, this.handOnTo(run, name), entry, wantedBy(run.request, run.state).count ? held : "share");
     }
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
@@ -1252,6 +1274,8 @@ export class Runner {
     const unserved = run.state.captures.filter((c) => c.status === "pending" || (c.status === "failed" && !c.startedAt));
     if (unserved.length && !this.liveBoxes(run).length) {
       const why = run.state.dropped.map((d) => `${d.box}: ${d.reason}`).join("; ");
+      // What waited for a box to come has no record yet.
+      for (const entry of unplaced(run.state.captures)) this.failUnsent(run.id, entry, `no box was left to capture it (${why})`);
       return this.finish(run, "failed", `no box was left to capture ${unserved.length} ${run.request.cases ? "cases" : "pages"}${why ? ` (${why})` : ""}`);
     }
     this.finish(run, "done");
