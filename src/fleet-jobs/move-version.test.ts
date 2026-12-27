@@ -15,6 +15,8 @@ import { ledgerPathIn } from "../fleet-leases/paths.ts";
 import { ledgerClaims } from "./claims.ts";
 import { staticResolver } from "./fake-fleet.ts";
 import { startService } from "./service.ts";
+import { newJobId } from "./store.ts";
+import { STORE_VERSION } from "./types.ts";
 import { TSX, cleanUp, fleet, fleetCommand, fleetOf, leasesIn, pagesFile, startServiceProcess, stateOf, store, storeDir, until } from "./service-process.fixture.ts";
 import type { FakeWorker } from "./fake-fleet.ts";
 import { MODULES } from "../checkout-follow/sandbox.fixture.ts";
@@ -64,6 +66,18 @@ const submit = async (dir: string, names: string[], boxes: string, label = "A11-
   assert.equal(ran.code, 0, ran.stderr);
   return ran.stdout.trim();
 };
+/**
+ * A job for NAMED boxes, written where a submit writes it. `fleet capture submit` checks such a name against the control plane's inventory, over ssh, which no test may
+ * depend on.
+ */
+let booked = 0;
+const book = (dir: string, pages: string[], boxes: string[]): string => {
+  const at = new Date(Date.now() + booked);
+  const id = newJobId(at, () => (booked++).toString(16).padStart(3, "0"));
+  store(dir).writeRequest({ version: STORE_VERSION, id, label: "A11-1068", pages: pages.map((name) => `https://pages.test/${name}`), boxes: { kind: "named", names: boxes }, passes: 1,
+    body: {}, freeze: null, submittedBy: "t@h", submittedAt: at.toISOString() });
+  return id;
+};
 const recordsOf = (dir: string, id: string): string[] => readdirSync(join(dir, id, "results")).filter((file) => file !== "manifest.json");
 const beat = (dir: string): { commit: string } => JSON.parse(readFileSync(join(dir, "service.json"), "utf8")) as { commit: string };
 const ledger = (dir: string): LeaseLedger => new LeaseLedger(ledgerPathIn(leasesIn(dir)), { log: () => {} });
@@ -103,13 +117,13 @@ test("the boxes stay booked through a drain that outlasts the lease's grace, and
   const dir = storeDir();
   const versions = versionFolders();
   const first = await startServiceProcess(dir, workers, { program: versions.program, env: SHORT_LEASE });
-  const id = await submit(dir, ["a", "b"], "a11y-worker-2");
+  const id = book(dir, ["a", "b"], ["a11y-worker-2"]);
   await until("the capture under way", () => workers[0]!.asked.length === 1);
 
   first.child.kill("SIGTERM");
   await until("the drain", () => first.log().includes("stopping"));
   const drainingSince = Date.now();
-  const later = await submit(dir, ["c"], "a11y-worker-2");
+  const later = book(dir, ["c"], ["a11y-worker-2"]);
   await until("the grace to have passed", () => Date.now() - drainingSince > 2_500);
   assert.equal(first.child.exitCode, null, "still draining");
   const freeze = ledger(dir).tryTake({ id: "freeze", holder: "freeze", kind: "maintain", label: "freeze", boxes: ["a11y-worker-2"], ttlMs: 1_000 });
@@ -127,10 +141,10 @@ test("a job that still waits for a box keeps its place in the queue through the 
   const dir = storeDir();
   const versions = versionFolders();
   const first = await startServiceProcess(dir, workers, { program: versions.program, env: SHORT_LEASE });
-  const holder = await submit(dir, ["h1", "h2"], "a11y-worker-3");
+  const holder = book(dir, ["h1", "h2"], ["a11y-worker-3"]);
   await until("the holder on its box", () => workers[1]!.asked.length === 1);
   const names = ["a", "b", "c", "d", "e", "f"];
-  const id = await submit(dir, names, "a11y-worker-2,a11y-worker-3");
+  const id = book(dir, names, ["a11y-worker-2", "a11y-worker-3"]);
   await until("the second job on the free box", () => workers[0]!.asked.length === 1);
   assert.deepEqual(stateOf(dir, id).awaiting?.boxes, ["a11y-worker-3"]);
 
