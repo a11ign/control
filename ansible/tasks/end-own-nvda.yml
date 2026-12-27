@@ -3,6 +3,9 @@
 #
 # The worker keeps its screen reader running between captures, so an idle box (`/health` not busy, asked by the caller) may still run ours. Only processes whose
 # executable is under the install are ended, by PID and never by name: guidepup's NVDA has the same name. The restart leaves the worker holding no dead session.
+#
+# IT MAY REBOOT THE BOX (A11-1022). NVDA loads a helper DLL into processes that do not run from our folder, so ending ours does not free it, and a delete then
+# fails halfway and leaves a damaged install. When a file is still held, the box is rebooted before anything is deleted, unless the worker has become busy.
 - name: End what runs from our NVDA's folder
   ansible.windows.win_powershell:
     parameters:
@@ -21,6 +24,48 @@
       }
   register: own_nvda_ended
 
+- name: Look for held files, before anything is deleted
+  ansible.builtin.include_tasks: own-nvda-held-files.yml
+
 - name: Restart the worker that held it
-  when: own_nvda_ended is changed
+  when: own_nvda_ended is changed and own_nvda_held.held == 0
   ansible.builtin.include_tasks: restart-worker.yml
+
+- name: Free the held files with a reboot, which also restarts the worker
+  when: own_nvda_held.held > 0
+  block:
+    - name: Refuse to reboot a worker that has become busy
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "{{ a11y_health_url }}"
+        return_content: true
+      register: own_nvda_health_before_reboot
+      failed_when: own_nvda_health_before_reboot.status != 200 or own_nvda_health_before_reboot.json.busy | default(true)
+
+    - name: Reboot
+      # One box at a time: ten that rebooted together hung (`patch.yml`). The timings, and the wait below, are `verify-code.yml`'s.
+      throttle: 1
+      ansible.windows.win_reboot:
+        reboot_timeout: 600
+        post_reboot_delay: 15
+
+    - name: Wait for the worker to serve /health after the reboot
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "{{ a11y_health_url }}"
+        status_code: 200
+        timeout: 10
+      register: own_nvda_health_after_reboot
+      retries: 40
+      delay: 10
+      until: own_nvda_health_after_reboot.status is defined and own_nvda_health_after_reboot.status == 200
+
+    - name: Look for held files again
+      ansible.builtin.include_tasks: own-nvda-held-files.yml
+
+    - name: Fail while a file is still held
+      ansible.builtin.assert:
+        that: own_nvda_held.held == 0
+        fail_msg: >-
+          {{ own_nvda_held.held }} file(s) are still held after a reboot: {{ own_nvda_held.first | join(', ') }}.
+          Held by: {{ own_nvda_held.holders | join(', ') if own_nvda_held.holders else 'holder not identified' }}. Nothing was deleted.

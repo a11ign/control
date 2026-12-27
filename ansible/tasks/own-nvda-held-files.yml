@@ -1,0 +1,52 @@
+---
+# Which files of our install does another process hold? Changes nothing but a read-only mark, and deletes nothing (A11-1022).
+#
+# `end-own-nvda.yml` includes it before and after its reboot. A file is held when it cannot be opened for writing and shared with nobody. NVDA loads its
+# helper DLL into other processes, which do not run from our folder, and Windows will not delete the file while one still has it.
+# The answer is `own_nvda_held`: `held`, how many files; `first`, up to five of them; `holders`, the processes seen to have a module from the install, for
+# the log only, because not every process shows its modules.
+- name: Look for files of our install that are held
+  ansible.windows.win_powershell:
+    parameters:
+      Install: "{{ own_nvda_box.install }}"
+    script: |
+      param($Install)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      # A process that was just ended may still be letting go.
+      $deadline = [DateTime]::UtcNow.AddSeconds(10)
+      while ($true) {
+        $held = @(if (Test-Path -LiteralPath $Install) {
+          foreach ($file in Get-ChildItem -LiteralPath $Install -Recurse -File -Force) {
+            try {
+              # A read-only file cannot be opened for writing although nothing holds it, and the removal deletes it all the same.
+              if ($file.IsReadOnly) { $file.IsReadOnly = $false }
+              [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'None').Dispose()
+            }
+            catch [IO.IOException], [UnauthorizedAccessException] { $file.FullName }
+          }
+        })
+        if ($held.Count -eq 0 -or [DateTime]::UtcNow -ge $deadline) { break }
+        Start-Sleep -Milliseconds 500
+      }
+      $holders = @(if ($held.Count -gt 0) {
+        $prefix = $Install + [IO.Path]::DirectorySeparatorChar
+        foreach ($process in Get-Process) {
+          if ($process.Modules | Where-Object { $_.FileName -and $_.FileName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }) {
+            "$($process.ProcessName) (PID $($process.Id))"
+          }
+        }
+      })
+      [ordered]@{ held = $held.Count; first = @($held | Select-Object -First 5); holders = $holders }
+  register: own_nvda_held_files
+
+- name: Remember what is held, and say so
+  ansible.builtin.set_fact:
+    own_nvda_held: "{{ own_nvda_held_files.output | first }}"
+
+- name: Say who holds them
+  when: own_nvda_held.held > 0
+  ansible.builtin.debug:
+    msg: >-
+      {{ own_nvda_held.held }} file(s) of {{ own_nvda_box.install }} are held: {{ own_nvda_held.first | join(', ') }}.
+      Held by: {{ own_nvda_held.holders | join(', ') if own_nvda_held.holders else 'holder not identified' }}.

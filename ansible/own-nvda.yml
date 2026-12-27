@@ -9,6 +9,9 @@
 # It installs into `%LOCALAPPDATA%\a11ign\own-nvda` of the worker's account, the folder the worker reads when a capture asks for `"screenReaderBackend": "own"`.
 # guidepup's NVDA is not touched, so the NVDA a box reports does not change and this is not drift.
 #
+# IT MAY REBOOT A BOX (A11-1022): before it replaces or removes an install, a file of it that another process still holds is freed with a reboot, one box
+# at a time (`tasks/end-own-nvda.yml`).
+#
 # IT REFUSES THE WHOLE FLEET: `--limit` is required and must leave at least one worker out. Our NVDA is on trial until the timed comparison passes.
 #
 # WHAT IT INSTALLS is one build, pinned by hash in `files/own-nvda.json`. The build is a workflow artifact and the control plane holds no GitHub token, so a
