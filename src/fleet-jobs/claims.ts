@@ -1,5 +1,7 @@
 import { LEASE_GRACE_MS } from "../fleet-leases/types.ts";
 import type { LeaseLedger } from "../fleet-leases/ledger.ts";
+import type { Want } from "../fleet-leases/types.ts";
+import { startsOnAny } from "./partial-start.ts";
 import type { BoxRequest, JobRequest } from "./types.ts";
 
 /**
@@ -22,11 +24,25 @@ export type Availability = {
   excluded: Record<string, string[]>;
   waitingOn: string[];
   reason: string | null;
+  /** The only boxes it may have, when a job ahead of it may use any other; null when none does. */
+  only: string[] | null;
 };
 
+/** What a job's queue entry asks for: the boxes it still wants, and those it cannot use. */
+export type Waiting = { want: Want; cannotUse?: string[] };
+
+export type Enqueued = Pick<JobRequest, "id" | "label" | "boxes" | "submittedAt"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore">>;
+
 export interface BoxClaims {
-  /** Join the queue at the job's submission time, so a restart keeps every job's place. Asking again changes nothing but the entry's expiry. */
-  enqueue(job: Pick<JobRequest, "id" | "label" | "boxes" | "submittedAt">): void;
+  /**
+   * Join the queue at the job's submission time, so a restart keeps every job's place. Asking again changes nothing but the entry's expiry, and what
+   * `waiting` says the job now wants.
+   */
+  enqueue(job: Enqueued, waiting?: Waiting): void;
+  /** What the job's queue entry asks for now, or null when it has none. */
+  waiting(jobId: string): Waiting | null;
+  /** Leave the queue and keep the lease. */
+  unqueue(jobId: string): void;
   availability(jobId: string): Availability;
   /** Take exactly these boxes for a queued job, or none: the answer names who is in the way. */
   take(jobId: string, boxes: string[]): { claimed: true } | { claimed: false; heldBy: Record<string, string[]> };
@@ -44,8 +60,13 @@ export interface BoxClaims {
 
 export function ledgerClaims(ledger: LeaseLedger, { graceMs = LEASE_GRACE_MS }: { graceMs?: number } = {}): BoxClaims {
   return {
-    enqueue: (job) => ledger.enqueue({ id: job.id, holder: holderOf(job.id), kind: "capture", label: job.label, want: wantOf(job.boxes),
-      enqueuedAt: Date.parse(job.submittedAt), ttlMs: graceMs }),
+    enqueue: (job, waiting = { want: wantOf(job.boxes) }) => ledger.enqueue({ id: job.id, holder: holderOf(job.id), kind: "capture", label: job.label, ...waiting,
+      partial: startsOnAny(job), enqueuedAt: Date.parse(job.submittedAt), ttlMs: graceMs }),
+    waiting(jobId) {
+      const entry = ledger.queued().find((w) => w.id === jobId);
+      return entry ? { want: entry.want, cannotUse: entry.cannotUse ?? [] } : null;
+    },
+    unqueue: (jobId) => ledger.unqueue(jobId),
     availability: (jobId) => ledger.grantable(jobId),
     take(jobId, boxes) {
       const took = ledger.take(jobId, boxes, { ttlMs: graceMs });

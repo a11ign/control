@@ -56,6 +56,8 @@ export type JobRequest = {
   recaptureOf?: string;
   /** `fleet capture submit --every-box`: the job fails when a named box does not wake, where it would otherwise run on the others (A11-834). */
   everyBox?: true;
+  /** `--all-at-once`: the job starts only when it has every box it asked for, where it would otherwise start on the free ones (A11-1065). */
+  allAtOnce?: true;
   /** `--idle-before`: the minutes the job holds its boxes and sends them nothing before its first capture (A11-1002). */
   idleBefore?: number;
   /** `--each-box`: every page is captured once on each of the job's boxes, and a capture never moves to another box (A11-1002). */
@@ -113,6 +115,9 @@ export type BoxReading = { code: unknown; environment: Record<string, unknown> |
 /** When a job's boxes are idle before its first capture: `from` the last thing sent to them, `until` the first that may be. */
 export type IdleWindow = { minutes: number; from: string; until: string };
 
+/** `count` boxes are waited for; `boxes` names them for a job that named its boxes, and is empty for a count. */
+export type Awaiting = { count: number; boxes: string[]; heldBy: string[] };
+
 /** `state.json`: written only by the service. A job with a `request.json` and no `state.json` is `queued`. */
 export type JobStateFile = {
   version: StoreVersion;
@@ -124,6 +129,12 @@ export type JobStateFile = {
   dropped: { box: string; reason: string }[];
   captures: CaptureEntry[];
   notes: string[];
+  /** When each box that joined a running job did so (A11-1065). */
+  joinedAt?: Record<string, string>;
+  /** The boxes a running job still waits for, and who holds them; absent when it waits for none. */
+  awaiting?: Awaiting;
+  /** Set when a running job stopped waiting for boxes that nothing holds and none of which it can use. */
+  stoppedWaiting?: true;
   /** Set when a job with `idleBefore` starts, before it waits, and kept: it is the evidence that its captures were made on idle boxes. */
   idle?: IdleWindow;
   startedAt: string | null;

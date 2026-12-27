@@ -1,0 +1,28 @@
+{
+  "readFrom": "the live service's queue on 2026-12-27 at 16:44Z (A11-1065)",
+  "inferred": [
+    "the box of 347517: from its order in the queue",
+    "the tenth box of A11-1052's job: a11y-worker-15, whose last job was expected to start at 18:29Z, which fits the ticket's 18:30Z; `fleet job status` does not show the names a cancelled job asked for"
+  ],
+  "captureMinutes": 5,
+  "fleet": ["a11y-worker-6", "a11y-worker-7", "a11y-worker-8", "a11y-worker-9", "a11y-worker-10", "a11y-worker-11", "a11y-worker-12", "a11y-worker-13", "a11y-worker-14", "a11y-worker-15", "a11y-worker-16"],
+  "oneBoxJobs": {
+    "a11y-worker-15": [
+      { "job": "210239", "submittedAt": "2026-12-27T16:19:32Z", "captures": 5 },
+      { "job": "11b712", "submittedAt": "2026-12-27T16:19:34Z", "captures": 4 },
+      { "job": "011d88", "submittedAt": "2026-12-27T16:19:39Z", "captures": 5 },
+      { "job": "2ca6e2", "submittedAt": "2026-12-27T16:19:40Z", "captures": 4 },
+      { "job": "34abd8", "submittedAt": "2026-12-27T16:19:45Z", "captures": 5 },
+      { "job": "182839", "submittedAt": "2026-12-27T16:19:47Z", "captures": 4 }
+    ],
+    "a11y-worker-13": [
+      { "job": "347517", "submittedAt": "2026-12-27T16:19:35Z", "captures": 5 },
+      { "job": "1a20cf", "submittedAt": "2026-12-27T16:19:37Z", "captures": 4 },
+      { "job": "288b12", "submittedAt": "2026-12-27T16:19:42Z", "captures": 5 },
+      { "job": "0a4067", "submittedAt": "2026-12-27T16:19:44Z", "captures": 4 },
+      { "job": "3a87ec", "submittedAt": "2026-12-27T16:19:48Z", "captures": 5 },
+      { "job": "1fa3d0", "submittedAt": "2026-12-27T16:19:50Z", "captures": 4 }
+    ]
+  },
+  "bigJob": { "job": "fj-20261227T162125Z-2be7d4", "submittedAt": "2026-12-27T16:21:25Z", "pages": 30, "passes": 2 }
+}

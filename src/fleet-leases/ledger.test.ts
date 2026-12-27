@@ -189,3 +189,37 @@ test("concurrent takes from separate processes never grant one box twice", async
   assert.ok(!existsSync(t.lock));
   t.done();
 });
+
+test("a partial waiter's take adds to its lease and keeps its place for what it still wants; the last take removes it", () => {
+  const t = setup();
+  t.ledger.enqueue({ id: "p", holder: "h:p", kind: "capture", label: "p", want: { named: ["w1", "w2"] }, partial: true, enqueuedAt: 5 });
+  assert.equal(t.ledger.take("p", ["w1"], { expectedEnd: 7 }).taken, true);
+  assert.deepEqual(t.ledger.queued().map((w) => [w.want, w.enqueuedAt]), [[{ named: ["w2"] }, 5]]);
+  const takenAt = t.ledger.leaseOf("p")!.takenAt;
+  t.clock.at += 1000;
+  assert.equal(t.ledger.take("p", ["w2"]).taken, true);
+  const lease = t.ledger.leaseOf("p")!;
+  assert.deepEqual([lease.boxes, lease.takenAt, lease.expectedEnd], [["w1", "w2"], takenAt, 7]);
+  assert.deepEqual(t.ledger.queued(), []);
+
+  t.ledger.enqueue({ id: "c", holder: "h:c", kind: "capture", label: "c", want: { count: 3 }, partial: true, enqueuedAt: 6 });
+  assert.equal(t.ledger.take("c", ["w3"]).taken, true);
+  assert.deepEqual(t.ledger.queued().map((w) => w.want), [{ count: 2 }]);
+  assert.equal(t.ledger.take("c", ["w4", "w5"]).taken, true);
+  assert.deepEqual(t.ledger.queued(), []);
+  t.done();
+});
+
+test("renew and enqueue keep a partial waiter's fields, through a file written, read and written again; unqueue keeps the lease", () => {
+  const t = setup();
+  t.ledger.enqueue({ id: "p", holder: "h:p", kind: "capture", label: "p", want: { count: 2 }, partial: true, cannotUse: ["w9"], enqueuedAt: 5 });
+  t.ledger.renew("p");
+  t.ledger.enqueue({ id: "q", holder: "h:q", kind: "capture", label: "q", want: { named: ["w9"] }, enqueuedAt: 6 });
+  const written = (JSON.parse(readFileSync(t.path, "utf8")) as { queue: { id: string; partial?: boolean; cannotUse?: string[] }[] }).queue;
+  assert.deepEqual(written.map((w) => [w.id, w.partial, w.cannotUse]), [["p", true, ["w9"]], ["q", undefined, undefined]]);
+  t.ledger.tryTake(spec("p", ["w1"]));
+  t.ledger.unqueue("p");
+  assert.deepEqual(t.ledger.queued().map((w) => w.id), ["q"]);
+  assert.deepEqual(t.ledger.leaseOf("p")?.boxes, ["w1"]);
+  t.done();
+});

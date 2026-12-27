@@ -2,7 +2,7 @@
  * THE `fleet` COMMAND: submit fleet work, and follow it by job ID (A11-243, ADR `A11-243-adr-0001`).
  *
  *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--every-box] [--passes N] [--steps N] [--trial nvda-worker@<version> [--trial-nvda <version>]]
- *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>] [--idle-before <minutes>] [--each-box]
+ *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>] [--idle-before <minutes>] [--each-box] [--all-at-once]
  *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>] [--every-box] [--idle-before <minutes>]
  *     fleet job recapture <id> --cases <case id,case id> --label <ticket key>
  *     fleet job status <id> [--json]
@@ -46,7 +46,7 @@ import type { Invocation } from "../control-plane-fleet.ts";
 import { REMOTE_EXIT } from "./remote.ts";
 import type { RecapturePayload, SubmitPayload } from "./remote.ts";
 import { JOB_ID } from "./store.ts";
-import { entryNoun, leftLines, renderView } from "./view.ts";
+import { entryNoun, leftLines, renderView, standingLine } from "./view.ts";
 import type { JobView } from "./view.ts";
 import type { DiffRow } from "./self-agreement.ts";
 import type { BoxRequest, Freeze } from "./types.ts";
@@ -63,6 +63,10 @@ export const boxStatusControlPlaneTransport: Transport = controlPlaneTransportFo
 
 /** `fleet status` reports its own reason before the board's 30 s kill of the client. */
 export const STATUS_CALL_TIMEOUT_MS = 25_000;
+
+/** `submit` asks where the job stands this often, for at most this long: the service looks for new jobs every 2 s. */
+export const STANDING_EVERY_MS = 2_000;
+export const STANDING_FOR_MS = 10_000;
 
 /** Each ssh round trip has its own limit; a call that exceeds it is a failed poll, not a hung command. */
 const CALL_TIMEOUT_MS = 60_000;
@@ -90,6 +94,8 @@ export type Deps = Io & {
   pollMs: number;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** How long `submit` waits for the job to run before it says where it stands; `STANDING_FOR_MS` when absent. */
+  standingForMs?: number;
   readFile: (path: string) => string;
   submitter: () => string;
   /** `fetch` streams a tar from the control plane into `dest`. */
@@ -220,8 +226,9 @@ const refused = <T extends object>(value: T | { refusal: string }): value is { r
 /** What a job of cases takes from its cases file, so each of these beside `--cases` would be a second place for a body to come from. */
 const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json", "trial", "trial-nvda"] as const;
 
-/** `--every-box` as the field a submit sends: none without the flag. */
-const everyBoxField = (asked: unknown): { everyBox?: true } => (asked ? { everyBox: true } : {});
+/** `--every-box` and `--all-at-once` as the fields a submit sends: none without the flag. */
+const boxFields = (values: { "every-box"?: unknown; "all-at-once"?: unknown }): { everyBox?: true; allAtOnce?: true } =>
+  ({ ...(values["every-box"] ? { everyBox: true as const } : {}), ...(values["all-at-once"] ? { allAtOnce: true as const } : {}) });
 
 type SubmitOptions = { idleBefore?: number; eachBox?: true };
 
@@ -247,7 +254,7 @@ function casesPayload(values: Record<string, string | string[] | boolean | undef
   const files = jsonFiles({ freeze: values.freeze as string | undefined }, deps.readFile);
   for (const step of [boxes, parsed, files]) if (refused(step)) return step;
   const { cases, groups } = parsed as Exclude<typeof parsed, { refusal: string }>;
-  return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups, ...everyBoxField(values["every-box"]), ...options };
+  return { label: values.label as string, pages: [], boxes: boxes as BoxRequest, passes: 1, body: {}, freeze: (files as { freeze: Freeze | null }).freeze, submittedBy: deps.submitter(), cases, groups, ...boxFields(values), ...options };
 }
 
 /**
@@ -267,9 +274,10 @@ function trialFieldsOf({ trial, nvda, boxes }: { trial: string | undefined; nvda
 function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: string } {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
     pages: { type: "string", multiple: true }, boxes: { type: "string" }, passes: { type: "string" }, steps: { type: "string" }, probe: { type: "string" },
-    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" }, "idle-before": { type: "string" }, "each-box": { type: "boolean" } } });
+    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" }, "idle-before": { type: "string" }, "each-box": { type: "boolean" }, "all-at-once": { type: "boolean" } } });
   if (!values.label) return { refusal: "--label is required: the ticket key" };
   if (!values.boxes) return { refusal: "--boxes is required: a number of boxes, `ready`, or box names separated by commas" };
+  if (values["all-at-once"] && values.boxes === "ready") return { refusal: "--all-at-once is for a number of boxes or box names: `ready` names no number to wait for" };
   const options = submitOptionsOf(values);
   if ("refusal" in options) return options;
   if (values.cases !== undefined) return casesPayload(values, positionals, options, deps);
@@ -284,7 +292,7 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   const { passes, steps } = numbers as { passes: number; steps: number };
   const { extra, freeze } = files as { extra: Record<string, unknown>; freeze: Freeze | null };
   const body = { ...DEFAULT_BODY, steps, ...probes as Record<string, true>, ...extra };
-  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial, ...everyBoxField(values["every-box"]), ...options };
+  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial, ...boxFields(values), ...options };
 }
 
 /** What a submit asked for, in words. */
@@ -293,7 +301,28 @@ function submittedWhat({ cases, pages, passes, eachBox, idleBefore }: SubmitPayl
   return idleBefore === undefined ? count : `${count} after ${idleBefore} min idle`;
 }
 
-function submitJob(args: string[], deps: Deps): number {
+/**
+ * Where the job just submitted stands, asked until it runs (or has ended) or the time is up: a single look straight after the submit would nearly always
+ * say `queued`. It never changes the exit code, since the job was accepted.
+ */
+async function standingOf(deps: Deps, id: string): Promise<string> {
+  const deadline = deps.now() + (deps.standingForMs ?? STANDING_FOR_MS);
+  for (;;) {
+    const status = statusOf(deps, id, Math.max(1000, deadline - deps.now()));
+    const left = deadline - deps.now();
+    const settled = "view" in status && status.view.state !== "queued";
+    if (settled || left <= 0) return lineOf(status, id);
+    await deps.sleep(Math.min(STANDING_EVERY_MS, left));
+  }
+}
+
+function lineOf(status: Status, id: string): string {
+  if ("view" in status && status.view.holding) return standingLine(status.view);
+  const why = "view" in status ? "the service is older than this command" : "unknown" in status ? status.unknown : "unreached" in status ? status.unreached : status.unreadable;
+  return `submitted, but its state could not be read: ${why}; ask with fleet job status ${id}`;
+}
+
+async function submitJob(args: string[], deps: Deps): Promise<number> {
   let payload;
   try { payload = submitPayload(args, deps); } catch (cause) { deps.err(`${(cause as Error).message}\n`); return EXIT.USAGE; }
   if ("refusal" in payload) { deps.err(`${payload.refusal}\n`); return EXIT.USAGE; }
@@ -306,6 +335,7 @@ function submitJob(args: string[], deps: Deps): number {
   deps.out(`${id}\n`);
   deps.err(reply.stderr);
   deps.err(`submitted ${submittedWhat(payload)} as ${id}; follow it with: fleet job wait ${id} --timeout 30m\n`);
+  deps.err(`${await standingOf(deps, id)}\n`);
   return EXIT.OK;
 }
 
@@ -491,7 +521,7 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
   try {
     // `pnpm run fleet -- job wait ...` hands the script its `--` as well; no command begins with one.
     const [group, sub, ...rest] = argv[0] === "--" ? argv.slice(1) : argv;
-    if (group === "capture" && sub === "submit") return submitJob(rest, deps);
+    if (group === "capture" && sub === "submit") return await submitJob(rest, deps);
     if (group === "job") return await job(sub, rest, deps);
     if (group === "lease" && sub === "list") return listLeases(rest, deps);
     if (group === "status") {

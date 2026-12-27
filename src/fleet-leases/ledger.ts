@@ -157,10 +157,10 @@ export class LeaseLedger {
   }
 
   /** Join the queue. Asking again with the same `id` keeps the place it has: the position is the `enqueuedAt` given, so a restart loses none. */
-  enqueue(spec: Spec & { want: Want; enqueuedAt: number; ttlMs?: number }): void {
+  enqueue(spec: Spec & { want: Want; enqueuedAt: number; ttlMs?: number; partial?: boolean; cannotUse?: string[] }): void {
     this.change((ledger, now) => {
       const entry: Waiter = { id: spec.id, holder: spec.holder, kind: spec.kind as Waiter["kind"], want: spec.want, enqueuedAt: spec.enqueuedAt, label: spec.label,
-        expiresAt: now + (spec.ttlMs ?? LEASE_GRACE_MS) };
+        expiresAt: now + (spec.ttlMs ?? LEASE_GRACE_MS), ...(spec.partial ? { partial: true } : {}), ...(spec.cannotUse?.length ? { cannotUse: spec.cannotUse } : {}) };
       return { ledger: { ...ledger, queue: [...ledger.queue.filter((w) => w.id !== spec.id), entry] }, answer: undefined };
     }, () => undefined);
   }
@@ -168,18 +168,25 @@ export class LeaseLedger {
   /** What a queued waiter can have now: the boxes it is excluded from, and whether it holds the turn. */
   grantable(waiterId: string): ReturnType<typeof availability> {
     const read = this.live();
-    if (!read.ok) return { grantable: false, excluded: {}, waitingOn: [read.reason], reason: read.reason };
+    if (!read.ok) return { grantable: false, excluded: {}, waitingOn: [read.reason], reason: read.reason, only: null };
     return availability(read.ledger, waiterId);
   }
 
-  /** Take exactly `boxes` for a queued waiter: all of them, or none and who is in the way. The waiter leaves the queue and becomes the holder. */
+  /**
+   * Take exactly `boxes` for a queued waiter: all of them, or none and who is in the way. The waiter leaves the queue and becomes the holder. A partial
+   * waiter's boxes are ADDED to the lease it holds, and it stays in the queue, in its place, for what it still wants; all in one write.
+   */
   take(waiterId: string, boxes: string[], { ttlMs = LEASE_GRACE_MS, expectedEnd = null }: { ttlMs?: number; expectedEnd?: number | null } = {}): Took {
     return this.change((ledger, now): { ledger: Ledger | null; answer: Took } => {
       const waiter = ledger.queue.find((w) => w.id === waiterId);
       const verdict = mayTake(ledger, waiterId, boxes);
       if (!verdict.taken || !waiter) return { ledger: null, answer: refused(verdict) };
-      const lease: Lease = { id: waiter.id, holder: waiter.holder, kind: waiter.kind, boxes: [...boxes], label: waiter.label, takenAt: now, renewedAt: now, expiresAt: now + ttlMs, expectedEnd };
-      return { ledger: { ...ledger, leases: [...ledger.leases.filter((l) => l.id !== lease.id), lease], queue: ledger.queue.filter((w) => w.id !== waiterId) }, answer: { taken: true, lease } };
+      const had = waiter.partial ? ledger.leases.find((l) => l.id === waiter.id) : undefined;
+      const lease: Lease = { id: waiter.id, holder: waiter.holder, kind: waiter.kind, boxes: [...new Set([...(had?.boxes ?? []), ...boxes])], label: waiter.label,
+        takenAt: had?.takenAt ?? now, renewedAt: now, expiresAt: now + ttlMs, expectedEnd: expectedEnd ?? had?.expectedEnd ?? null };
+      const still = waiter.partial ? stillWanted(waiter.want, boxes) : null;
+      const queue = ledger.queue.flatMap((w) => w.id !== waiterId ? [w] : still ? [{ ...w, want: still }] : []);
+      return { ledger: { ...ledger, leases: [...ledger.leases.filter((l) => l.id !== lease.id), lease], queue }, answer: { taken: true, lease } };
     }, (reason) => ({ taken: false, heldBy: {}, reason }));
   }
 
@@ -195,6 +202,11 @@ export class LeaseLedger {
         expiresAt: now + (spec.ttlMs ?? LEASE_GRACE_MS), expectedEnd: spec.expectedEnd ?? null };
       return { ledger: { ...ledger, leases: [...ledger.leases.filter((l) => l.id !== lease.id), lease] }, answer: { taken: true, lease } };
     }, (reason) => ({ taken: false, heldBy: {}, reason }));
+  }
+
+  /** Leave the queue, keeping any lease: a running job that wants no more boxes. */
+  unqueue(id: string): void {
+    this.change((ledger) => ({ ledger: { ...ledger, queue: ledger.queue.filter((w) => w.id !== id) }, answer: undefined }), () => undefined);
   }
 
   /** Let go of the whole lease and of any queue entry with this `id`. */
@@ -252,6 +264,15 @@ export class LeaseLedger {
     const read = this.live();
     return read.ok ? inOrder(read.ledger.queue) : [];
   }
+}
+
+/** What a partial waiter wants after taking `boxes`, or null when that is nothing. */
+function stillWanted(want: Want, boxes: string[]): Want | null {
+  if ("named" in want) {
+    const named = want.named.filter((box) => !boxes.includes(box));
+    return named.length ? { named } : null;
+  }
+  return "count" in want && want.count > boxes.length ? { count: want.count - boxes.length } : null;
 }
 
 const refused = (verdict: Taking): Took =>

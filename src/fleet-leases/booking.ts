@@ -1,3 +1,4 @@
+import { queuedFor } from "./grant.ts";
 import { LeaseLedger } from "./ledger.ts";
 import { ledgerDirFromEnv, ledgerPathIn } from "./paths.ts";
 import type { Lease, Ledger } from "./types.ts";
@@ -55,9 +56,12 @@ export function tryTake(ledger: LeaseLedger, spec: Parameters<LeaseLedger["tryTa
 const booksBox = (lease: Lease, box: string): boolean => lease.boxes.includes(box) && (lease.kind === "capture" || lease.kind === "maintain");
 
 export type Signals = {
-  /** True while a waiter asked for "any N" or every ready box: it may wake and use any box, so no box may be powered off under it. */
+  /**
+   * True while a waiter asked for "any N" or every ready box all together: it may wake and use any box, so no box may be powered off under it. A partial
+   * count waiter (A11-1065) is not one: it is asked box by box, since it says which it cannot use.
+   */
   batchQueued: boolean;
-  /** Whether `box` is under a live `capture` or `maintain` lease, or a queued waiter named it. */
+  /** Whether `box` is under a live `capture` or `maintain` lease, or a queued waiter named it or may use it. */
   leasePending: (box: string) => boolean;
   /** Set when the ledger could not be read: then every box reads as booked. */
   unreadable: string | null;
@@ -71,10 +75,9 @@ export function signalsOf(ledger: LeaseLedger): Signals {
 }
 
 export function signalsFrom(ledger: Ledger): Signals {
-  const named = new Set(ledger.queue.flatMap((waiter) => ("named" in waiter.want ? waiter.want.named : [])));
   return {
-    batchQueued: ledger.queue.some((waiter) => !("named" in waiter.want)),
-    leasePending: (box) => named.has(box) || ledger.leases.some((lease) => booksBox(lease, box)),
+    batchQueued: ledger.queue.some((waiter) => !("named" in waiter.want) && !waiter.partial),
+    leasePending: (box) => queuedFor(ledger, box).length > 0 || ledger.leases.some((lease) => booksBox(lease, box)),
     unreadable: null,
   };
 }
