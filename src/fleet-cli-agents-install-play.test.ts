@@ -11,16 +11,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandboxGitEnv } from "./checkout-follow/git-safe-env.ts";
 import { removeOldVersions } from "./checkout-follow/old-versions.ts";
+import { MODULES } from "./checkout-follow/sandbox.fixture.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const skip = spawnSync("ansible-playbook", ["--version"]).status !== 0 && "ansible-playbook is not installed";
 const JOB = "fj-20261227T100000Z-01fa9a";
-/** The packages the CLI imports: this repository's own, or those of the core that lays this package, which has them higher up. */
-const MODULES = (() => {
-  for (let dir = ROOT; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, "node_modules/@a11ign/screenreader-fleet")) || dirname(dir) === dir) return join(dir, "node_modules");
-  }
-})();
 
 function makeHost() {
   const root = mkdtempSync(join(tmpdir(), "fleet-cli-install-"));

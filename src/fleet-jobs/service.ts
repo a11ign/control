@@ -10,7 +10,8 @@
  * lets the captures in flight end and be recorded while it keeps their boxes booked (`drain.ts`), and exits; on start it resumes every job it finds running.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { captureTolerantly } from "@a11ign/screenreader-fleet/capture-client";
 import { requestJson } from "@a11ign/screenreader-fleet/worker-http";
@@ -32,6 +33,7 @@ import type { RunnerDeps } from "./runner.ts";
 import { JobStore, writeJsonAtomic } from "./store.ts";
 import type { PinsReading } from "./manifest.ts";
 import { isTerminal } from "./types.ts";
+import type { JobState } from "./types.ts";
 import type { ServiceBeat } from "./view.ts";
 
 const REPO_ROOT = new URL("../../", import.meta.url).pathname;
@@ -74,21 +76,27 @@ export function realDeps(store: JobStore, log: (line: string) => void): RunnerDe
 
 export type RunningService = { stop(): Promise<void>; runner: Runner };
 
+/** Whether `state.json` names a final state, read without asking its version: a branch being proven may have finished a job this code cannot read. */
+function hasEnded(store: JobStore, id: string): boolean {
+  try { return isTerminal((JSON.parse(readFileSync(join(store.jobDir(id), "state.json"), "utf8")) as { state: JobState }).state); } catch { return false; }
+}
+
 /**
  * The unfinished jobs whose files this version cannot read, with why. `fleet-jobs-install.yml` asks a new version before it lets it replace a service that can: a store
  * format that changed without a migration must not reach the jobs.
  */
 export function unreadableJobs(store: JobStore): string[] {
   return store.list().flatMap((id) => {
+    // A job that has ended is read by nothing again, whatever version wrote it.
+    if (hasEnded(store, id)) return [];
     const state = store.readState(id);
-    if (state?.ok && isTerminal(state.value.state)) return [];
     const request = store.readRequest(id);
     return [state, request].flatMap((read) => read && !read.ok ? [`${id}: ${read.reason}`] : []);
   });
 }
 
 /** `--check`: 0 when every unfinished job can be read, 1 naming each that cannot. */
-export function check(storeDir: string, say: (line: string) => void = (line) => console.error(line)): number {
+export function checkStore(storeDir: string, say: (line: string) => void = (line) => console.error(line)): number {
   const unreadable = unreadableJobs(new JobStore(storeDir));
   for (const line of unreadable) say(line);
   return unreadable.length ? 1 : 0;
@@ -135,6 +143,6 @@ export function exitOnSignals(service: RunningService): void {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
-  if (process.argv.includes("--check")) process.exitCode = check(storeDirFromEnv());
+  if (process.argv.includes("--check")) process.exitCode = checkStore(storeDirFromEnv());
   else exitOnSignals(await startService());
 }

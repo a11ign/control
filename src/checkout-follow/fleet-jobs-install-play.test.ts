@@ -9,20 +9,15 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandboxGitEnv } from "./git-safe-env.ts";
+import { MODULES } from "./sandbox.fixture.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const skip = spawnSync("ansible-playbook", ["--version"]).status !== 0 && "ansible-playbook is not installed";
 const TSX = createRequire(import.meta.url).resolve("tsx/esm");
 const UNIT = "a11y-fleet-jobs.service";
-/** This repository's own packages, or those of the core that lays this package, which has them higher up. */
-const MODULES = (() => {
-  for (let dir = ROOT; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, "node_modules/@a11ign/screenreader-fleet")) || dirname(dir) === dir) return join(dir, "node_modules");
-  }
-})();
 
 function makeHost() {
   const root = mkdtempSync(join(tmpdir(), "fleet-jobs-install-"));
@@ -66,7 +61,9 @@ case "$1" in
 esac`);
 
   const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: at("home"), ANSIBLE_HOME: at("ansible-home"), ANSIBLE_LOCAL_TEMP: at("ansible-tmp"),
-    A11Y_PVE_KEY: "/dev/null", TZ: "UTC" };
+    A11Y_PVE_KEY: "/dev/null",
+    // East of UTC: a heartbeat's time read as local time there is an hour old.
+    TZ: "Europe/Berlin" };
   const vars = { fleet_jobs_repo_url: origin, fleet_jobs_checkout: link, fleet_jobs_store: store, control_tsx_loader: TSX, control_node: process.execPath,
     control_corepack: join(bin, "corepack"), fleet_jobs_retries: 2, fleet_jobs_delay: 1 };
   /** Run the play as the updater does, with its inventory; `from` is the `ansible/` folder it is started in. */
@@ -231,6 +228,37 @@ test("a play that was cut short after the switch restarts the service on its nex
   const run = host.play();
   assert.equal(run.status, 0, run.output);
   assert.deepEqual([host.systemctl("restart"), host.beat().commit], [3, next]);
+}));
+
+test("a service whose loop has stopped beating fails the read-back", { skip }, () => onHost((host) => {
+  assert.equal(host.play().status, 0);
+  writeFileSync(join(host.store, "service.json"), JSON.stringify({ commit: host.beat().commit, startedAt: "2026-01-01T00:00:00.000Z", heartbeatAt: new Date(Date.now() - 120_000).toISOString() }));
+  const run = host.play();
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /heartbeat in \S+ is older than 30 s/);
+}));
+
+test("a rerun after a play that was cut short at the switch still goes back to the version that had come up", { skip }, () => onHost((host) => {
+  assert.equal(host.play().status, 0);
+  const [old, commit] = [readlinkSync(host.link), host.beat().commit];
+  const next = host.commit({ "other.txt": "x" });
+  // As the killed run left it: the version built, written down and linked, and the service still the old one.
+  assert.equal(host.play().status, 0);
+  writeFileSync(join(host.versions, "unproven"), `${old}\n`);
+  host.saysItRuns(commit);
+  host.dies(next);
+  const run = host.play();
+  assert.notEqual(run.status, 0);
+  assert.equal(readlinkSync(host.link), old, run.output);
+  assert.equal(host.beat().commit, commit);
+  assert.ok(!existsSync(join(host.versions, "unproven")));
+}));
+
+test("a version that came up leaves nothing written down to go back to", { skip }, () => onHost((host) => {
+  assert.equal(host.play().status, 0);
+  host.commit({ "other.txt": "x" });
+  assert.equal(host.play().status, 0);
+  assert.ok(!existsSync(join(host.versions, "unproven")));
 }));
 
 test("a service that is not running is started though the version did not move", { skip }, () => onHost((host) => {

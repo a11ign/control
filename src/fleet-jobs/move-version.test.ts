@@ -7,21 +7,19 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandboxGitEnv } from "../git-safe-env.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerPathIn } from "../fleet-leases/paths.ts";
+import { ledgerClaims } from "./claims.ts";
+import { staticResolver } from "./fake-fleet.ts";
+import { startService } from "./service.ts";
 import { TSX, cleanUp, fleet, fleetCommand, fleetOf, leasesIn, pagesFile, startServiceProcess, stateOf, store, storeDir, until } from "./service-process.fixture.ts";
 import type { FakeWorker } from "./fake-fleet.ts";
+import { MODULES } from "../checkout-follow/sandbox.fixture.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-/** This repository's own packages, or those of the core that lays this package, which has them higher up. */
-const MODULES = (() => {
-  for (let dir = ROOT; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, "node_modules/@a11ign/screenreader-fleet")) || dirname(dir) === dir) return join(dir, "node_modules");
-  }
-})();
 
 const made: string[] = [];
 after(async () => {
@@ -151,6 +149,27 @@ test("a job that still waits for a box keeps its place in the queue through the 
   assert.equal(recordsOf(dir, id).length, names.length);
 });
 
+test("the service is up, and can be stopped, while its first look at the jobs is still waking boxes", async () => {
+  const dir = storeDir();
+  const jobs = store(dir);
+  jobs.writeRequest({ version: 1, id: "fj-20261227T100000Z-000001", label: "x", pages: ["p"], boxes: { kind: "count", count: 1 }, passes: 1, body: {}, freeze: null, submittedBy: "x", submittedAt: "2026-12-27T10:00:00.000Z" });
+  let waking = false;
+  // Held until the end of the test: a wake that never ends would keep its renewal timer, and the test's process, alive.
+  let woke = (): void => {};
+  const starting = startService({
+    storeDir: dir, commit: "x", log: () => {},
+    deps: (given, log) => ({
+      store: given, log, claims: ledgerClaims(ledger(dir)), pins: () => ({ pins: {} }), capture: async () => ({ status: 200 }), health: async () => null,
+      boxes: { ...staticResolver([]), choose: () => { waking = true; return new Promise((resolve) => { woke = () => resolve({ refusal: "none woke" }); }); } },
+    }),
+  });
+  const service = await Promise.race([starting, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000))]);
+  assert.ok(service, "a stop signal is taken once it has started, and it has not");
+  await until("the first look", () => waking);
+  await service.stop();
+  woke();
+});
+
 /** The new version's own `--check`, as the install play runs it, on the version folder itself. */
 const check = (folder: string, dir: string) => spawnSync(process.execPath, ["--import", TSX, join(folder, "src/fleet-jobs/service.ts"), "--check"],
   { encoding: "utf8", env: { ...process.env, A11Y_FLEET_JOBS_DIR: dir }, timeout: 60_000 });
@@ -165,7 +184,7 @@ test("`--check` passes a store this version reads, names an unfinished job it ca
   request(running, 1);
   // A job that has ended is read by nothing again, whatever wrote it.
   request(ended, 99);
-  writeFileSync(join(jobs.jobDir(ended), "state.json"), JSON.stringify({ version: 1, state: "failed" }));
+  writeFileSync(join(jobs.jobDir(ended), "state.json"), JSON.stringify({ version: 99, state: "done" }));
   const passed = check(versions.one.folder, dir);
   assert.equal(passed.status, 0, passed.stderr);
 

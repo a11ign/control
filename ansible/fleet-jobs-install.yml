@@ -194,9 +194,29 @@
         switch_to: "{{ version_dir }}"
         switch_versions: "{{ fleet_jobs_versions }}/versions"
 
-    - name: The folder the service ran from before
+    # THE VERSION TO GO BACK TO IS THE LAST ONE THAT CAME UP, not whatever the link named: a play killed after the switch leaves the link on a version nothing has proven,
+    # and its rerun finds no other in the link. So the folder is written down until the new one has been read back.
+    - name: Is a version still unproven from a run that was cut short
+      ansible.builtin.stat:
+        path: "{{ fleet_jobs_versions }}/unproven"
+      register: fleet_jobs_unproven
+
+    - name: Read which version had come up before it
+      ansible.builtin.slurp:
+        src: "{{ fleet_jobs_versions }}/unproven"
+      register: fleet_jobs_proven_text
+      when: fleet_jobs_unproven.stat.exists
+
+    - name: The folder to go back to
       ansible.builtin.set_fact:
-        fleet_jobs_previous: "{{ switch_previous }}"
+        fleet_jobs_previous: "{{ (fleet_jobs_proven_text.content | b64decode | trim) if fleet_jobs_unproven.stat.exists else switch_previous }}"
+
+    - name: Write it down until the new version has been read back
+      ansible.builtin.copy:
+        dest: "{{ fleet_jobs_versions }}/unproven"
+        content: "{{ fleet_jobs_previous }}\n"
+        mode: "0644"
+      when: fleet_jobs_previous not in ['', version_dir]
 
     - name: Restart the service on that version, read it back, and go back if that fails
       block:
@@ -276,22 +296,28 @@
           delay: "{{ fleet_jobs_delay }}"
           changed_when: false
 
-        - name: The plane's clock now
+        # Both times are the plane's, and both UTC strings: a play run by hand from another time zone must not read a fresh heartbeat as an hour old.
+        - name: The oldest heartbeat that is still fresh
           ansible.builtin.command:
-            argv: [date, -u, +%s]
-          register: fleet_jobs_now
+            argv: [date, -u, -d, "30 seconds ago", "+%Y-%m-%dT%H:%M:%S.000Z"]
+          register: fleet_jobs_fresh_since
           changed_when: false
 
         - name: The heartbeat must be fresh, so the loop is running and not just loaded once
           ansible.builtin.assert:
             that:
-              - (fleet_jobs_now.stdout | int) - ((fleet_jobs_beat_text.stdout | from_json).heartbeatAt | regex_replace('\.[0-9]+Z$', 'Z') | to_datetime('%Y-%m-%dT%H:%M:%SZ')).strftime('%s') | int < 30
+              - (fleet_jobs_beat_text.stdout | from_json).heartbeatAt >= fleet_jobs_fresh_since.stdout
             fail_msg: >-
               The service's heartbeat in {{ fleet_jobs_store }}/service.json is older than 30 s ({{ fleet_jobs_beat_text.stdout }}), so the unit is running and its loop is not.
               `journalctl -u a11y-fleet-jobs.service` on the plane says why.
             success_msg: >-
               a11y-fleet-jobs.service is running at {{ (fleet_jobs_beat_text.stdout | from_json).commit }} ({{ fleet_jobs_ref }}) with a fresh heartbeat,
               store {{ fleet_jobs_store }}
+
+        - name: This version has come up, so there is nothing to go back over
+          ansible.builtin.file:
+            path: "{{ fleet_jobs_versions }}/unproven"
+            state: absent
 
       rescue:
         - name: There is no other version to go back to
@@ -362,6 +388,11 @@
           retries: "{{ fleet_jobs_retries }}"
           delay: "{{ fleet_jobs_delay }}"
           changed_when: false
+
+        - name: The link is on a version that came up
+          ansible.builtin.file:
+            path: "{{ fleet_jobs_versions }}/unproven"
+            state: absent
 
         - name: Say which commits, and stop
           ansible.builtin.fail:

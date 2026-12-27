@@ -63,7 +63,7 @@ The unit, the lab's forced command and the `fleet` command's route all name `/ro
 ### When it fails
 
 - A build or a `--check` that fails leaves the link and the service as they were.
-- A service that does not come up after the restart is switched back from: the link and the unit file of the version before are put back, the service is restarted on it, and the play fails naming both commits. A version writes its heartbeat before it first looks at the jobs, so one that never gave a heartbeat has written no job.
+- A service that does not come up after the restart is switched back from: the link and the unit file of the version before are put back, the service is restarted on it, and the play fails naming both commits. The version to go back to is the last one that came up, not whatever the link names: it is written in `/root/fleet-jobs-versions/unproven` until the new one has been read back, so a rerun after a play that was cut short still has it. A version writes its heartbeat before it first looks at the jobs, so one that never gave a heartbeat has written no job.
 - The updater holds a commit whose play failed for 60 minutes, so a version that does not start cannot drain the fleet every 5 minutes.
 - To go back by hand: `pnpm run fleet:jobs-install -- -e fleet_jobs_ref=<ref>`. A ref from before A11-1068 has no `--check` and is refused.
 
