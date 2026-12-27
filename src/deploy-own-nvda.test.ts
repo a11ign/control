@@ -49,7 +49,8 @@ function deployRead(boxes: Record<string, object | null>) {
     const ran = spawnSync("ansible-playbook", ["-i", "hosts.ini", "play.json"], {
       cwd: dir, encoding: "utf8",
       env: { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, HOME: dir, ANSIBLE_CONFIG: join(dir, "ansible.cfg"), ANSIBLE_NOCOLOR: "1",
-        ANSIBLE_LOCALHOST_WARNING: "False", ANSIBLE_COLLECTIONS_PATH: join(dir, "collections") },
+        ANSIBLE_LOCALHOST_WARNING: "False", ANSIBLE_COLLECTIONS_PATH: join(dir, "collections"),
+        ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_REMOTE_TMP: join(dir, ".ansible/tmp") },
     });
     const log = `${ran.stdout}${ran.stderr}`;
     return { status: ran.status, log, said: log.replace(/\\\n\s*/g, "").replace(/\s+/g, " "), readBack: readBackBoxes(ran.stdout),

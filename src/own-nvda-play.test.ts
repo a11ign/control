@@ -172,7 +172,8 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
     execFile("ansible-playbook", ["-i", "hosts.ini", "own-nvda.yml", "-e", `own_nvda_archive_dir=${fetched}`, ...args], {
       cwd: play, encoding: "utf8",
       env: { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, HOME: root, LOCALAPPDATA: profile, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "False",
-        ANSIBLE_COLLECTIONS_PATH: join(root, "collections") },
+        ANSIBLE_COLLECTIONS_PATH: join(root, "collections"),
+        ANSIBLE_HOME: join(root, ".ansible"), ANSIBLE_REMOTE_TMP: join(root, ".ansible/tmp") },
     }, (error, stdout, stderr) => done({ status: error ? Number(error.code) || 1 : 0, output: `${stdout}${stderr}` }));
   });
   const installed = join(profile, "a11ign/own-nvda");
