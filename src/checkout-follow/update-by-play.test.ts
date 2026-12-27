@@ -48,10 +48,14 @@ for (const copy of COPIES) {
   const update = (box: Sandbox, readJobs: () => JobsReading): number =>
     withEnvOf(box, () => updateByPlay(copy.make({ checkout: box.checkout, statePath: box.statePath(copy.state), readJobs })));
 
-  test(`${copy.name}: behind main, it runs no play while a job is queued, running or unreadable, and runs it once when there is none`, () => inSandbox((box) => {
+  test(`${copy.name}: behind main, it runs no play while a job is queued, running or unreadable, and runs it once when there is none`, (t) => inSandbox((box) => {
     const old = box.head();
     const next = box.commit(box.origin, { "pnpm-lock.yaml": lockfile(2), "ansible/play.yml": "new\n" });
+    const said = t.mock.method(process.stdout, "write", () => true);
     assert.equal(update(box, () => copy.reads.queued(box)), 0, "waiting is not a failure");
+    const words = said.mock.calls.map((call) => String(call.arguments[0])).join("");
+    said.mock.restore();
+    assert.match(words, new RegExp(`a job is queued or running \\(${NEXT_ID}\\), checkout left alone`));
     assert.equal(update(box, () => copy.reads.running(box)), 0);
     assert.deepEqual(box.calls("ansible-playbook"), []);
     assert.deepEqual([box.head(), box.state(copy.state).failure, box.state(copy.state).target], [old, null, next]);
@@ -156,7 +160,7 @@ test("cli-copy: a commit whose play failed is held for 60 minutes, and then trie
   assert.equal(updateCli(box), 1);
   assert.equal(box.calls("ansible-playbook").length, 1, "too soon");
   assert.equal(box.state("fleet-cli").failure?.step, "play", "the failure stands while it is held");
-  ageFailure(box, 61);
+  ageFailure(box, 60.01);
   assert.equal(updateCli(box), 0);
   assert.equal(box.calls("ansible-playbook").length, 2);
 }));

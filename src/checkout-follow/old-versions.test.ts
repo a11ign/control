@@ -27,7 +27,7 @@ function withVersions(names: string[], body: (at: { root: string; link: string; 
     git("init", "--bare", "--quiet");
     const commit = git("commit-tree", "-m", "x", git("mktree"));
     for (const name of names) git("worktree", "add", "--detach", "--quiet", join(versions, name), commit);
-    use(names[0]!);
+    if (names[0]) use(names[0]);
     body({ root, link, versions, git, use });
   } finally { rmSync(top, { recursive: true, force: true }); }
 }
@@ -68,6 +68,12 @@ test("with no link to read, nothing is marked or removed", () => withVersions(["
   rmSync(link);
   assert.deepEqual(removeOldVersions({ link, root }, NOW + 500 * HOUR), []);
   assert.deepEqual(readdirSync(versions).sort(), ["a", "b"]);
+}));
+
+test("a host with no versions folder yet has nothing to remove", () => withVersions([], ({ root, link, versions }) => {
+  rmSync(versions, { recursive: true });
+  symlinkSync(root, link);
+  assert.deepEqual(removeOldVersions({ link, root }, NOW), []);
 }));
 
 test("nothing outside `versions/` is touched, not even through a link inside it", () => withVersions(["now"], ({ root, link, versions }) => {
