@@ -105,11 +105,15 @@ def main():
     m = AnsibleModule(argument_spec=dict(reboot_timeout=dict(type='int'), post_reboot_delay=dict(type='int')))
     home = os.environ['HOME']
     started = time.time()
+    # One holder a reboot: the first still named.
     named = os.path.join(home, 'reboot-ends')
     if os.path.exists(named):
-        with open(named) as holder:
-            os.kill(int(holder.read()), signal.SIGKILL)
-        os.remove(named)
+        with open(named) as holders:
+            pids = holders.read().split()
+        if pids:
+            os.kill(int(pids[0]), signal.SIGKILL)
+        with open(named, 'w') as holders:
+            holders.write(' '.join(pids[1:]))
     time.sleep(1)
     with open(os.path.join(home, 'win_reboot.log'), 'a') as log:
         log.write('%f %f %d %d%s' % (started, time.time(), m.params['reboot_timeout'], m.params['post_reboot_delay'], chr(10)))
@@ -149,9 +153,9 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "own-nvda-"));
   // What `/health` answers, one entry a request; when they run out it answers as the fixture was made.
   const answers: Health[] = [];
-  let asked = 0;
+  const askedAt: number[] = [];
   const worker = createServer((_request, response) => {
-    asked += 1;
+    askedAt.push(Date.now() / 1000);
     const answer = answers.shift() ?? { busy };
     response.statusCode = answer.status ?? 200;
     response.setHeader("content-type", "application/json").end(JSON.stringify({ busy: answer.busy ?? busy }));
@@ -163,14 +167,23 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const modules = join(root, "collections/ansible_collections/ansible/windows/plugins/modules");
   for (const dir of [join(play, "tasks"), join(play, "files"), fetched, profile, modules]) mkdirSync(dir, { recursive: true });
   copyFileSync(join(ANSIBLE, "own-nvda.yml"), join(play, "own-nvda.yml"));
-  for (const tasks of ["require-inventory-group.yml", "end-own-nvda.yml", "own-nvda-held-files.yml", "restart-worker.yml"]) copyFileSync(join(ANSIBLE, "tasks", tasks), join(play, "tasks", tasks));
+  for (const tasks of ["require-inventory-group.yml", "end-own-nvda.yml", "own-nvda-held-files.yml", "own-nvda-reboot.yml", "restart-worker.yml"]) copyFileSync(join(ANSIBLE, "tasks", tasks), join(play, "tasks", tasks));
   writeFileSync(join(modules, "win_powershell.py"), WIN_POWERSHELL_STUB);
   writeFileSync(join(modules, "win_copy.py"), WIN_COPY_STUB);
   writeFileSync(join(modules, "win_shell.py"), WIN_SHELL_STUB);
   writeFileSync(join(modules, "win_reboot.py"), WIN_REBOOT_STUB);
   const port = (worker.address() as AddressInfo).port;
   const box = `ansible_connection=local ansible_host=127.0.0.1 a11y_port=${port} a11y_health_url=http://127.0.0.1:${port}/health a11y_task_name=a11ysrv`;
-  writeFileSync(join(play, "hosts.ini"), `[a11y_workers]\n${["a", "b", "c"].slice(0, boxes).map((name) => `box-${name} ${box}\n`).join("")}[a11y_control]\nplane ansible_connection=local\n`);
+  // Every box but the first has its own profile, given by the interpreter its modules run under.
+  const profileOf = (name: string) => (name === "a" ? profile : join(root, `profile-${name}`));
+  const onBox = (name: string) => {
+    if (name === "a") return box;
+    const interpreter = join(root, `python-${name}`);
+    writeFileSync(interpreter, `#!/bin/sh\nLOCALAPPDATA='${profileOf(name)}' exec python3 "$@"\n`);
+    chmodSync(interpreter, 0o755);
+    return `${box} ansible_python_interpreter=${interpreter}`;
+  };
+  writeFileSync(join(play, "hosts.ini"), `[a11y_workers]\n${["a", "b", "c"].slice(0, boxes).map((name) => `box-${name} ${onBox(name)}\n`).join("")}[a11y_control]\nplane ansible_connection=local\n`);
 
   const build = fakeBuild(fetched, BUILD);
   const pin = () => writeFileSync(join(play, "files/own-nvda.json"),
@@ -199,10 +212,10 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
     if (!existsSync(log)) return [];
     return readFileSync(log, "utf8").trim().split("\n").map((line) => line.split(" ").map(Number));
   };
-  const rebootEnds = (pid: number) => writeFileSync(join(root, "reboot-ends"), String(pid));
+  const rebootEnds = (...pids: number[]) => writeFileSync(join(root, "reboot-ends"), pids.join(" "));
   const letsGoSoon = (pid: number) => writeFileSync(join(root, "let-go-soon"), String(pid));
   const healthAnswers = (...next: Health[]) => answers.push(...next);
-  return { reboots, rebootEnds, letsGoSoon, healthAnswers, asked: () => asked, root, run, installed, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit, close };
+  return { reboots, rebootEnds, letsGoSoon, healthAnswers, askedAt, installedOn: (name: string) => join(profileOf(name), "a11ign/own-nvda"), run, installed, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit, close };
 }
 
 const ONE_BOX = ["--limit", "box-a"];
@@ -396,12 +409,12 @@ playTest("a file held by a process that does not run from the install is freed w
     fleet.rebootEnds(holder.pid as number);
     // The first check of the play, the second before the reboot, then a worker that is not serving yet.
     fleet.healthAnswers({}, {}, { status: 503 });
-    const before = fleet.asked();
+    const before = fleet.askedAt.length;
     const removed = await fleet.run(...ONE_BOX, ...ABSENT);
     assert.equal(removed.status, 0, removed.output);
     assert.equal(fleet.reboots().length, 1);
     assert.deepEqual(fleet.reboots()[0].slice(2), [600, 15], "verify-code.yml's timings");
-    assert.equal(fleet.asked() - before, 4, "it asked until /health answered 200");
+    assert.equal(fleet.askedAt.length - before, 4, "it asked until /health answered 200");
     assert.match(removed.output, /1 file\(s\) of \S+ are held: \S+library\.zip\./);
     assert.match(removed.output, new RegExp(`Held by: python[\\d.]* \\(PID ${holder.pid}\\)`));
     assert.equal(fleet.workerStarts(), 0, "the reboot replaces the restart");
@@ -430,13 +443,16 @@ playTest("a damaged install with a held file is replaced after a reboot, which r
 
 playTest("a file still held after the reboot fails the play, names the file, and deletes nothing", async (fleet) => {
   assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  const running = await runFromInstall(fleet.installed);
   await withHeldFile(fleet, async () => {
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
     assert.notEqual(failed.status, 0);
     assert.match(failed.output, /still held after a reboot: \S+library\.zip\. .*Nothing was deleted/);
     assert.equal(fleet.reboots().length, 1);
+    assert.equal(running.signalCode, "SIGKILL");
+    assert.equal(fleet.workerStarts(), 0, "the reboot restarted the worker");
     assert.deepEqual(installedFiles(fleet.installed), BUILD);
-  });
+  }).finally(() => running.kill());
 });
 
 playTest("a worker that became busy after the first check, or that does not answer, is not rebooted", async (fleet) => {
@@ -446,12 +462,70 @@ playTest("a worker that became busy after the first check, or that does not answ
       fleet.healthAnswers({}, second);
       const refused = await fleet.run(...ONE_BOX, ...ABSENT);
       assert.notEqual(refused.status, 0, JSON.stringify(second));
-      assert.match(refused.output, /Refuse to reboot a worker that has become busy/);
-      assert.doesNotMatch(refused.output, /still held after a reboot/);
+      assert.match(refused.output, /box-a is busy, or does not answer \/health\. It was not rebooted, and nothing was deleted/);
       assert.equal(fleet.reboots().length, 0, JSON.stringify(second));
       assert.deepEqual(installedFiles(fleet.installed), BUILD);
     }
   });
+});
+
+const TWO_BOXES = ["--limit", "box-a,box-b"];
+
+/** Both of two boxes installed, each with our NVDA running from it and another process holding one of its files. */
+async function withTwoHeldBoxes(fleet: Fixture, check: (holders: number[], running: Awaited<ReturnType<typeof runFromInstall>>[]) => Promise<void>) {
+  const installed = await fleet.run(...TWO_BOXES);
+  assert.equal(installed.status, 0, installed.output);
+  const boxes = ["a", "b"].map(fleet.installedOn);
+  const running = await Promise.all(boxes.map((box) => runFromInstall(box)));
+  const holders = await Promise.all(boxes.map((box) => holdFile(join(box, "library.zip"))));
+  try {
+    await check(holders.map((holder) => holder.pid as number), running);
+  } finally {
+    for (const process of [...holders, ...running]) process.kill("SIGKILL");
+  }
+}
+
+playTest("two boxes that hold a file are rebooted one at a time, each asked whether it is busy right before its own reboot", async (fleet) => {
+  await withTwoHeldBoxes(fleet, async (holders) => {
+    fleet.rebootEnds(...holders);
+    const before = fleet.askedAt.length;
+    const removed = await fleet.run(...TWO_BOXES, ...ABSENT);
+    assert.equal(removed.status, 0, removed.output);
+    const [first, second, ...more] = fleet.reboots();
+    assert.deepEqual(more, []);
+    assert.ok(second[0] >= first[1], `the second reboot began at ${second[0]}, before the first ended at ${first[1]}`);
+    // Two first checks, then for each box in turn one before its reboot and one after.
+    const asked = fleet.askedAt.slice(before);
+    assert.equal(asked.length, 6);
+    assert.ok(asked[4] >= first[1], "the second box was asked after the first had rebooted");
+    for (const name of ["a", "b"]) assert.equal(existsSync(fleet.installedOn(name)), false, name);
+  });
+}, { boxes: 3 });
+
+playTest("a box that fails before its reboot stops the others, and every worker whose NVDA was ended is restarted", async (fleet) => {
+  await withTwoHeldBoxes(fleet, async (_holders, running) => {
+    fleet.healthAnswers({}, {}, { busy: true });
+    const failed = await fleet.run(...TWO_BOXES, ...ABSENT);
+    assert.notEqual(failed.status, 0);
+    assert.deepEqual(running.map((nvda) => nvda.signalCode), ["SIGKILL", "SIGKILL"]);
+    assert.equal(fleet.reboots().length, 0);
+    assert.equal(fleet.workerStarts(), 2);
+  });
+}, { boxes: 3 });
+
+playTest("a worker that is still busy after the refusal is not restarted either", async (fleet) => {
+  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  const running = await runFromInstall(fleet.installed);
+  try {
+    await withHeldFile(fleet, async () => {
+      fleet.healthAnswers({}, { busy: true }, { busy: true });
+      assert.notEqual((await fleet.run(...ONE_BOX, ...ABSENT)).status, 0);
+      assert.equal(running.signalCode, "SIGKILL");
+      assert.equal(fleet.workerStarts(), 0);
+    });
+  } finally {
+    running.kill();
+  }
 });
 
 playTest("a file that is let go within the wait needs no reboot", async (fleet) => {
@@ -474,13 +548,3 @@ playTest("a read-only file is not taken for a held one", async (fleet) => {
   assert.equal(fleet.reboots().length, 0);
   assert.equal(existsSync(fleet.installed), false);
 });
-
-playTest("two boxes that hold a file are rebooted one at a time", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
-  await withHeldFile(fleet, async () => {
-    assert.notEqual((await fleet.run("--limit", "box-a,box-b", ...ABSENT)).status, 0);
-    const [first, second, ...more] = fleet.reboots().sort(([a], [b]) => a - b);
-    assert.deepEqual(more, []);
-    assert.ok(second[0] >= first[1], `the second reboot began at ${second[0]}, before the first ended at ${first[1]}`);
-  });
-}, { boxes: 3 });

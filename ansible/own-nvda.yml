@@ -10,7 +10,7 @@
 # guidepup's NVDA is not touched, so the NVDA a box reports does not change and this is not drift.
 #
 # IT MAY REBOOT A BOX (A11-1022): before it replaces or removes an install, a file of it that another process still holds is freed with a reboot, one box
-# at a time (`tasks/end-own-nvda.yml`).
+# at a time (`tasks/own-nvda-reboot.yml`).
 #
 # IT REFUSES THE WHOLE FLEET: `--limit` is required and must leave at least one worker out. Our NVDA is on trial until the timed comparison passes.
 #

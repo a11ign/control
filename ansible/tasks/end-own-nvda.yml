@@ -24,48 +24,39 @@
       }
   register: own_nvda_ended
 
-- name: Look for held files, before anything is deleted
-  ansible.builtin.include_tasks: own-nvda-held-files.yml
-
-- name: Restart the worker that held it
-  when: own_nvda_ended is changed and own_nvda_held.held == 0
-  ansible.builtin.include_tasks: restart-worker.yml
-
-- name: Free the held files with a reboot, which also restarts the worker
-  when: own_nvda_held.held > 0
+# A failure from here on, this box's or another's (the play stops every box), must not leave a worker whose NVDA was ended without a restart.
+- name: Free what is still held, and restart the worker that held ours
   block:
-    - name: Refuse to reboot a worker that has become busy
+    - name: Look for held files, before anything is deleted
+      ansible.builtin.include_tasks: own-nvda-held-files.yml
+
+    - name: Restart the worker that held it
+      when: own_nvda_ended is changed and own_nvda_held.held == 0
+      ansible.builtin.include_tasks: restart-worker.yml
+
+    - name: Free the held files with a reboot, which also restarts the worker, one box at a time
+      when: own_nvda_reboot_box == inventory_hostname and own_nvda_held.held > 0
+      ansible.builtin.include_tasks: own-nvda-reboot.yml
+      loop: "{{ ansible_play_hosts }}"
+      loop_control:
+        loop_var: own_nvda_reboot_box
+
+  rescue:
+    - name: Ask whether a worker that was not restarted is busy
+      # A box with nothing held was restarted above, and a rebooted one with its box.
+      when: own_nvda_ended is changed and (own_nvda_held is undefined or own_nvda_held.held > 0) and not (own_nvda_rebooted | default(false))
       delegate_to: localhost
       ansible.builtin.uri:
         url: "{{ a11y_health_url }}"
         return_content: true
-      register: own_nvda_health_before_reboot
-      failed_when: own_nvda_health_before_reboot.status != 200 or own_nvda_health_before_reboot.json.busy | default(true)
-
-    - name: Reboot
-      # One box at a time: ten that rebooted together hung (`patch.yml`). The timings, and the wait below, are `verify-code.yml`'s.
-      throttle: 1
-      ansible.windows.win_reboot:
-        reboot_timeout: 600
-        post_reboot_delay: 15
-
-    - name: Wait for the worker to serve /health after the reboot
-      delegate_to: localhost
-      ansible.builtin.uri:
-        url: "{{ a11y_health_url }}"
-        status_code: 200
         timeout: 10
-      register: own_nvda_health_after_reboot
-      retries: 40
-      delay: 10
-      until: own_nvda_health_after_reboot.status is defined and own_nvda_health_after_reboot.status == 200
+      register: own_nvda_health_after_failure
+      failed_when: false
 
-    - name: Look for held files again
-      ansible.builtin.include_tasks: own-nvda-held-files.yml
+    - name: Restart it, unless a capture is running that the restart would end
+      when: own_nvda_health_after_failure is not skipped and not (own_nvda_health_after_failure.json.busy | default(false))
+      ansible.builtin.include_tasks: restart-worker.yml
 
-    - name: Fail while a file is still held
-      ansible.builtin.assert:
-        that: own_nvda_held.held == 0
-        fail_msg: >-
-          {{ own_nvda_held.held }} file(s) are still held after a reboot: {{ own_nvda_held.first | join(', ') }}.
-          Held by: {{ own_nvda_held.holders | join(', ') if own_nvda_held.holders else 'holder not identified' }}. Nothing was deleted.
+    - name: Fail all the same
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_result.msg | default('another box failed, so nothing was deleted here') }}"
