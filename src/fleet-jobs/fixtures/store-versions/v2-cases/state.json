@@ -1,0 +1,36 @@
+{
+ "version": 2,
+ "state": "running",
+ "boxes": [
+  "w2",
+  "w3"
+ ],
+ "readings": {
+  "w2": null,
+  "w3": null
+ },
+ "dropped": [],
+ "captures": [
+  {
+   "page": "https://x.test/one",
+   "pass": 1,
+   "file": "one.json",
+   "box": "w2",
+   "status": "done",
+   "startedAt": "2026-12-27T10:00:00.000Z",
+   "finishedAt": "2026-12-27T10:00:30.000Z",
+   "httpStatus": 200,
+   "case": "one"
+  },
+  {
+   "page": "https://x.test/two",
+   "pass": 1,
+   "file": "two.json",
+   "box": "w3",
+   "status": "pending",
+   "case": "two"
+  }
+ ],
+ "notes": [],
+ "startedAt": "2026-12-27T10:00:00.000Z"
+}

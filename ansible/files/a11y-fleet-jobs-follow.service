@@ -1,12 +1,12 @@
 [Unit]
-# KEEPS THE JOB SERVICE'S CHECKOUT ON `main` -- A11-839. `/root/fleet-jobs` moved only when somebody ran `fleet-jobs-install.yml`. The program runs that play on this
-# machine, when the checkout is behind `main` and the job store holds no queued or running job; otherwise it waits for the next firing. The play installs control's own
-# published layers from the lockfile and restarts the job service. It reaches no fleet box. Installed by `fleet-jobs-follow-schedule.yml`.
-Description=a11y: bring the fleet job service's checkout to main when no job is queued or running
+# KEEPS THE JOB SERVICE ON `main` -- A11-839, A11-1068. `/root/fleet-jobs` moved only when somebody ran `fleet-jobs-install.yml`. The program runs that play on this
+# machine when the copy is behind `main`, while jobs run too: the play builds the new version in a folder of its own, switches the `/root/fleet-jobs` link and restarts the
+# job service, which keeps the captures under way and resumes its jobs. It reaches no fleet box. Installed by `fleet-jobs-follow-schedule.yml`.
+Description=a11y: bring the fleet job service to main, while jobs run too
 
 [Service]
 Type=oneshot
-# It runs from `/root/control`, not from the checkout it moves.
+# It runs from `/root/control`, not from the copy it moves.
 WorkingDirectory=/root/control
 # Its state file, outside every checkout: which commit the copy is on, since when it is behind, and what failed.
 StateDirectory=a11y-checkout-follow

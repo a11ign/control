@@ -1,0 +1,22 @@
+{
+ "version": 4,
+ "id": "fj-20261227T100000Z-000005",
+ "label": "A11-1068",
+ "pages": [
+  "https://x.test/i"
+ ],
+ "boxes": {
+  "kind": "named",
+  "names": [
+   "w2",
+   "w3"
+  ]
+ },
+ "passes": 1,
+ "body": {},
+ "freeze": null,
+ "submittedBy": "t@h",
+ "submittedAt": "2026-12-27T10:00:05.000Z",
+ "eachBox": true,
+ "idleBefore": 1
+}
