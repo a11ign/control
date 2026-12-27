@@ -1,0 +1,36 @@
+# MAKE ONE LINK NAME A VERSION FOLDER, in one rename (A11-1068, docs/control-copies.md). Imported by an install play, never run alone.
+#
+# In: `switch_link` (the path everything uses), `switch_to` (the folder it shall name), `switch_versions` (the `versions/` folder).
+# Out: `switch_previous`, the folder the link named before; empty when there was nothing there.
+# A `switch_link` that is still a real checkout, from before versions had folders, is renamed to `versions/before-<commit>` and becomes the previous version.
+- name: What the link is now
+  ansible.builtin.stat:
+    path: "{{ switch_link }}"
+  register: switch_found
+
+- name: The commit of a checkout that is still a real folder
+  ansible.builtin.command:
+    argv: [git, -C, "{{ switch_link }}", rev-parse, HEAD]
+  register: switch_checkout_head
+  changed_when: false
+  when: switch_found.stat.isdir | default(false)
+
+- name: The folder the link names now
+  ansible.builtin.set_fact:
+    switch_previous: >-
+      {{ switch_versions ~ '/before-' ~ (switch_checkout_head.stdout | trim) if switch_found.stat.isdir | default(false)
+      else switch_found.stat.lnk_target | default('') }}
+
+# One shell, so that a real checkout is away from its path for the least time: the link to put there is made first.
+- name: Name the version by the link
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      ln -sfn "$TO" "$LINK.next"
+      if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then mv -T "$LINK" "$PREVIOUS"; fi
+      mv -T "$LINK.next" "$LINK"
+  environment:
+    TO: "{{ switch_to }}"
+    LINK: "{{ switch_link }}"
+    PREVIOUS: "{{ switch_previous }}"
+  when: switch_previous != switch_to

@@ -1,0 +1,136 @@
+# BUILD ONE VERSION OF CONTROL IN A FOLDER OF ITS OWN, touching nothing that is in use (A11-1068, docs/control-copies.md). Imported by an install play, never run alone.
+#
+# In: `version_repo_url`, `version_ref`, `version_root` (holds `repo.git` and `versions/`), `version_corepack`, `version_install_flags` (a list).
+# Out: `version_commit`, `version_dir` (`versions/<commit>`), `version_built` (this run built the folder, so it may remove it again).
+# Imported and never included: a play reads an included file when it reaches it, and by then the folder it was started from may have been renamed.
+- name: The versions folder exists
+  ansible.builtin.file:
+    path: "{{ version_root }}/versions"
+    state: directory
+    mode: "0755"
+
+- name: The repository the versions are worktrees of
+  ansible.builtin.command:
+    argv: [git, init, --bare, --quiet, "{{ version_root }}/repo.git"]
+    creates: "{{ version_root }}/repo.git/HEAD"
+
+- name: The repository's origin
+  ansible.builtin.command:
+    argv: [git, -C, "{{ version_root }}/repo.git", config, --get, remote.origin.url]
+  register: version_origin
+  changed_when: false
+  failed_when: version_origin.rc not in [0, 1]
+
+- name: Name the origin where there is none
+  ansible.builtin.command:
+    argv: [git, -C, "{{ version_root }}/repo.git", remote, add, origin, "{{ version_repo_url }}"]
+  when: version_origin.rc == 1
+
+- name: Refuse a repository whose origin is not control, rather than build from someone else's
+  ansible.builtin.assert:
+    that: version_origin.stdout | trim == version_repo_url
+    fail_msg: "{{ version_root }}/repo.git has origin {{ version_origin.stdout | trim }}, not {{ version_repo_url }}. Nothing was built."
+  when: version_origin.rc == 0
+
+# `main` always, whatever ref is asked for: the updater reads `origin/main` to say how far behind a version is.
+- name: Fetch main, then the ref asked for
+  ansible.builtin.command:
+    argv: [git, -C, "{{ version_root }}/repo.git", fetch, --force, --quiet, origin, "{{ item }}"]
+  loop: ["+refs/heads/main:refs/remotes/origin/main", "{{ version_ref }}"]
+  changed_when: false
+
+- name: The commit that ref names
+  ansible.builtin.command:
+    argv: [git, -C, "{{ version_root }}/repo.git", rev-parse, "FETCH_HEAD^{commit}"]
+  register: version_resolved
+  changed_when: false
+
+- name: Where that commit's folder is
+  ansible.builtin.set_fact:
+    version_commit: "{{ version_resolved.stdout | trim }}"
+    version_dir: "{{ version_root }}/versions/{{ version_resolved.stdout | trim }}"
+
+# `.a11y-ready` is written last, so a folder without it is a build that was cut short.
+- name: Is that folder built
+  ansible.builtin.stat:
+    path: "{{ version_dir }}/.a11y-ready"
+  register: version_ready
+
+- name: A folder that is used again is not on its way out
+  ansible.builtin.file:
+    path: "{{ version_dir }}.left"
+    state: absent
+
+- name: Say whether this run builds it
+  ansible.builtin.set_fact:
+    version_built: "{{ not version_ready.stat.exists }}"
+
+- name: Build the folder, and leave none behind if that fails
+  when: version_built
+  block:
+    - name: Remove what a cut-short build left
+      ansible.builtin.file:
+        path: "{{ version_dir }}"
+        state: absent
+
+    - name: Forget worktrees that are gone
+      ansible.builtin.command:
+        argv: [git, -C, "{{ version_root }}/repo.git", worktree, prune]
+      changed_when: false
+
+    # An appliance checkout: no repository hook runs on it (`guest-git-runs-no-hooks.test.ts` gives the reason for the guests).
+    - name: Lay the commit out in its folder
+      ansible.builtin.command:
+        argv: [git, -c, core.hooksPath=a11y-no-hooks, -C, "{{ version_root }}/repo.git", worktree, add, --detach, --quiet, "{{ version_dir }}", "{{ version_commit }}"]
+
+    - name: Read the pnpm version that commit's package.json pins
+      ansible.builtin.slurp:
+        src: "{{ version_dir }}/package.json"
+      register: version_manifest
+
+    - name: The pin must be one exact pnpm version
+      ansible.builtin.set_fact:
+        version_pnpm_pin: "{{ (version_manifest.content | b64decode | from_json).packageManager | default('', true) }}"
+
+    - name: Refuse a manifest that pins no exact pnpm, rather than install whichever is newest
+      ansible.builtin.assert:
+        that: version_pnpm_pin is match('^pnpm@[0-9]+[.][0-9]+[.][0-9]+$')
+        fail_msg: "{{ version_dir }}/package.json has packageManager \"{{ version_pnpm_pin }}\", which is not an exact pnpm version (`pnpm@X.Y.Z`). Nothing has been installed."
+
+    - name: Activate that pnpm through corepack
+      ansible.builtin.command:
+        argv: ["{{ version_corepack }}", prepare, "{{ version_pnpm_pin }}", --activate]
+      environment:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      changed_when: false
+
+    # THE ONE INSTALL ADR 0012 allows as amended by ADR 0045 cut 9: the lockfile decides and no install script runs.
+    - name: Install the folder's dependencies, from the lockfile alone
+      ansible.builtin.command:
+        argv: "{{ [version_corepack, 'pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'] + version_install_flags }}"
+        chdir: "{{ version_dir }}"
+      environment:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+    - name: The folder is built
+      ansible.builtin.copy:
+        dest: "{{ version_dir }}/.a11y-ready"
+        content: "{{ version_commit }}\n"
+        mode: "0644"
+
+  rescue:
+    - name: Remove the folder that could not be built
+      ansible.builtin.file:
+        path: "{{ version_dir }}"
+        state: absent
+
+    - name: Forget its worktree
+      ansible.builtin.command:
+        argv: [git, -C, "{{ version_root }}/repo.git", worktree, prune]
+      changed_when: false
+
+    - name: Say which commit could not be built, and stop
+      ansible.builtin.fail:
+        msg: >-
+          {{ version_commit }} ({{ version_ref }}) could not be built, and nothing in use was touched:
+          {{ ansible_failed_result.stderr | default('', true) or ansible_failed_result.stdout | default('', true) or ansible_failed_result.msg }}

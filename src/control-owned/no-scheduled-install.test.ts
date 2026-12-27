@@ -48,7 +48,7 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
   { command: /^\/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/checkout-follow\/jobs-copy\.ts$/,
     why: "Keeps the job service's checkout on main (A11-839): it installs control's own published layers, from the lockfile, into control's own checkout /root/fleet-jobs through fleet-jobs-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/checkout-follow\/cli-copy\.ts$/,
-    why: "Keeps the agents host's `fleet` command on main (A11-839): it installs control's own packages, from the lockfile, into control's own checkout ~/.atomaut/fleet-cli through fleet-cli-agents-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
+    why: "Keeps the agents host's `fleet` command on main (A11-839): it installs control's own packages, from the lockfile, into control's own version folders under ~/.atomaut through fleet-cli-agents-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-figures\/push\.ts$/,
     why: "The figures sender (A11-1061), on the agents host: it asks the control machine the two read-only commands `figures` and `errors` over the `fleet` command's own route, and posts the answers to the monitoring store. It starts no play and installs nothing anywhere. The test below reads its sources." },
   { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
@@ -271,7 +271,7 @@ test("the follow programs (A11-839) install into control's own checkouts only: t
   assert.ok(sources.includes("jobs-copy.ts") && sources.includes("cli-copy.ts") && sources.includes("follow.ts"), `the readdir found the programs: ${sources}`);
   const reach = reachOf(sources.map((name) => readFileSync(`${folder}${name}`, "utf8")));
   assert.deepEqual(reach, {
-    programs: ['"ansible-playbook"', '"corepack"', '"flock"', '"git"', '"systemctl"', '"tar"', "process.execPath"],
+    programs: ['"ansible-playbook"', '"corepack"', '"flock"', '"git"', '"systemctl"', '"tar"'],
     playbooks: ["fleet-cli-agents-install.yml", "fleet-jobs-install.yml"],
     otherWays: false,
   });

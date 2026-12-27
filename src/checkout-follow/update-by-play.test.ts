@@ -1,16 +1,19 @@
-/** The job service's copy and the agents' CLI follow `main` by their own plays, and never while a job is queued or running (A11-839). */
+/**
+ * The job service's copy and the agents' CLI follow `main` by their own plays (A11-839). The job service's checkout moves in place, so never while a job is queued or running;
+ * the CLI builds each version in a folder of its own, so it waits for nothing (A11-1068).
+ */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { JobStore } from "../fleet-jobs/store.ts";
-import { cliCopy, jobsFromCli } from "./cli-copy.ts";
+import { cliCopy, followCli } from "./cli-copy.ts";
 import { jobsCopy, jobsInStore } from "./jobs-copy.ts";
 import { inSandbox, lockfile, withEnvOf } from "./sandbox.fixture.ts";
 import type { Sandbox } from "./sandbox.fixture.ts";
 import { updateByPlay } from "./update-by-play.ts";
-import type { JobsReading } from "./update-by-play.ts";
+import type { JobsReading, PlayedCopy } from "./update-by-play.ts";
 
 const ID = "fj-20261222T130755Z-01fa9a";
 const NEXT_ID = "fj-20261222T130756Z-20bb62";
@@ -28,16 +31,7 @@ function storeWith(box: Sandbox, jobs: Record<string, string | null>): JobStore 
 }
 const inState = (state: string): string => JSON.stringify({ version: 1, state });
 
-/** A stand-in for the CLI: `fleet job list --state <s> --json` answers `answers[s]`, and an answer that is not given is a refusal. */
-function cliAnswering(box: Sandbox, answers: Record<string, string>): string {
-  const cli = join(box.root, "cli.ts");
-  writeFileSync(cli, `const answers = ${JSON.stringify(answers)};\nconst answer = answers[process.argv[process.argv.indexOf("--state") + 1]];\n`
-    + `if (process.argv.slice(2, 4).join(" ") !== "job list" || !process.argv.includes("--json") || answer === undefined) { console.error("could not reach the control plane"); process.exit(2); }\nconsole.log(answer);\n`);
-  chmodSync(cli, 0o755);
-  return cli;
-}
-
-/** Each copy, with a way to have its jobs in each of the ticket's states read by the copy's own reader. */
+/** The job service's copy, with a way to have its jobs in each state read by its own reader. */
 const COPIES = [
   {
     name: "jobs-copy", make: jobsCopy, state: "fleet-jobs", installs: 1, args: /^ansible-playbook -i \S+\/this-control-machine\.ini ansible\/fleet-jobs-install\.yml /,
@@ -46,15 +40,6 @@ const COPIES = [
       running: (box: Sandbox) => jobsInStore(storeWith(box, { [ID]: inState("running"), [NEXT_ID]: inState("done") })),
       unreadable: (box: Sandbox) => jobsInStore(storeWith(box, { [ID]: "{ not json" })),
       none: (box: Sandbox) => jobsInStore(storeWith(box, { [ID]: inState("done"), [NEXT_ID]: inState("failed") })),
-    },
-  },
-  {
-    name: "cli-copy", make: cliCopy, state: "fleet-cli", installs: 0, args: /^ansible-playbook ansible\/fleet-cli-agents-install\.yml /,
-    reads: {
-      queued: (box: Sandbox) => jobsFromCli(cliAnswering(box, { queued: JSON.stringify([{ id: NEXT_ID }]), running: "[]" })),
-      running: (box: Sandbox) => jobsFromCli(cliAnswering(box, { queued: "[]", running: JSON.stringify([{ id: ID }]) })),
-      unreadable: (box: Sandbox) => jobsFromCli(cliAnswering(box, { queued: "[]" })),
-      none: (box: Sandbox) => jobsFromCli(cliAnswering(box, { queued: "[]", running: "[]" })),
     },
   },
 ];
@@ -134,6 +119,100 @@ for (const copy of COPIES) {
   }));
 }
 
+const cliIn = (box: Sandbox, over: Partial<PlayedCopy> = {}): PlayedCopy => cliCopy({ checkout: box.checkout, statePath: box.statePath("fleet-cli"), ...over });
+const updateCli = (box: Sandbox): number => withEnvOf(box, () => updateByPlay(cliIn(box)));
+/** The recorded failure, moved back in time. */
+function ageFailure(box: Sandbox, minutes: number): void {
+  const state = box.state("fleet-cli");
+  box.writeState({ ...state, failure: { ...state.failure!, at: new Date(Date.now() - minutes * 60_000).toISOString() } });
+}
+/** A play that fails and leaves the checkout where it was, as a play does that never switched the link. */
+const failingBeforeTheSwitch = (box: Sandbox): void => box.playbook({ fails: true, moves: false });
+
+test("cli-copy: it names the command's link, and asks about no job", () => inSandbox((box) => {
+  const copy = withEnvOf(box, () => cliCopy());
+  assert.equal(copy.checkout, `${box.env.HOME}/.atomaut/fleet-cli`);
+  assert.equal(copy.readJobs, undefined);
+}));
+
+test("cli-copy: behind main it runs its play at once, proving no install first", () => inSandbox((box) => {
+  const next = box.commit(box.origin, { "pnpm-lock.yaml": lockfile(2) });
+  assert.equal(updateCli(box), 0);
+  assert.equal(box.calls("ansible-playbook").length, 1);
+  assert.match(box.calls("ansible-playbook")[0]!, /^ansible-playbook ansible\/fleet-cli-agents-install\.yml /);
+  assert.deepEqual([box.calls("corepack"), box.head(), box.state("fleet-cli").failure], [[], next, null]);
+  assert.equal(updateCli(box), 0);
+  assert.equal(box.calls("ansible-playbook").length, 1, "a current copy runs nothing");
+}));
+
+test("cli-copy: a commit whose play failed is held for 60 minutes, and then tried again", () => inSandbox((box) => {
+  const next = box.commit(box.origin, { "other.txt": "x" });
+  failingBeforeTheSwitch(box);
+  assert.equal(updateCli(box), 1);
+  assert.deepEqual([box.state("fleet-cli").failure?.step, box.state("fleet-cli").failure?.commit], ["play", next]);
+  box.playbook();
+  ageFailure(box, 59);
+  assert.equal(updateCli(box), 1);
+  assert.equal(box.calls("ansible-playbook").length, 1, "too soon");
+  assert.equal(box.state("fleet-cli").failure?.step, "play", "the failure stands while it is held");
+  ageFailure(box, 61);
+  assert.equal(updateCli(box), 0);
+  assert.equal(box.calls("ansible-playbook").length, 2);
+}));
+
+test("cli-copy: a new commit on main is tried at once, whatever failed before it", () => inSandbox((box) => {
+  box.commit(box.origin, { "other.txt": "x" });
+  failingBeforeTheSwitch(box);
+  assert.equal(updateCli(box), 1);
+  const newer = box.commit(box.origin, { "other.txt": "y" });
+  box.playbook();
+  assert.equal(updateCli(box), 0);
+  assert.deepEqual([box.calls("ansible-playbook").length, box.head()], [2, newer]);
+}));
+
+test("cli-copy: a fetch that failed is tried again at the next firing", () => inSandbox((box) => {
+  box.git(box.checkout, "remote", "set-url", "origin", `${box.root}/nowhere`);
+  assert.equal(updateCli(box), 1);
+  assert.equal(box.state("fleet-cli").failure?.step, "fetch");
+  box.git(box.checkout, "remote", "set-url", "origin", box.origin);
+  box.commit(box.origin, { "other.txt": "x" });
+  assert.equal(updateCli(box), 0);
+  assert.equal(box.calls("ansible-playbook").length, 1);
+}));
+
+test("cli-copy: a play cut short after the switch is run again at the next firing, with the version's own folder left on its commit", () => inSandbox((box) => {
+  const next = box.commit(box.origin, { "other.txt": "x" });
+  box.playbook({ fails: true });
+  assert.equal(updateCli(box), 1);
+  assert.equal(box.head(), next, "the link is on the target");
+  box.playbook();
+  assert.equal(updateCli(box), 0);
+  const plays = box.calls("ansible-playbook");
+  assert.equal(plays.length, 2);
+  assert.ok(plays[1]!.endsWith(`from ${next}`), "no version folder is taken back to the old commit");
+  assert.equal(box.state("fleet-cli").unfinishedPlayFrom, null);
+}));
+
+test("cli-copy: a version folder's lock and staging folder are the repository's own, not the folder's", () => inSandbox((box) => {
+  const version = `${box.root}/version`;
+  box.git(box.checkout, "worktree", "add", "--detach", "--quiet", version);
+  box.commit(box.origin, { "other.txt": "x" });
+  const staged = `${box.root}/staged`;
+  box.program("ansible-playbook", `pwd > ${staged}\ngit -C ${version} merge --quiet --ff-only origin/main`);
+  assert.equal(withEnvOf(box, () => updateByPlay(cliIn(box, { checkout: version }))), 0);
+  assert.equal(readFileSync(staged, "utf8").trim(), `${box.checkout}/.git/a11y-follow-staging`);
+  assert.ok(existsSync(`${box.checkout}/.git/a11y-follow.lock`));
+}));
+
+test("cli-copy: each firing marks the versions the link does not name, when the update failed too", () => inSandbox((box) => {
+  const versions = `${box.checkout}-versions/versions`;
+  mkdirSync(`${versions}/abc`, { recursive: true });
+  box.commit(box.origin, { "other.txt": "x" });
+  failingBeforeTheSwitch(box);
+  assert.equal(withEnvOf(box, () => followCli(cliIn(box))), 1);
+  assert.ok(existsSync(`${versions}/abc.left`));
+}));
+
 test("jobs-copy: a job that is submitted while the lockfile is being proven stops the play", () => inSandbox((box) => {
   box.commit(box.origin, { "pnpm-lock.yaml": lockfile(2) });
   const readJobs = (): JobsReading => ({ active: box.calls("corepack").length ? [ID] : [] });
@@ -155,7 +234,7 @@ test("jobs-copy: a lockfile that does not install never reaches the play, so the
 test("a play that says it succeeded and left the checkout behind is a failure", () => inSandbox((box) => {
   box.commit(box.origin, { "other.txt": "x" });
   box.playbook({ moves: false });
-  assert.equal(withEnvOf(box, () => updateByPlay(cliCopy({ checkout: box.checkout, statePath: box.statePath("fleet-cli"), readJobs: () => ({ active: [] }) }))), 1);
+  assert.equal(withEnvOf(box, () => updateByPlay(cliIn(box))), 1);
   assert.match(box.state("fleet-cli").failure!.reason, /still not on/);
 }));
 
@@ -180,9 +259,11 @@ test("each unit runs its program, and its play installs that pair and names the 
   assert.match(jobsUnit, /^StateDirectory=a11y-checkout-follow$/m);
   assert.match(jobsUnit, /^Environment=A11Y_PVE_KEY=\/root\/\.ssh\/\S+$/m, "the play refuses to start without the name");
   assert.match(jobsUnit, /^Environment=PATH=.*:\/root\/\.local\/bin$/m, "where the control machine's ansible-playbook is");
+  assert.match(read("ansible/files/a11y-fleet-jobs-follow.timer"), /^OnCalendar=\*-\*-\* \*:\d\d\/15:00$/m);
+  assert.match(read("ansible/files/a11ign-fleet-cli-follow.timer"), /^OnCalendar=\*-\*-\* \*:04\/5:00$/m, "every 5 minutes");
   assert.match(read("ansible/files/a11ign-fleet-cli-follow.service"), /^ExecStart=%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/checkout-follow\/cli-copy\.ts$/m);
   for (const [play, unit] of [["fleet-jobs-follow-schedule", "a11y-fleet-jobs-follow"], ["fleet-cli-follow-schedule", "a11ign-fleet-cli-follow"]]) {
     assert.match(read(`ansible/${play}.yml`), new RegExp(`- ${unit}\\.timer\\n\\s+- ${unit}\\.service`));
-    assert.match(read(`ansible/files/${unit}.timer`), new RegExp(`^OnCalendar=\\*-\\*-\\* \\*:\\d\\d/15:00$[\\s\\S]*^Unit=${unit}\\.service$`, "m"));
+    assert.match(read(`ansible/files/${unit}.timer`), new RegExp(`^Unit=${unit}\\.service$`, "m"));
   }
 });
