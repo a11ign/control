@@ -1,7 +1,7 @@
 ---
 # Which files of our install does another process hold? Changes nothing but a read-only mark, and deletes nothing (A11-1022).
 #
-# `end-own-nvda.yml` includes it before and after its reboot. A file is held when it cannot be opened for writing and shared with nobody. NVDA loads its
+# `end-own-nvda.yml` includes it before anything is deleted, and `own-nvda-reboot.yml` again after the reboot. A file is held when it cannot be opened for writing and shared with nobody. NVDA loads its
 # helper DLL into other processes, which do not run from our folder, and Windows will not delete the file while one still has it.
 # The answer is `own_nvda_held`: `held`, how many files; `first`, up to five of them; `holders`, the processes seen to have a module from the install, for
 # the log only, because not every process shows its modules.

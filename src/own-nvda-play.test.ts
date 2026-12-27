@@ -148,7 +148,7 @@ interface FixtureOptions { busy?: boolean; boxes?: number }
 
 interface Health { status?: number; busy?: boolean }
 
-/** Two boxes in the inventory, a controller folder holding a fake build, and the play beside its pin. */
+/** Two boxes in the inventory (or `boxes`), a controller folder holding a fake build, and the play beside its pin. */
 async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "own-nvda-"));
   // What `/health` answers, one entry a request; when they run out it answers as the fixture was made.
@@ -215,7 +215,9 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const rebootEnds = (...pids: number[]) => writeFileSync(join(root, "reboot-ends"), pids.join(" "));
   const letsGoSoon = (pid: number) => writeFileSync(join(root, "let-go-soon"), String(pid));
   const healthAnswers = (...next: Health[]) => answers.push(...next);
-  return { reboots, rebootEnds, letsGoSoon, healthAnswers, askedAt, installedOn: (name: string) => join(profileOf(name), "a11ign/own-nvda"), run, installed, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit, close };
+  const installedOn = (name: string) => join(profileOf(name), "a11ign/own-nvda");
+  return { run, installed, installedOn, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit,
+    reboots, rebootEnds, letsGoSoon, healthAnswers, askedAt, close };
 }
 
 const ONE_BOX = ["--limit", "box-a"];
