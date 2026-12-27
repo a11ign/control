@@ -638,7 +638,7 @@ playTest("a build the worker on a box would refuse is refused with both names, a
   for (const name of ["a", "b"]) assert.equal(existsSync(join(fleet.installedOn(name), "..")), false, `box-${name}`);
   const [asked] = fleet.asked("b");
   assert.deepEqual(asked!.args, ["--list"]);
-  const lines = [ADDON_FILE, ADDON_MANIFEST].map((name) => `${sha256Of(BUILD[name]!)}  ${name}`);
+  const lines = ([ADDON_FILE, ADDON_MANIFEST] as const).map((name) => `${sha256Of(BUILD[name]!)}  ${name}`);
   assert.deepEqual(asked!.stdin!.trim().split(/\r?\n/), lines, "the add-on lines of the list, one a line, and no others");
 }, { boxes: 3 });
 
