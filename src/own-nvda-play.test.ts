@@ -49,6 +49,8 @@ ConvertTo-Json -Depth 6 -Compress @{ output = $output; changed = $Ansible.Change
 
 def main():
     m = AnsibleModule(argument_spec=dict(script=dict(type='str'), parameters=dict(type='dict')))
+    if "'ReadWrite', 'None'" in m.params['script'] and os.path.exists(os.path.join(os.environ['HOME'], 'fail-the-look')):
+        m.fail_json(msg='the look for held files failed')
     # A holder that lets go: it is ended a few seconds after the first look for held files has begun.
     letting_go = os.path.join(os.environ['HOME'], 'let-go-soon')
     if "'ReadWrite', 'None'" in m.params['script'] and os.path.exists(letting_go):
@@ -214,10 +216,11 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   };
   const rebootEnds = (...pids: number[]) => writeFileSync(join(root, "reboot-ends"), pids.join(" "));
   const letsGoSoon = (pid: number) => writeFileSync(join(root, "let-go-soon"), String(pid));
+  const failTheLook = () => writeFileSync(join(root, "fail-the-look"), "");
   const healthAnswers = (...next: Health[]) => answers.push(...next);
   const installedOn = (name: string) => join(profileOf(name), "a11ign/own-nvda");
   return { run, installed, installedOn, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit,
-    reboots, rebootEnds, letsGoSoon, healthAnswers, askedAt, close };
+    reboots, rebootEnds, letsGoSoon, failTheLook, healthAnswers, askedAt, close };
 }
 
 const ONE_BOX = ["--limit", "box-a"];
@@ -549,4 +552,30 @@ playTest("a read-only file is not taken for a held one", async (fleet) => {
   assert.equal(removed.status, 0, removed.output);
   assert.equal(fleet.reboots().length, 0);
   assert.equal(existsSync(fleet.installed), false);
+});
+
+playTest("a look for held files that fails deletes nothing, and the worker whose NVDA was ended is restarted", async (fleet) => {
+  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  const running = await runFromInstall(fleet.installed);
+  try {
+    fleet.failTheLook();
+    const failed = await fleet.run(...ONE_BOX, ...ABSENT);
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.output, /the look for held files failed/);
+    assert.equal(running.signalCode, "SIGKILL");
+    assert.equal(fleet.workerStarts(), 1);
+    assert.deepEqual(installedFiles(fleet.installed), BUILD);
+  } finally {
+    running.kill();
+  }
+});
+
+playTest("a file that may not be opened at all counts as held", async (fleet) => {
+  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  chmodSync(join(fleet.installed, "library.zip"), 0o000);
+  const failed = await fleet.run(...ONE_BOX, ...ABSENT);
+  chmodSync(join(fleet.installed, "library.zip"), 0o644);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.output, /still held after a reboot: \S+library\.zip\./);
+  assert.deepEqual(installedFiles(fleet.installed), BUILD);
 });
