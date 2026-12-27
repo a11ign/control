@@ -92,6 +92,12 @@ esac`);
   };
 }
 
+/** A run that has to succeed, with what Ansible said when it does not. */
+function playsThrough(host: ReturnType<typeof makeHost>): void {
+  const run = host.play();
+  assert.equal(run.status, 0, run.output);
+}
+
 async function onHost(body: (host: ReturnType<typeof makeHost>) => void | Promise<void>): Promise<void> {
   const host = makeHost();
   try { await body(host); } finally { host.dispose(); }
@@ -143,7 +149,7 @@ test("a checkout that is not control's is refused and left where it is", { skip 
 
 /** A host with the service on a version, and what must still be so after a move that was refused. */
 function running(host: ReturnType<typeof makeHost>) {
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   const [old, folders, commit] = [readlinkSync(host.link), host.folders(), host.beat().commit];
   return {
     commit,
@@ -220,10 +226,10 @@ test("with no version before it, a service that does not come up is said to have
 }));
 
 test("a play that was cut short after the switch restarts the service on its next run", { skip }, () => onHost((host) => {
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   const old = host.beat().commit;
   const next = host.commit({ "other.txt": "x" });
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   host.saysItRuns(old);
   const run = host.play();
   assert.equal(run.status, 0, run.output);
@@ -231,7 +237,7 @@ test("a play that was cut short after the switch restarts the service on its nex
 }));
 
 test("a service whose loop has stopped beating fails the read-back", { skip }, () => onHost((host) => {
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   writeFileSync(join(host.store, "service.json"), JSON.stringify({ commit: host.beat().commit, startedAt: "2026-01-01T00:00:00.000Z", heartbeatAt: new Date(Date.now() - 120_000).toISOString() }));
   const run = host.play();
   assert.notEqual(run.status, 0);
@@ -239,11 +245,11 @@ test("a service whose loop has stopped beating fails the read-back", { skip }, (
 }));
 
 test("a rerun after a play that was cut short at the switch still goes back to the version that had come up", { skip }, () => onHost((host) => {
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   const [old, commit] = [readlinkSync(host.link), host.beat().commit];
   const next = host.commit({ "other.txt": "x" });
   // As the killed run left it: the version built, written down and linked, and the service still the old one.
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   writeFileSync(join(host.versions, "unproven"), `${old}\n`);
   host.saysItRuns(commit);
   host.dies(next);
@@ -255,14 +261,14 @@ test("a rerun after a play that was cut short at the switch still goes back to t
 }));
 
 test("a version that came up leaves nothing written down to go back to", { skip }, () => onHost((host) => {
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   host.commit({ "other.txt": "x" });
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   assert.ok(!existsSync(join(host.versions, "unproven")));
 }));
 
 test("a service that is not running is started though the version did not move", { skip }, () => onHost((host) => {
-  assert.equal(host.play().status, 0);
+  playsThrough(host);
   writeFileSync(host.at("substate"), "dead\n");
   const run = host.play();
   assert.equal(run.status, 0, run.output);
