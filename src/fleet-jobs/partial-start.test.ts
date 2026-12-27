@@ -592,3 +592,27 @@ test("another job's lease on a box this one has had does not keep it waiting for
   await t.finishAll([id]);
   t.done();
 });
+
+test("a job that ends while a box is still waking for it leaves no place in the queue behind", async () => {
+  const inner = countCannotUse("w3", boxesNamed("w2", "w3"));
+  let wake: () => void = () => {};
+  let slow = false;
+  const boxes: BoxResolver = { ...inner, async choose(request, claimed, everyBox) {
+    if (slow) await new Promise<void>((resolve) => { wake = resolve; });
+    return inner.choose(request, claimed, everyBox);
+  } };
+  const t = rig(["w2", "w3"], { boxes });
+  const id = t.submit(count(2), { pages: pages(3) });
+  await t.step();
+  slow = true;
+  const tick = t.runner.tick();
+  await flush();
+  for (let i = 0; i < 3; i++) { await t.captures.finish(); await flush(); }
+  assert.equal(t.state(id).state, "done");
+  wake();
+  await tick;
+  const after = t.ledger.read();
+  assert.ok(after.ok);
+  assert.deepEqual(after.ledger.queue, []);
+  t.done();
+});

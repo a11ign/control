@@ -359,19 +359,24 @@ export class Runner {
     const choice = await this.whileRenewing(() => this.chooseBoxes(asking, unusable));
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
     if ("refusal" in choice) {
-      if (!flexible) return waitOr(choice.refusal);
-      return request.boxes.kind === "named" ? this.noneWoke(request, asking.boxes, held, choice.refusal) : (await this.cannotUseFree(request, held, []), waitOr(choice.refusal));
+      if (flexible && request.boxes.kind === "named") return this.noneWoke(request, asking.boxes, held, choice.refusal);
+      if (flexible) await this.cannotUseFree(request, held);
+      return waitOr(choice.refusal);
     }
     if (!flexible && held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
     const { boxes, dropped, short } = choice.chosen;
-    if (flexible && short) await this.cannotUseFree(request, held, [...boxes, ...dropped].map((b) => b.name));
+    if (flexible && short) await this.cannotUseFree(request, [...held, ...[...boxes, ...dropped].map((b) => b.name)]);
     return this.takeChosen(request, choice.chosen);
   }
 
   /** The boxes a job may not have because a job ahead of it may use any box but those in `only`. Null when the fleet cannot be read. */
   private async reservedFrom({ only }: Availability): Promise<string[] | null> {
-    if (!only) return [];
-    try { return (await this.d.boxes.known()).filter((name) => !only.includes(name)); } catch (error) {
+    return only ? this.knownBut(only) : [];
+  }
+
+  /** Every box of the inventory but `names`, or null when the fleet cannot be read. */
+  private async knownBut(names: string[]): Promise<string[] | null> {
+    try { return (await this.d.boxes.known()).filter((name) => !names.includes(name)); } catch (error) {
       this.d.log(`the fleet could not be read: ${(error as Error).message}`);
       return null;
     }
@@ -409,16 +414,15 @@ export class Runner {
     return { wait: true };
   }
 
-  /** Write on a count job's entry the free boxes it looked at and did not get, so that a job behind it may use them. */
-  private async cannotUseFree(request: JobRequest, held: string[], chosen: string[]): Promise<void> {
+  /**
+   * Write on a count job's entry the boxes it looked at and did not get, so that a job behind it may use them: every box but `except`. A job with no
+   * entry by now, ended while its boxes woke, gets none back.
+   */
+  private async cannotUseFree(request: JobRequest, except: string[]): Promise<void> {
     if (request.boxes.kind !== "count") return;
-    let known: string[];
-    try { known = await this.d.boxes.known(); } catch (error) {
-      this.d.log(`${request.id}: the fleet could not be read: ${(error as Error).message}`);
-      return;
-    }
-    const want = this.d.claims.waiting(request.id)?.want ?? { count: request.boxes.count };
-    this.d.claims.enqueue(request, { want, cannotUse: known.filter((name) => !held.includes(name) && !chosen.includes(name)) });
+    const cannotUse = await this.knownBut(except);
+    const entry = this.d.claims.waiting(request.id);
+    if (cannotUse && entry) this.d.claims.enqueue(request, { want: entry.want, cannotUse });
   }
 
   /** The chosen boxes, judged and TAKEN in the ledger, the ones that did not wake included: a named waiter takes exactly what it named. */
@@ -574,6 +578,7 @@ export class Runner {
   /** A job that never started ends here, with a state that says why: it is never dropped from the list. */
   private endUnstarted(request: JobRequest, state: "failed" | "cancelled", reason: string): void {
     this.noBoxSince.delete(request.id);
+    this.unwoken.delete(request.id);
     const ended: JobStateFile = {
       version: request.version, state, reason, boxes: [], readings: {}, dropped: [], captures: [], notes: [],
       startedAt: null, finishedAt: this.iso(),
@@ -766,14 +771,19 @@ export class Runner {
     this.conclude(run);
   }
 
+  /** How many boxes the job asked for and has not yet had or given up on. */
+  private boxesToCome(run: Run): number {
+    return wantedBy(run.request, run.state).count;
+  }
+
   /** Whether captures wait for a box: one that is still to come, or one of the job's own that another job holds for now. */
   private waitsForBox(run: Run): boolean {
-    return unplaced(run.state.captures).length > 0 && (wantedBy(run.request, run.state).count > 0 || this.liveBoxes(run).length > 0);
+    return unplaced(run.state.captures).length > 0 && (this.boxesToCome(run) > 0 || this.liveBoxes(run).length > 0);
   }
 
   /** No other box is to come, so what was held back goes to the boxes there are, and two passes of a page can share one. */
   private placeUnplaced(run: Run): void {
-    if (!unplaced(run.state.captures).length || wantedBy(run.request, run.state).count) return;
+    if (!unplaced(run.state.captures).length || this.boxesToCome(run)) return;
     const live = this.handOnTo(run, UNPLACED);
     if (!live.length) return;
     const moved = reassign(run.state.captures, UNPLACED, live);
@@ -890,7 +900,7 @@ export class Runner {
     this.later(run.id);
     const chosen = "refusal" in choice ? [] : [...choice.chosen.boxes, ...choice.chosen.dropped].map((b) => b.name);
     // The boxes it has had are listed too: it takes none of them again.
-    if ("refusal" in choice || choice.chosen.short) await this.cannotUseFree(request, held.filter((box) => !had.includes(box)), chosen);
+    if ("refusal" in choice || choice.chosen.short) await this.cannotUseFree(request, [...held.filter((box) => !had.includes(box)), ...chosen]);
     if ("refusal" in choice) {
       this.d.log(`${run.id}: no box joins: ${choice.refusal}`);
       return { boxes: [], dropped: [] };
@@ -1118,8 +1128,8 @@ export class Runner {
     // A window's page moves at once, even off a box about to leave: a restart before it has left must not send the page back for its one other try.
     else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) {
       // While another box is to come, a refused or slow page stays rather than share one; a window's page never stays, and waits for that box.
-      const held = outcome === "foreign-window" ? "unplace" : "stay";
-      reassign(run.state.captures, name, this.handOnTo(run, name), entry, wantedBy(run.request, run.state).count ? held : "share");
+      const whileWaiting = outcome === "foreign-window" ? "unplace" : "stay";
+      reassign(run.state.captures, name, this.handOnTo(run, name), entry, this.boxesToCome(run) ? whileWaiting : "share");
     }
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
@@ -1130,7 +1140,7 @@ export class Runner {
   /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
   private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
     const live = this.handOnTo(run, name);
-    const waiting = wantedBy(run.request, run.state).count > 0;
+    const waiting = this.boxesToCome(run) > 0;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, entry, waiting ? "unplace" : "share");
     else this.failUnsent(run.id, entry, leftTheFleet(name, why));
   }
@@ -1233,7 +1243,7 @@ export class Runner {
     const error = leftTheFleet(name, why);
     this.skipMatching(run.id, run.request, run.state, name);
     const live = this.handOnTo(run, name);
-    const waiting = wantedBy(run.request, run.state).count > 0;
+    const waiting = this.boxesToCome(run) > 0;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, undefined, waiting ? "unplace" : "share");
     else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);
