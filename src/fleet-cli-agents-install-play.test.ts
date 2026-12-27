@@ -62,8 +62,8 @@ function makeHost() {
   const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: home, ANSIBLE_HOME: at("ansible-home"), ANSIBLE_LOCAL_TEMP: at("ansible-tmp"),
     A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: "/dev/null" };
   /** Run the play; `from` is the `ansible/` folder it is started in. */
-  const play = (from: string = join(ROOT, "ansible")) => {
-    const run = spawnSync("ansible-playbook", ["-e", `fleet_cli_repo_url=${origin}`, "-e", `fleet_cli_corepack=${join(bin, "corepack")}`, "fleet-cli-agents-install.yml"],
+  const play = (from: string = join(ROOT, "ansible"), extra: string[] = []) => {
+    const run = spawnSync("ansible-playbook", ["-e", `fleet_cli_repo_url=${origin}`, "-e", `fleet_cli_corepack=${join(bin, "corepack")}`, ...extra, "fleet-cli-agents-install.yml"],
       { cwd: from, encoding: "utf8", env: { ...env, ANSIBLE_CONFIG: join(from, "ansible.cfg") }, timeout: 5 * 60_000 });
     return { status: run.status, output: `${run.stdout}${run.stderr}` };
   };
@@ -178,6 +178,17 @@ test("on the first run, a command that fails through the link goes back to the c
   assert.notEqual(host.play().status, 0);
   assert.equal(readlinkSync(host.link), host.folder(`before-${old}`));
   assert.equal(host.git(host.link, "rev-parse", "HEAD"), old);
+}));
+
+test("a branch asked for by hand is what the command runs, and origin/main still says where main is", { skip }, () => onHost((host) => {
+  assert.equal(host.play().status, 0);
+  host.git(host.origin, "checkout", "--quiet", "-b", "fix");
+  const branch = host.commit({ "fix.txt": "x" });
+  host.git(host.origin, "checkout", "--quiet", "main");
+  const main = host.commit({ "other.txt": "x" });
+  const run = host.play(undefined, ["-e", "fleet_cli_ref=fix"]);
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual([host.git(host.link, "rev-parse", "HEAD"), host.git(host.link, "rev-parse", "origin/main")], [branch, main]);
 }));
 
 test("a build that was cut short is built again", { skip }, () => onHost((host) => {
