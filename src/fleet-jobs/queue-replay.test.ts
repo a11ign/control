@@ -58,7 +58,7 @@ for (const tenth of HOLDING) {
     assert.deepEqual(r.atWorkForBig(), idle);
     assert.deepEqual(r.state(r.big).awaiting?.boxes, [tenth]);
     for (let i = 0; i < 180 && r.running().length; i++) await r.minute();
-    assert.equal(r.state(r.big).state, "done", r.state(r.big).reason);
+    assert.equal(r.state(r.big).state, "done", r.state(r.big).reason ?? "");
     assert.equal(r.state(r.big).captures.filter((c) => c.status === "done").length, 60);
     const bigEnd = Math.max(...r.state(r.big).captures.map((c) => Date.parse(c.finishedAt!)));
     assert.ok(bigEnd - Date.parse(queue.bigJob.submittedAt) <= 45 * MIN, "it did not wait two hours for the tenth box");

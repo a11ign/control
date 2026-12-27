@@ -144,6 +144,19 @@ type Start = { boxes: Box[]; dropped: DroppedBox[]; notes: string[] };
 const holdsItBack = ({ boxes }: JobRequest, held: string[]): boolean =>
   boxes.kind === "named" ? boxes.names.some((name) => held.includes(name)) : held.length > 0;
 
+/** The boxes others have (`held`), all the job may not be given (`unusable`), and what a refusal adds about trials. */
+type Pool = { held: string[]; unusable: Set<string>; trialNotes: string };
+
+/** Why a job that named its boxes cannot have them: one is on a trial, or differs from the manifest. */
+function namedUnfit({ boxes }: JobRequest, onTrial: Record<string, string>, drifting: Record<string, string>): string | null {
+  if (boxes.kind !== "named") return null;
+  const why = (unfit: Record<string, string>): string => boxes.names.filter((name) => unfit[name]).map((name) => `${name} is ${unfit[name]}`).join("; ");
+  const trialled = why(onTrial);
+  if (trialled) return trialled;
+  const drifted = why(drifting);
+  return drifted ? `${drifted}: a box that differs from the manifest is out of capture` : null;
+}
+
 /** Short of ready boxes, a job waits for the held ones. A count short only because a chosen box did not wake runs on the rest. */
 const shortOfReadyBoxes = ({ boxes: asked }: JobRequest, { boxes, dropped, short }: Chosen): boolean =>
   short && !(asked.kind === "count" && boxes.length + dropped.length >= asked.count);
@@ -270,11 +283,9 @@ export class Runner {
     const names = boxes.map((b) => b.name);
     // A box that did not wake is planned with the others and then left, so its work moves as a box's does that goes mid-job. A facts read cannot move.
     const planned = isFactsJob(request) ? names : [...names, ...dropped.map((b) => b.name)];
-    const gaveUp = [...(this.unwoken.get(id) ?? [])].filter(([box]) => !planned.includes(box)).map(([box, reason]) => ({ box, reason }));
+    const gaveUp = this.takeGivenUp(id, planned);
     const holdBack = wantedAfter(request, [...planned, ...gaveUp.map((g) => g.box)]).count > 0;
-    this.unwoken.delete(id);
-    // A facts job's boxes are asleep until each read wakes it, so there is no `/health` to read at the start.
-    const readings: Record<string, BoxReading | null> = isFactsJob(request) ? {} : Object.fromEntries(await Promise.all(boxes.map(async (box) => [box.name, await this.read(box)] as const)));
+    const readings = await this.readingsAtStart(request, boxes);
     const state: JobStateFile = {
       version: request.version, state: "running", boxes: planned, readings: { ...readings, ...Object.fromEntries(dropped.map((b) => [b.name, null])) },
       dropped: [...dropped.map((b) => ({ box: b.name, reason: b.reason })), ...gaveUp], notes, captures: planOf(request, planned, holdBack), startedAt: this.iso(),
@@ -285,6 +296,19 @@ export class Runner {
     for (const { box, reason } of state.dropped) this.d.log(`${id}: ${box} dropped: ${reason}`);
     this.d.store.writeState(id, state);
     this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released: new Set() });
+  }
+
+  /** The boxes a queued job gave up on that it does not start with, forgotten as it starts. */
+  private takeGivenUp(id: string, planned: string[]): { box: string; reason: string }[] {
+    const gone = [...(this.unwoken.get(id) ?? [])];
+    this.unwoken.delete(id);
+    return gone.filter(([box]) => !planned.includes(box)).map(([box, reason]) => ({ box, reason }));
+  }
+
+  /** A facts job's boxes are asleep until each read wakes it, so there is no `/health` to read at the start. */
+  private async readingsAtStart(request: JobRequest, boxes: Box[]): Promise<Record<string, BoxReading | null>> {
+    if (isFactsJob(request)) return {};
+    return Object.fromEntries(await Promise.all(boxes.map(async (box) => [box.name, await this.read(box)] as const)));
   }
 
   /** In the queue, and not out of it by a wipe or a lapse: a job with no place joins again, keeping its time. Every `renewEveryMs` the place is renewed. */
@@ -332,6 +356,24 @@ export class Runner {
    * cannot be had yet), or `fail` with the reason (nothing holds a box that would free one, so waiting would be for ever).
    */
   private async boxesFor(request: JobRequest, standing: Availability): Promise<Start | { wait: true } | { fail: string }> {
+    const pool = await this.poolFor(request, standing);
+    if (!("held" in pool)) return pool;
+    const { held, unusable } = pool;
+    const flexible = startsOnAny(request);
+    const gone = flexible ? await this.notInInventory(request) : null;
+    if (gone) return gone;
+    const asking = flexible ? this.freeNamesOf(request, held) : request;
+    const choice = await this.whileRenewing(() => this.chooseBoxes(asking, unusable));
+    if (choice === null) return this.whenNoBoxChosen(request, true, "");
+    if ("refusal" in choice) return this.whenChoiceRefused(request, asking.boxes, pool, choice.refusal);
+    if (!flexible && held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
+    const { boxes, dropped, short } = choice.chosen;
+    if (flexible && short) await this.cannotUseFree(request, [...held, ...[...boxes, ...dropped].map((b) => b.name)]);
+    return this.takeChosen(request, choice.chosen);
+  }
+
+  /** What a queued job may be chosen from, or why it is not chosen for at all: parked, on trial, drifting, or a record that cannot be read. */
+  private async poolFor(request: JobRequest, standing: Availability): Promise<Pool | { wait: true } | { fail: string }> {
     // Before the drift read: a parked box may also carry an old difference, and "parked" is why it is refused (A11-825).
     const refused = await this.refusedAsParked(request);
     if (refused) return refused;
@@ -344,29 +386,18 @@ export class Runner {
     // A trial job asked for by count or `ready` (A11-731) is chosen from the boxes that carry the release, so the others are left out of its pool, not failed.
     const notTrial = request.trial && request.boxes.kind !== "named" ? await this.leaveOutOfTrial(request, drifting, held) : [];
     if (notTrial === null) return this.whenNoBoxChosen(request, true, "");
-    const namedOnTrial = request.boxes.kind === "named" ? request.boxes.names.filter((name) => onTrial[name]) : [];
-    if (namedOnTrial.length) return { fail: namedOnTrial.map((name) => `${name} is ${onTrial[name]}`).join("; ") };
-    const named = request.boxes.kind === "named" ? request.boxes.names.filter((name) => drifting[name]) : [];
-    if (named.length) return { fail: `${named.map((name) => `${name} is ${drifting[name]}`).join("; ")}: a box that differs from the manifest is out of capture` };
+    const unfit = namedUnfit(request, onTrial, drifting);
+    if (unfit) return { fail: unfit };
     const trialNotes = Object.entries(onTrial).map(([box, why]) => `; ${box} is ${why}`).join("");
-    const waitOr = (reason: string) => this.whenNoBoxChosen(request, holdsItBack(request, held), `${reason}${trialNotes}`);
-    const unusable = new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial]);
+    return { held, unusable: new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial]), trialNotes };
+  }
 
+  /** No box could be chosen. A job that starts on any of its boxes leaves out the named ones that did not wake, or says which a count cannot use. */
+  private async whenChoiceRefused(request: JobRequest, asked: JobRequest["boxes"], { held, trialNotes }: Pool, reason: string): Promise<{ wait: true } | { fail: string }> {
     const flexible = startsOnAny(request);
-    const gone = flexible ? await this.notInInventory(request) : null;
-    if (gone) return gone;
-    const asking = flexible ? this.freeNamesOf(request, held) : request;
-    const choice = await this.whileRenewing(() => this.chooseBoxes(asking, unusable));
-    if (choice === null) return this.whenNoBoxChosen(request, true, "");
-    if ("refusal" in choice) {
-      if (flexible && request.boxes.kind === "named") return this.noneWoke(request, asking.boxes, held, choice.refusal);
-      if (flexible) await this.cannotUseFree(request, held);
-      return waitOr(choice.refusal);
-    }
-    if (!flexible && held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
-    const { boxes, dropped, short } = choice.chosen;
-    if (flexible && short) await this.cannotUseFree(request, [...held, ...[...boxes, ...dropped].map((b) => b.name)]);
-    return this.takeChosen(request, choice.chosen);
+    if (flexible && request.boxes.kind === "named") return this.noneWoke(request, asked, held, reason);
+    if (flexible) await this.cannotUseFree(request, held);
+    return this.whenNoBoxChosen(request, holdsItBack(request, held), `${reason}${trialNotes}`);
   }
 
   /** The boxes a job may not have because a job ahead of it may use any box but those in `only`. Null when the fleet cannot be read. */
@@ -633,7 +664,7 @@ export class Runner {
       for (const entry of state.captures.filter((c) => c.box === box && c.status === "pending")) this.failFactsUnsent(request.id, entry, leftTheFleet(box, "it is no longer in the inventory"));
       return;
     }
-    if (!staysOnItsBox(request)) { reassign(state.captures, box, live, undefined, wantedBy(request, state).count ? "unplace" : "share"); return; }
+    if (!staysOnItsBox(request)) { reassign(state.captures, box, live, { noBoxApart: wantedBy(request, state).count ? "unplace" : "share" }); return; }
     if (request.eachBox) {
       const why = state.dropped.find((d) => d.box === box)!.reason;
       for (const entry of state.captures.filter((c) => c.box === box && c.status === "pending")) this.failUnsent(request.id, entry, leftTheFleet(box, why));
@@ -1129,7 +1160,7 @@ export class Runner {
     else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) {
       // While another box is to come, a refused or slow page stays rather than share one; a window's page never stays, and waits for that box.
       const whileWaiting = outcome === "foreign-window" ? "unplace" : "stay";
-      reassign(run.state.captures, name, this.handOnTo(run, name), entry, this.boxesToCome(run) ? whileWaiting : "share");
+      reassign(run.state.captures, name, this.handOnTo(run, name), { only: entry, noBoxApart: this.boxesToCome(run) ? whileWaiting : "share" });
     }
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
@@ -1141,7 +1172,7 @@ export class Runner {
   private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
     const live = this.handOnTo(run, name);
     const waiting = this.boxesToCome(run) > 0;
-    if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, entry, waiting ? "unplace" : "share");
+    if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { only: entry, noBoxApart: waiting ? "unplace" : "share" });
     else this.failUnsent(run.id, entry, leftTheFleet(name, why));
   }
 
@@ -1244,7 +1275,7 @@ export class Runner {
     this.skipMatching(run.id, run.request, run.state, name);
     const live = this.handOnTo(run, name);
     const waiting = this.boxesToCome(run) > 0;
-    if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, undefined, waiting ? "unplace" : "share");
+    if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { noBoxApart: waiting ? "unplace" : "share" });
     else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);
     this.persist(run);

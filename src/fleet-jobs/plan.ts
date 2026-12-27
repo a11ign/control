@@ -41,7 +41,7 @@ export const staysOnItsBox = (request: Pick<JobRequest, "cases" | "eachBox">): b
  * better than a job that does not finish, unless `noBoxApart` says otherwise. `only` moves that one capture and leaves the rest of the box's. PURE:
  * returns the captures it moved.
  */
-export function reassign(captures: CaptureEntry[], from: string, live: string[], only?: CaptureEntry, noBoxApart: NoBoxApart = "share"): CaptureEntry[] {
+export function reassign(captures: CaptureEntry[], from: string, live: string[], { only, noBoxApart = "share" }: { only?: CaptureEntry; noBoxApart?: NoBoxApart } = {}): CaptureEntry[] {
   const moved: CaptureEntry[] = [];
   if (!live.length && noBoxApart !== "unplace") return moved;
   const unfinished = (box: string) => captures.filter((c) => c.box === box && (c.status === "pending" || c.status === "dispatched")).length;

@@ -144,30 +144,38 @@ function eachBoxOf(request: JobRequest, captures: CaptureEntry[]): JobView["each
   return { boxes: captures.length ? new Set(captures.map((c) => c.box)).size : askedBoxes(request.boxes) };
 }
 
+function tallyOf(request: JobRequest, captures: CaptureEntry[]): Pick<JobView, "total" | "done" | "failed" | "skipped" | "remaining"> {
+  const total = captures.length || captureCount(request);
+  const done = captures.filter(finished).length;
+  const having = (status: CaptureEntry["status"]): number => captures.filter((c) => c.status === status).length;
+  return { total, done, failed: having("failed"), skipped: having("skipped"), remaining: total - done };
+}
+
+/** When the job should end, and how many of its captures wait for a box: an end that leaves those out would read as the job's, so none is said. */
+function endOf(over: boolean, captures: CaptureEntry[], now: number): Pick<JobView, "unplaced" | "estimatedFinish" | "estimate"> {
+  const waiting = over ? 0 : unplaced(captures).length;
+  const eta = over || waiting ? null : estimateFinish(captures, now);
+  return { unplaced: waiting, estimatedFinish: isoOrNull(eta), estimate: estimateText(over, eta, waiting) };
+}
+
 /** One job as `status` shows it. PURE given what the store held. */
 export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null, selfAgreement }: {
   request: JobRequest; state: JobStateFile | null; cancelled: boolean; beat: ServiceBeat | null; now: number; storeDir?: string; queue?: QueueView | null;
   selfAgreement?: { selfAgreement: SelfAgreement | null; selfAgreementReason?: string } | null;
 }): JobView {
   const { state: jobState, reason, captures, dropped, startedAt, finishedAt } = state ?? NOT_STARTED;
-  const total = captures.length || captureCount(request);
-  const ended = captures.filter(finished).length;
-  const waiting = isTerminal(jobState) ? 0 : unplaced(captures).length;
-  // An end that leaves out the captures no box has would read as the job's, so none is said.
-  const eta = isTerminal(jobState) || waiting ? null : estimateFinish(captures, now);
   return {
     id: request.id, label: request.label, state: jobState, reason: reasonOf(reason, jobState, cancelled),
     submittedAt: request.submittedAt, startedAt, finishedAt: finishedAt ?? null,
     pages: request.pages.length, passes: request.passes, cases: request.cases?.length ?? null, kind: isFactsJob(request) ? "facts" : null, recaptureOf: request.recaptureOf ?? null, trial: request.trial ?? null,
     eachBox: eachBoxOf(request, captures), idle: idlingOf(state, now),
-    total, done: ended, failed: captures.filter((c) => c.status === "failed").length, skipped: captures.filter((c) => c.status === "skipped").length, remaining: total - ended,
+    ...tallyOf(request, captures),
     boxes: boxProgress(captures),
-    holding: holdingOf(request, state), awaiting: state?.awaiting ?? null, unplaced: waiting,
+    holding: holdingOf(request, state), awaiting: state?.awaiting ?? null,
     failedCaptures: failedCapturesOf(captures),
     dropped,
     stampMismatches: state ? stampMismatches(state) : [],
-    estimatedFinish: isoOrNull(eta),
-    estimate: estimateText(isTerminal(jobState), eta, waiting),
+    ...endOf(isTerminal(jobState), captures, now),
     queue: jobState === "queued" && !cancelled ? queue : null,
     results: { location: resultsLocation(request.id, storeDir), fetch: `fleet job fetch ${request.id} --to <dir>` },
     service: serviceOf(beat, now),

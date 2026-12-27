@@ -168,7 +168,7 @@ export class LeaseLedger {
   /** What a queued waiter can have now: the boxes it is excluded from, and whether it holds the turn. */
   grantable(waiterId: string): ReturnType<typeof availability> {
     const read = this.live();
-    if (!read.ok) return { grantable: false, excluded: {}, waitingOn: [read.reason], reason: read.reason };
+    if (!read.ok) return { grantable: false, excluded: {}, waitingOn: [read.reason], reason: read.reason, only: null };
     return availability(read.ledger, waiterId);
   }
 

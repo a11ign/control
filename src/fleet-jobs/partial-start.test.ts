@@ -91,11 +91,11 @@ test("reassign with a page no box is free of shares it, holds it back or leaves 
   const plan = () => planCaptures(pages(1), ["a", "b"], 2);
   for (const [noBoxApart, box] of [["share", "a"], ["unplace", ""], ["stay", "b"]] as const) {
     const captures = plan();
-    reassign(captures, "b", ["a"], undefined, noBoxApart);
+    reassign(captures, "b", ["a"], { noBoxApart });
     assert.equal(captures[1]!.box, box, noBoxApart);
   }
   const alone = plan();
-  reassign(alone, "b", [], undefined, "unplace");
+  reassign(alone, "b", [], { noBoxApart: "unplace" });
   assert.equal(alone[1]!.box, "", "with no box at all it waits");
 });
 
@@ -239,7 +239,7 @@ test("when the other box can never come, the passes share the one there is, and 
   drift.w3 = "Edge differs";
   t.letGo();
   await t.finishAll([id]);
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.deepEqual(t.state(id).dropped, [{ box: "w3", reason: "Edge differs" }]);
   assertEveryPassOnce(t, id, 8);
   assert.ok(t.state(id).notes.includes("no other box can come, so two passes of 4 pages share a box"), t.state(id).notes.join("; "));
@@ -257,7 +257,7 @@ test("a count job that no other box answers stops waiting after noBoxWaitMs, and
   assert.equal(t.state(id).stoppedWaiting, undefined);
   clock.at += 31_000;
   await t.finishAll([id]);
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.equal(t.state(id).stoppedWaiting, true);
   assertEveryPassOnce(t, id, 8);
   t.done();
@@ -295,7 +295,7 @@ test("a joining box that is drifting or on trial is dropped by name, and the job
   trials.push({ box: "w4", owner: "A11-9", release: "nvda-worker@9.9.9", startedAt: "2026-10-25T09:00:00Z", code: "c9", core: "abc" });
   t.letGo();
   await t.finishAll([id]);
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.deepEqual(t.state(id).boxes, ["w2"]);
   assert.deepEqual(t.state(id).dropped.map((d) => d.box), ["w3", "w4"]);
   assert.match(t.state(id).dropped[1]!.reason, /on A11-9's trial/);
@@ -323,7 +323,7 @@ test("a joining box that does not wake is dropped by name, and the job goes on",
   await t.step();
   t.letGo();
   await t.finishAll([id]);
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.deepEqual(t.state(id).dropped.map((d) => d.box), ["w3"]);
   assertEveryPassOnce(t, id, 4);
   t.done();
@@ -341,7 +341,7 @@ test("free boxes that do not wake while another is held leave the job queued, an
   assert.equal(t.state(other).state, "failed", "so the job behind it was looked at");
   t.letGo();
   await t.finishAll([id]);
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.deepEqual(t.state(id).boxes, ["w3"]);
   assert.deepEqual(t.state(id).dropped.map((d) => d.box), ["w2"]);
   t.done();
@@ -417,7 +417,7 @@ test("a stop ends the wait, and the next service goes on waiting, whether its pl
     assert.deepEqual(t.ledger.queued().map((w) => [w.id, w.enqueuedAt]), [[id, Date.parse((t.store.readRequest(id) as { value: JobRequest }).value.submittedAt)]], `lapsed: ${lapsed}`);
     t.letGo();
     await t.finishAll([id], next);
-    assert.equal(t.state(id).state, "done", t.state(id).reason);
+    assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
     assertApart(t, id);
     t.done();
   }
@@ -464,7 +464,7 @@ test("a box that leaves while the job waits hands its second passes to the box s
   assert.equal(t.state(id).state, "running", "its last box left, and it still waits for w4");
   t.letGo();
   await t.finishAll([id]);
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.ok(t.state(id).captures.every((c) => c.status === "done"), "nothing was failed for a box that left");
   t.done();
 });
@@ -549,7 +549,7 @@ test("a foreign window's page is not sent to the same box again while another bo
   assert.ok(t.state(id).captures.some((c) => c.box === "" && c.status === "pending"), "it waits for w4");
   t.letGo();
   for (let i = 0; i < 4; i++) { await captures.finish(); await t.step(); }
-  assert.equal(t.state(id).state, "done", t.state(id).reason);
+  assert.equal(t.state(id).state, "done", t.state(id).reason ?? "");
   assert.deepEqual(t.state(id).captures.map((c) => c.status), ["done", "done"]);
   t.done();
 });
