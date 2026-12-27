@@ -14,7 +14,9 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { askedOf, layRelease, OLDER_BUILD, RELEASE, RIGHT_BUILD } from "./fake-own-nvda-release.ts";
+import { WIN_POWERSHELL_STUB } from "./fake-windows-modules.ts";
 
 const ANSIBLE = resolve(import.meta.dirname, "../ansible");
 const PIN = JSON.parse(readFileSync(join(ANSIBLE, "files/own-nvda.json"), "utf8"));
@@ -22,52 +24,6 @@ const PIN = JSON.parse(readFileSync(join(ANSIBLE, "files/own-nvda.json"), "utf8"
 const runs = (command: string, args: string[]) => spawnSync(command, args, { encoding: "utf8" }).status === 0;
 const playable = runs("ansible-playbook", ["--version"]) && runs("pwsh", ["-NoProfile", "-Command", "1"]);
 const SKIP = "ansible-playbook and pwsh are both needed to run the play here, and one is not on PATH. Not run, and not counted as a pass.";
-
-const WIN_POWERSHELL_STUB = `from ansible.module_utils.basic import AnsibleModule
-import json, os, subprocess
-
-WRAPPER = r'''
-$ErrorActionPreference = 'Stop'
-$given = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$Ansible = [pscustomobject]@{ Changed = $true; Failed = $false }
-$params = @{}
-if ($given.parameters) { foreach ($p in $given.parameters.PSObject.Properties) { $params[$p.Name] = $p.Value } }
-# A helper that ends with its parent, made to happen every time: the PID the fixture named ends after the task listed it and before the task's first stop.
-function Stop-Process {
-  $named = Join-Path $env:HOME 'exit-before-stop'
-  if (Test-Path -LiteralPath $named) {
-    $leaving = [Diagnostics.Process]::GetProcessById([int](Get-Content -LiteralPath $named))
-    $leaving.Kill()
-    if (-not $leaving.WaitForExit(30000)) { throw "the process the test named does not end" }
-    Remove-Item -LiteralPath $named
-  }
-  Microsoft.PowerShell.Management\\Stop-Process @args
-}
-$output = @(& ([scriptblock]::Create($given.script)) @params)
-ConvertTo-Json -Depth 6 -Compress @{ output = $output; changed = $Ansible.Changed; failed = $Ansible.Failed }
-'''
-
-def main():
-    m = AnsibleModule(argument_spec=dict(script=dict(type='str'), parameters=dict(type='dict')))
-    if "'ReadWrite', 'None'" in m.params['script'] and os.path.exists(os.path.join(os.environ['HOME'], 'fail-the-look')):
-        m.fail_json(msg='the look for held files failed')
-    # A holder that lets go: it is ended a few seconds after the first look for held files has begun.
-    letting_go = os.path.join(os.environ['HOME'], 'let-go-soon')
-    if "'ReadWrite', 'None'" in m.params['script'] and os.path.exists(letting_go):
-        with open(letting_go) as named:
-            pid = int(named.read())
-        os.remove(letting_go)
-        subprocess.Popen(['sh', '-c', 'sleep 4; kill %d' % pid], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    p = subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', WRAPPER], input=json.dumps(m.params), capture_output=True, text=True)
-    if p.returncode != 0:
-        m.fail_json(msg=p.stderr)
-    result = json.loads(p.stdout.splitlines()[-1])
-    if result.pop('failed'):
-        m.fail_json(msg=str(result['output']))
-    m.exit_json(**result)
-
-main()
-`;
 
 const WIN_COPY_STUB = `from ansible.module_utils.basic import AnsibleModule
 import filecmp, os, shutil
@@ -124,9 +80,12 @@ def main():
 main()
 `;
 
+const sha256Of = (text: string) => createHash("sha256").update(text).digest("hex");
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-const BUILD = { "nvda.exe": "the fake nvda\n", "userConfig/nvda.ini": "[speech]\n", "library.zip": "modules\n" };
+const ADDON_FILE = "userConfig/addons/nvdaSpeechStream/globalPlugins/stream.py";
+const ADDON_MANIFEST = "userConfig/addons/nvdaSpeechStream/manifest.ini";
+const BUILD = { "nvda.exe": "the fake nvda\n", [ADDON_FILE]: "the add-on\n", [ADDON_MANIFEST]: "name = stream\n", "userConfig/nvda.ini": "[speech]\n", "library.zip": "modules\n" };
 
 /** A fake build as the workflow leaves it: the archive and `sha256sum`'s list of what is in it. */
 function fakeBuild(into: string, files: Record<string, string>) {
@@ -144,6 +103,22 @@ function fakeBuild(into: string, files: Record<string, string>) {
   const list = join(into, PIN.fileList);
   writeFileSync(list, Object.keys(files).map((name) => `${sha256(join(tree, name))}  ${name}\n`).join(""));
   return { archive, list };
+}
+
+const checkoutOf = (root: string, name: string) => join(root, `repo-${name}`);
+
+/** The worker release on each box, and the pin an operator names. */
+function releaseOnBox(root: string, play: string) {
+  /** Lays a worker release on a box, whose checker answers `answer` (`null`: the release has none). */
+  const release = (name: string, answer: object | null) => layRelease(checkoutOf(root, name), answer);
+  const asked = (name: string) => askedOf(checkoutOf(root, name));
+  /** `-e` on `own_nvda_pin`: the file's content with `changes`. */
+  const namedPin = (changes: object) => {
+    const file = join(root, "named-pin.json");
+    writeFileSync(file, JSON.stringify({ own_nvda_pin: { ...JSON.parse(readFileSync(join(play, "files/own-nvda.json"), "utf8")), ...changes } }));
+    return ["-e", `@${file}`];
+  };
+  return { release, asked, namedPin };
 }
 
 interface FixtureOptions { busy?: boolean; boxes?: number }
@@ -169,7 +144,7 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const modules = join(root, "collections/ansible_collections/ansible/windows/plugins/modules");
   for (const dir of [join(play, "tasks"), join(play, "files"), fetched, profile, modules]) mkdirSync(dir, { recursive: true });
   copyFileSync(join(ANSIBLE, "own-nvda.yml"), join(play, "own-nvda.yml"));
-  for (const tasks of ["require-inventory-group.yml", "end-own-nvda.yml", "own-nvda-held-files.yml", "own-nvda-reboot.yml", "restart-worker.yml"]) copyFileSync(join(ANSIBLE, "tasks", tasks), join(play, "tasks", tasks));
+  for (const tasks of ["ask-own-nvda.yml", "require-inventory-group.yml", "end-own-nvda.yml", "own-nvda-held-files.yml", "own-nvda-reboot.yml", "restart-worker.yml"]) copyFileSync(join(ANSIBLE, "tasks", tasks), join(play, "tasks", tasks));
   writeFileSync(join(modules, "win_powershell.py"), WIN_POWERSHELL_STUB);
   writeFileSync(join(modules, "win_copy.py"), WIN_COPY_STUB);
   writeFileSync(join(modules, "win_shell.py"), WIN_SHELL_STUB);
@@ -179,11 +154,12 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   // Every box but the first has its own profile, given by the interpreter its modules run under.
   const profileOf = (name: string) => (name === "a" ? profile : join(root, `profile-${name}`));
   const onBox = (name: string) => {
-    if (name === "a") return box;
+    const own = `${box} a11y_repo_path=${checkoutOf(root, name)}`;
+    if (name === "a") return own;
     const interpreter = join(root, `python-${name}`);
     writeFileSync(interpreter, `#!/bin/sh\nLOCALAPPDATA='${profileOf(name)}' exec python3 "$@"\n`);
     chmodSync(interpreter, 0o755);
-    return `${box} ansible_python_interpreter=${interpreter}`;
+    return `${own} ansible_python_interpreter=${interpreter}`;
   };
   writeFileSync(join(play, "hosts.ini"), `[a11y_workers]\n${["a", "b", "c"].slice(0, boxes).map((name) => `box-${name} ${onBox(name)}\n`).join("")}[a11y_control]\nplane ansible_connection=local\n`);
 
@@ -195,7 +171,7 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const run = (...args: string[]) => new Promise<{ status: number; output: string }>((done) => {
     execFile("ansible-playbook", ["-i", "hosts.ini", "own-nvda.yml", "-e", `own_nvda_archive_dir=${fetched}`, ...args], {
       cwd: play, encoding: "utf8",
-      env: { PATH: process.env.PATH, HOME: root, LOCALAPPDATA: profile, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "False",
+      env: { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, HOME: root, LOCALAPPDATA: profile, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "False",
         ANSIBLE_COLLECTIONS_PATH: join(root, "collections") },
     }, (error, stdout, stderr) => done({ status: error ? Number(error.code) || 1 : 0, output: `${stdout}${stderr}` }));
   });
@@ -220,7 +196,7 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const healthAnswers = (...next: Health[]) => answers.push(...next);
   const installedOn = (name: string) => join(profileOf(name), "a11ign/own-nvda");
   return { run, installed, installedOn, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit,
-    reboots, rebootEnds, letsGoSoon, failTheLook, healthAnswers, askedAt, close };
+    reboots, rebootEnds, letsGoSoon, failTheLook, healthAnswers, askedAt, close, ...releaseOnBox(root, play) };
 }
 
 const ONE_BOX = ["--limit", "box-a"];
@@ -644,4 +620,59 @@ playTest("a file that may not be opened at all counts as held", async (fleet) =>
   assert.notEqual(failed.status, 0);
   assert.match(failed.output, /still held after a reboot: \S+library\.zip \(holder not identified\)\./);
   assert.deepEqual(installedFiles(fleet.installed), BUILD);
+});
+
+/** The output with its folded lines joined, so that a message reads as one line. */
+const said = (output: string) => output.replace(/\\\n\s*/g, "").replace(/\s+/g, " ");
+
+const BOTH_NAMES = new RegExp(`box-b: the build to install is run 51221135139 \\(commit 3611bdd2\\), and worker release ${RELEASE} there needs run 51856297007 \\(commit 51651825\\)`);
+
+playTest("a build the worker on a box would refuse is refused with both names, and nothing is written to any box", async (fleet) => {
+  fleet.release("a", RIGHT_BUILD);
+  fleet.release("b", OLDER_BUILD);
+  const refused = await fleet.run(...TWO_BOXES);
+  assert.notEqual(refused.status, 0, refused.output);
+  assert.match(said(refused.output), BOTH_NAMES, refused.output);
+  assert.match(refused.output, /Nothing was changed/);
+  for (const name of ["a", "b"]) assert.equal(existsSync(join(fleet.installedOn(name), "..")), false, `box-${name}`);
+  const [asked] = fleet.asked("b");
+  assert.deepEqual(asked!.args, ["--list"]);
+  const lines = [ADDON_FILE, ADDON_MANIFEST].map((name) => `${sha256Of(BUILD[name]!)}  ${name}`);
+  assert.deepEqual(asked!.stdin!.trim().split(/\r?\n/), lines, "the add-on lines of the list, one a line, and no others");
+}, { boxes: 3 });
+
+playTest("the same older build named by the override is installed, with a warning naming both", async (fleet) => {
+  fleet.release("a", RIGHT_BUILD);
+  fleet.release("b", OLDER_BUILD);
+  const unchanged = await fleet.run(...TWO_BOXES, ...fleet.namedPin({}));
+  assert.notEqual(unchanged.status, 0, "a pin equal to the file is not the override");
+  assert.equal(existsSync(fleet.installedOn("b")), false);
+  const named = await fleet.run(...TWO_BOXES, ...fleet.namedPin({ runId: 1 }));
+  assert.equal(named.status, 0, named.output);
+  assert.match(said(named.output), new RegExp(`WARNING: ${BOTH_NAMES.source}\\. It is installed because -e own_nvda_pin names it`), named.output);
+  assert.doesNotMatch(said(named.output), /WARNING: box-a/);
+  for (const name of ["a", "b"]) assert.equal(existsSync(join(fleet.installedOn(name), "nvda.exe")), true, name);
+}, { boxes: 3 });
+
+playTest("a release with no checker installs as before, with a warning; one the release takes installs without", async (fleet) => {
+  fleet.release("a", null);
+  const unchecked = await fleet.run(...ONE_BOX);
+  assert.equal(unchecked.status, 0, unchecked.output);
+  assert.match(said(unchecked.output), new RegExp(`WARNING: box-a: worker release ${RELEASE} does not say which build of our NVDA it needs`), unchecked.output);
+  fleet.release("a", RIGHT_BUILD);
+  const taken = await fleet.run(...ONE_BOX);
+  assert.equal(taken.status, 0, taken.output);
+  assert.doesNotMatch(taken.output, /WARNING: box-a/);
+});
+
+playTest("a checker that cannot answer stops the install, and taking ours off never asks it", async (fleet) => {
+  fleet.release("a", { cannot: "the list names no file of the add-on" });
+  const stopped = await fleet.run(...ONE_BOX);
+  assert.notEqual(stopped.status, 0);
+  assert.match(said(stopped.output), /gave no answer \(exit 1\):.*the list names no file of the add-on/, stopped.output);
+  assert.equal(existsSync(join(fleet.installed, "..")), false);
+  const before = fleet.asked("a").length;
+  const removed = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
+  assert.equal(removed.status, 0, removed.output);
+  assert.equal(fleet.asked("a").length, before);
 });

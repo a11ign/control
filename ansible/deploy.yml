@@ -343,6 +343,10 @@
     - name: Confirm the worker is serving THIS checkout
       ansible.builtin.import_tasks: tasks/verify-code.yml
 
+    - name: The worker takes the build of our NVDA that is on the box
+      # A11-1060. Here and not before the restart: the release asked is the one the box was just read back serving.
+      ansible.builtin.import_tasks: tasks/verify-own-nvda.yml
+
   post_tasks:
     - name: Report
       ansible.builtin.debug:
