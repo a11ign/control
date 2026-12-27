@@ -4,8 +4,8 @@
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-follow-schedule.yml
 #
 # Run it ON the agents host, as the user who owns `~/.atomaut/fleet-cli` (it targets localhost over a local connection, as `fleet-cli-agents-install.yml` does), once that
-# checkout holds `src/checkout-follow/`. The timer fires every 15 minutes; `src/checkout-follow/cli-copy.ts` runs `fleet-cli-agents-install.yml` when the checkout is
-# behind and no fleet job is queued or running, and writes `~/.local/state/a11ign/fleet-cli.json`.
+# checkout holds `src/checkout-follow/`. The timer fires every 5 minutes; `src/checkout-follow/cli-copy.ts` runs `fleet-cli-agents-install.yml` when the command is
+# behind, whether or not a fleet job is queued or running, and writes `~/.local/state/a11ign/fleet-cli.json` (A11-1068, docs/control-copies.md).
 - name: Install and enable the fleet command's follow timer on the agents host (A11-839)
   hosts: localhost
   connection: local
