@@ -6,12 +6,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { BOX_STATES, IDLE_WHILE_WAITING } from "./figures.ts";
+import { logLine } from "./push.ts";
 
 const ROOT = new URL("../../", import.meta.url);
 const read = (path: string): string => readFileSync(new URL(path, ROOT), "utf8");
 const DASHBOARD = JSON.parse(read("grafana/the-boxes.json"));
 type Panel = { title: string; targets: { expr: string }[] };
 const panels = DASHBOARD.panels as Panel[];
+const logged = (line: Parameters<typeof logLine>[0]): string => (JSON.parse(logLine(line)) as { message: string }).message;
 
 test("the dashboard is The boxes, and opens with the errors by box and then the latest errors", () => {
   assert.deepEqual([DASHBOARD.uid, DASHBOARD.title, DASHBOARD.refresh, DASHBOARD.time.from], ["the-boxes", "The boxes", "1m", "now-24h"]);
@@ -90,4 +92,22 @@ test("what reads the records and watches the boxes imports no worker client and 
   for (const entry of ["box-watch.ts", "figures.ts", "errors.ts", "read.ts"]) {
     assert.deepEqual([...reachable(`src/fleet-figures/${entry}`)].filter((path) => forbidden.test(path)), [], entry);
   }
+});
+
+test("A11-1095: the latest errors read a line with a program and one without, and show the program", () => {
+  const panel = DASHBOARD.panels.find((p: Panel) => p.title === "Latest errors");
+  const [, quoted] = panel.targets[0].expr.match(/extract_regexp ("(?:[^"\\]|\\.)*")/)!;
+  const pattern = new RegExp((JSON.parse(quoted!) as string).replaceAll("(?P<", "(?<"));
+  const read = (processMb?: number) => ({ ...logged({ id: "a", at: 0, box: "b", kind: "memory-low", job: "none", reader: "own", ...(processMb ? { process: "node.exe", processMb } : {}) }).match(pattern)!.groups });
+  const plain = { kind: "memory-low", box: "b", job: "none", reader: "own" };
+  assert.deepEqual(read(12), { ...plain, process: "node.exe", process_mb: "12" });
+  assert.deepEqual(read(), { ...plain, process: undefined, process_mb: undefined });
+  assert.match(panel.targets[0].expr, /\| fields [^|]*, process, process_mb \|/);
+});
+
+test("A11-1095: free memory by box is under the other panels, in bytes, with a line where a box stops taking work and a gap for a silent box", () => {
+  const panel = DASHBOARD.panels.at(-1);
+  assert.deepEqual([panel.title, panel.type, panel.targets[0].expr], ["Free memory by box", "timeseries", "a11y_fleet_box_memory_free_bytes"]);
+  const { unit, noValue, custom, thresholds } = panel.fieldConfig.defaults;
+  assert.deepEqual([unit, noValue, custom.spanNulls, custom.thresholdsStyle.mode, thresholds.steps.at(-1).value], ["bytes", "No figures received", false, "line", 1.5 * 1024 ** 3]);
 });

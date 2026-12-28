@@ -19,6 +19,9 @@ export type BoxStateName = (typeof BOX_STATES)[number];
 export const OUTCOMES = ["done", "failed"] as const;
 
 const HOUR_MS = 3_600_000;
+/** A box's free memory is sent only while its last answer is newer than this: an older number would read as a current one. */
+export const MEMORY_FRESH_MS = 2 * 60_000;
+const MB = 1024 * 1024;
 /** `HEARTBEAT_STALE_MS` of the job service (`fleet-jobs/view.ts`); a test holds the two equal. */
 export const SERVICE_STALE_MS = 30_000;
 
@@ -93,6 +96,16 @@ function silentSeconds({ inventory, ledger, offBoxes, watch }: Inputs): Sample[]
     const record = watch.boxes[box.name];
     if (!record || shouldBeOn(box, booksBox(ledger, box.name), offBoxes) !== true) return [];
     return [sample("box_silent_seconds", Math.max(0, Math.round((watch.at - record.quietSince) / 1000)), { box: box.name })];
+  });
+}
+
+/** Free memory as each box last told it, as of the watch's own time. A parked, switched-off or silent box has no figure. */
+function freeMemory({ inventory, watch }: Inputs): Sample[] {
+  if (!inventory || !watch) return [];
+  return inventory.flatMap((box) => {
+    const record = watch.boxes[box.name];
+    if (box.parked || typeof record?.freeMemoryMb !== "number" || record.answeredAt === null || watch.at - record.answeredAt >= MEMORY_FRESH_MS) return [];
+    return [sample("box_memory_free_bytes", record.freeMemoryMb * MB, { box: box.name })];
   });
 }
 
@@ -185,6 +198,7 @@ export function figuresFrom(inputs: Inputs): Sample[] {
     ...states,
     ...idleWhileWaiting(states, jobs),
     ...silentSeconds(inputs),
+    ...freeMemory(inputs),
     ...trialFiguresOf(inputs.trials),
     ...(jobs ? [...jobCounts(jobs), ...captureFigures(jobs, now)] : []),
     ...copyFigures("control", inputs.copies.control, now),

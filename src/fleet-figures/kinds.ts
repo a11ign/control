@@ -1,6 +1,7 @@
 /**
  * THE CLOSED WORDS OF AN ERROR LINE (A11-1061). A line and a figure hold these, box names and job IDs, and never a page address, page text, speech,
- * an error message, a box address or a ticket key: a message can quote a page, so none is ever copied.
+ * an error message, a box address or a ticket key: a message can quote a page, so none is ever copied. A `memory-low` line may also hold a program's image
+ * name, which is no page content.
  */
 export const READERS = ["guidepup", "own"] as const;
 export type Reader = (typeof READERS)[number];

@@ -9,7 +9,11 @@ import { isFactsJob, isTerminal } from "../fleet-jobs/types.ts";
 import type { CaptureEntry } from "../fleet-jobs/types.ts";
 import { JOB_ID } from "../fleet-jobs/store.ts";
 
-export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader };
+/** `process` and `processMb` are optional because the control machine and the sender can be on different commits. */
+export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader; process?: string; processMb?: number };
+
+/** A job's next capture is sent within this of the one before, so memory seen low in between still belongs to the job. */
+const CAPTURE_GAP_MS = 60_000;
 
 /** How far back an error is ever asked for. */
 export const LOOKBACK_MS = 7 * 24 * 3_600_000;
@@ -73,14 +77,49 @@ function jobErrors(inputs: Inputs, since: number, floor: number): ErrorLine[] {
 
 const ofNoJob = (line: Omit<ErrorLine, "job" | "reader">, reader: LineReader = "none"): ErrorLine => ({ ...line, job: "none", reader });
 
+/** When a capture ended: never, while a running job still has it out. NaN when the store does not say. */
+function endOf({ state }: Job, entry: CaptureEntry): number {
+  if (entry.status === "dispatched") return state!.state === "running" ? Infinity : NaN;
+  return Date.parse(entry.finishedAt ?? "");
+}
+
+/** One stretch of a capture on a box. A bounce keeps no start: `startedAt` is then `-Infinity`. */
+type Run = { box: string; startedAt: number; endedAt: number };
+
+/**
+ * A capture that was handed back loses its start, so a bounce stands for its run, told only near `at`: the sender reads within a minute of a line. A
+ * refused capture never ran on the box.
+ */
+function bouncedRuns(entry: CaptureEntry, at: number): Run[] {
+  return (entry.bounces ?? []).flatMap(({ box, at: bouncedAt, reason }) => {
+    const endedAt = Date.parse(bouncedAt);
+    return !reason.startsWith("refused") && endedAt <= at + CAPTURE_GAP_MS ? [{ box, startedAt: -Infinity, endedAt }] : [];
+  });
+}
+
+const runsOf = (job: Job, entry: CaptureEntry, at: number): Run[] =>
+  [{ box: entry.box, startedAt: Date.parse(entry.startedAt ?? ""), endedAt: endOf(job, entry) }, ...bouncedRuns(entry, at)];
+
+/** The job and reader of the capture on `box` at `at`: the one under way, else the last one that ended just before. Null when there is neither. */
+function captureAt(jobs: Job[], box: string, at: number): { job: string; reader: LineReader } | null {
+  const near = jobs.flatMap((job) => (!job.state || isFactsJob(job.request) || !JOB_ID.test(job.id) ? [] : job.state.captures.flatMap((entry) => runsOf(job, entry, at)
+    .filter((run) => run.box === box && run.startedAt <= at && run.endedAt >= at - CAPTURE_GAP_MS)
+    .map((run) => ({ job: job.id, reader: readerOf(job.request, entry), startedAt: run.startedAt, sinceEnd: Math.max(0, at - run.endedAt) })))));
+  const [best] = near.sort((a, b) => a.sinceEnd - b.sinceEnd || b.startedAt - a.startedAt);
+  return best ? { job: best.job, reader: best.reader } : null;
+}
+
 /**
  * Held to the lookback and not to `since`: a box's own error carries the box's clock, and the sender's memory keeps it one line. A parked box is off on
  * purpose, so its silence is no error.
  */
-function watchErrors({ watch, inventory }: Inputs, floor: number): ErrorLine[] {
+function watchErrors({ watch, inventory, jobs }: Inputs, floor: number): ErrorLine[] {
   const parked = new Set((inventory ?? []).filter((box) => box.parked).map((box) => box.name));
   return Object.entries(watch?.boxes ?? {}).flatMap(([box, record]) => record.errors.filter((e) => e.at >= floor && !(e.kind === "box-unreachable" && parked.has(box)))
-    .map((e) => ofNoJob({ id: e.id, at: e.at, box, kind: e.kind }, e.reader)));
+    .map(({ id, at, kind, reader, process: program, processMb }) => {
+      const line = ofNoJob({ id, at, box, kind, ...(program === undefined ? {} : { process: program, processMb }) }, reader);
+      return kind === "memory-low" ? { ...line, ...captureAt(jobs ?? [], box, at) } : line;
+    }));
 }
 
 /**

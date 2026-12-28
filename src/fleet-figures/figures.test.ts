@@ -248,3 +248,72 @@ test("a copy whose updater state is missing marks the copies source unread", () 
   rmSync(f.copyStates.jobs);
   assert.ok(lines(figures(f), "source_read").includes("copies=0"));
 });
+
+const lowAt = (ago: number, now: number, over: object = {}) => ({ id: `box:idle:memory-low:${ago}`, at: now - ago, kind: "memory-low", reader: "none", ...over });
+
+/** The one low-memory line of `idle`, seen `ago` before now, with the job's captures on it. */
+function memoryLine(captures: Parameters<ReturnType<typeof known>["job"]>[1]["captures"], { ago = 5 * MINUTE, job = {} }: { ago?: number; job?: object } = {}) {
+  const f = known();
+  f.job(8, { captures, ...job });
+  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [lowAt(ago, f.now)] }) } });
+  const [line] = errors(f).errors.filter((e) => e.kind === "memory-low");
+  return `${line!.job === "none" ? "none" : line!.job.slice(-1)} ${line!.reader}`;
+}
+
+test("A11-1095: a low-memory line takes the job and reader of the capture under way on its box, else of one ended up to 60 s before", () => {
+  const f = fleet();
+  const own = { request: { body: { screenReaderBackend: "own" } } };
+  const running = [{ box: "idle", status: "dispatched" as const, startedAt: f.iso(6 * MINUTE) }];
+  const ended = (before: number) => [{ box: "idle", status: "done" as const, startedAt: f.iso(10 * MINUTE), finishedAt: f.iso(5 * MINUTE + before) }];
+  assert.equal(memoryLine(running, { job: own }), "8 own");
+  assert.equal(memoryLine(running), "8 guidepup");
+  assert.equal(memoryLine([{ box: "idle", status: "done", startedAt: f.iso(6 * MINUTE), finishedAt: f.iso(4 * MINUTE) }]), "8 guidepup", "ended after the line");
+  assert.equal(memoryLine(ended(59_000)), "8 guidepup", "in the gap between two captures");
+  assert.equal(memoryLine(ended(61_000)), "none none", "ended too long before");
+  assert.equal(memoryLine([]), "none none");
+  assert.equal(memoryLine([{ ...running[0]!, box: "cap" }]), "none none", "the capture is on another box");
+  assert.equal(memoryLine([{ box: "idle", status: "dispatched", startedAt: f.iso(4 * MINUTE) }]), "none none", "started after the line");
+  assert.equal(memoryLine(running, { job: { state: { state: "failed" } } }), "none none", "a job that stopped has nothing under way");
+  assert.equal(memoryLine(running, { job: { request: { kind: "facts", version: 3 } } }), "none none", "a facts read is no capture");
+});
+
+test("A11-1095: a capture that was handed back within a minute of the line is still its job's, and a refused one never is", () => {
+  const f = fleet();
+  const bounced = (ago: number, reason = "timed out before the deadline", box = "idle") => [{ box: "cap", status: "pending" as const, bounces: [{ box, at: f.iso(ago), reason }] }];
+  assert.equal(memoryLine(bounced(5 * MINUTE + 30_000)), "8 guidepup", "ended just before");
+  assert.equal(memoryLine(bounced(5 * MINUTE - 60_000)), "8 guidepup", "was under way");
+  assert.equal(memoryLine(bounced(5 * MINUTE - 61_000)), "none none", "too long after to be told");
+  assert.equal(memoryLine(bounced(5 * MINUTE + 61_000)), "none none", "ended too long before");
+  assert.equal(memoryLine(bounced(5 * MINUTE, "refused: busy")), "none none");
+  assert.equal(memoryLine(bounced(5 * MINUTE, "timed out", "cap")), "none none", "handed back by another box");
+});
+
+test("A11-1095: of two captures the one under way is the line's, not the one that just ended", () => {
+  const f = fleet();
+  const captures = [
+    { box: "idle", status: "dispatched" as const, case: "b", startedAt: f.iso(5 * MINUTE + 10_000) },
+    { box: "idle", status: "done" as const, case: "a", startedAt: f.iso(8 * MINUTE), finishedAt: f.iso(5 * MINUTE + 20_000) },
+  ];
+  const request = { cases: [{ id: "a", body: {} }, { id: "b", body: { screenReaderBackend: "own" } }] };
+  for (const order of [captures, [...captures].reverse()]) assert.equal(memoryLine(order, { job: { request } }), "8 own");
+});
+
+test("A11-1095: the program goes with a low-memory line, and other errors get no job from a running capture", () => {
+  const f = known();
+  f.job(8, { captures: [{ box: "idle", status: "dispatched", startedAt: f.iso(6 * MINUTE) }] });
+  const restarted = { id: "box:idle:reader-restarted:1", at: f.now - MINUTE, kind: "reader-restarted", reader: "none" };
+  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [lowAt(MINUTE, f.now, { process: "msedge.exe", processMb: 1345 }), restarted] }) } });
+  const told = errors(f).errors.filter((e) => e.box === "idle").map(({ kind, job, process, processMb }) => [kind, job === "none", process, processMb]);
+  assert.deepEqual(told.sort(), [["memory-low", false, "msedge.exe", 1345], ["reader-restarted", true, undefined, undefined]]);
+});
+
+test("A11-1095: free memory is sent in bytes for a box that answered in the last 2 minutes and is not parked", () => {
+  const f = known();
+  const { now } = f;
+  const free = (ago: number, mb: number | null = 100) => quiet(now, ago, { freeMemoryMb: mb });
+  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: {
+    cap: free(0, 2), held: free(2 * MINUTE - 1), gone: free(2 * MINUTE), parked: free(0), idle: free(0, null), shared: quiet(now, 0),
+    off: { ...free(0), answeredAt: null } } });
+  assert.deepEqual(lines(figures(f), "box_memory_free_bytes"), [`cap=${2 * 1024 * 1024}`, `held=${100 * 1024 * 1024}`]);
+  assert.deepEqual(lines(figures(f, { inventory: () => { throw new Error("x"); } }), "box_memory_free_bytes"), []);
+});

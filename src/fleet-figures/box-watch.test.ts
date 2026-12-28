@@ -95,3 +95,30 @@ test("the worker's own sample answer is taken whole: the same file is its fixtur
   assert.deepEqual(watch.boxes.b!.errors, recentErrors.map(({ id, at, kind, reader }) => ({ id: `box:b:${id}`, at: Date.parse(at), kind, reader })));
   assert.deepEqual(recentErrors.map((error) => error.kind), [...BOX_KINDS], "one of each kind a box tells");
 });
+
+test("A11-1095: a low-memory error names the largest program of a recent sample, and only an image name", () => {
+  const low = (browserMemory: object) => ({ readiness: { checks: { freeMemory: { ok: false } }, browserMemory } });
+  const told = (browserMemory: object) => fed([answer(low(browserMemory))]).boxes.b!.errors.map(({ kind, process, processMb }) => ({ kind, process, processMb }));
+  const sample = (over: object = {}, checkedMsAgo: unknown = 60_000) => ({ checkedMsAgo, largestProgram: { name: "msedge.exe", mb: 1345, ...over } });
+  assert.deepEqual(told(sample()), [{ kind: "memory-low", process: "msedge.exe", processMb: 1345 }]);
+  assert.deepEqual(told(sample({ name: "x".repeat(40) }))[0]!.process, "x".repeat(40));
+  const unnamed = [{ kind: "memory-low", process: undefined, processMb: undefined }];
+  for (const browserMemory of [sample({}, 60_001), sample({}, null), {}, { checkedMsAgo: 0, largestProgram: null }, sample({ name: "x".repeat(41) }),
+    sample({ name: "Memory Compression" }), sample({ name: "https://secret.example" }), sample({ name: 7 }), sample({ mb: "lots" })]) {
+    assert.deepEqual(told(browserMemory), unnamed, JSON.stringify(browserMemory));
+  }
+});
+
+test("A11-1095: only a low-memory error carries a program", () => {
+  const readiness = { browserMemory: { checkedMsAgo: 0, largestProgram: { name: "msedge.exe", mb: 9 } } };
+  const watch = fed([answer({ ...body(), readiness }), answer({ ...body({ recoveries: 2, uptimeMinutes: 31 }), readiness })]);
+  assert.deepEqual(watch.boxes.b!.errors.map((e) => [e.kind, "process" in e]), [["reader-restarted", false]]);
+});
+
+test("A11-1095: free memory is what the last answer said, and nothing when it did not say", () => {
+  const free = (mb: unknown) => answer({ vitals: { freeMemoryMb: mb } });
+  assert.equal(fed([free(4096)]).boxes.b!.freeMemoryMb, 4096);
+  assert.equal(fed([free(4096), free("4096")]).boxes.b!.freeMemoryMb, null);
+  assert.equal(fed([free(4096), answer(body())]).boxes.b!.freeMemoryMb, null);
+  assert.equal(fed([free(4096), silent()]).boxes.b!.freeMemoryMb, 4096, "a silent tick keeps the record; its age is what drops the figure");
+});

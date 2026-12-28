@@ -1,7 +1,8 @@
 /**
  * THE BOX WATCH (A11-1061): what the idle power-off's own `/health` poll saw of each box, kept in `runs/fleet-box-watch.json`. It asks no box anything:
  * `fleet-auto-off.ts` hands it each answer it already has. A restarted capture server is its counts going down, a restarted reader is `recoveries` going
- * up, low memory is the check going from good to bad, and a box's own errors are its `recentErrors`.
+ * up, low memory is the check going from good to bad, and a box's own errors are its `recentErrors`. It also keeps each box's free memory, and names the
+ * largest program on a low-memory error (A11-1095).
  *
  * Imports `node:` built-ins and pure relatives only: it is part of the program that powers boxes off.
  */
@@ -18,12 +19,18 @@ export const MAX_ERRORS_PER_BOX = 200;
 /** Two readings of one boot's start time differ by no more than this: uptime is told in whole minutes. */
 const SAME_BOOT_MS = 3 * 60_000;
 const ERROR_ID = /^[A-Za-z0-9._:-]{1,80}$/;
+/** An image name. Anything else is dropped, never passed on to a line. */
+const PROGRAM_NAME = /^[\w.-]{1,40}$/;
+/** The worker samples its programs only during and after captures: an older sample does not say what holds the memory now. */
+const PROGRAM_SAMPLE_MAX_AGE_MS = 60_000;
 
 export type Counts = { captures: number; failures: number; recoveries: number };
 /** What one `/health` answer says that the watch keeps. Every part is absent when the answer does not say it. */
-export type BoxHealth = { counts?: Counts; uptimeMinutes?: number; memoryOk?: boolean; recentErrors?: unknown[] };
+export type Program = { name: string; mb: number };
+export type BoxHealth = { counts?: Counts; uptimeMinutes?: number; memoryOk?: boolean; freeMemoryMb?: number; largestProgram?: Program; recentErrors?: unknown[] };
 export type BoxAnswer = { name: string; answered: boolean; expectedOn: boolean; health?: BoxHealth };
-export type BoxError = { id: string; at: number; kind: string; reader: LineReader };
+/** `process` and `processMb` are on a `memory-low` error whose box named its largest program. */
+export type BoxError = { id: string; at: number; kind: string; reader: LineReader; process?: string; processMb?: number };
 export type BoxRecord = {
   answeredAt: number | null;
   /** The last answer, or the last tick at which the box was not expected to be on: silence is counted from here. */
@@ -33,6 +40,8 @@ export type BoxRecord = {
   counts: Counts | null;
   bootAt: number | null;
   memoryLow: boolean;
+  /** As of `answeredAt`, or null when that answer did not say. Absent in a file from before it was kept. */
+  freeMemoryMb?: number | null;
   errors: BoxError[];
 };
 /** `at` is the tick that wrote it: silence is told as of then, and never for time nobody was asking. */
@@ -49,16 +58,28 @@ function countsOf(vitals: Fields): Counts | undefined {
   return isNumber(captures) && isNumber(failures) && isNumber(recoveries) ? { captures, failures, recoveries } : undefined;
 }
 
+/** The largest program of `readiness.browserMemory`, when its sample is recent and its name is an image name. */
+function largestProgramOf(browserMemory: unknown): Program | undefined {
+  const { checkedMsAgo, largestProgram } = fieldsOf(browserMemory);
+  const { name, mb } = fieldsOf(largestProgram);
+  const recent = isNumber(checkedMsAgo) && checkedMsAgo <= PROGRAM_SAMPLE_MAX_AGE_MS;
+  return recent && typeof name === "string" && PROGRAM_NAME.test(name) && isNumber(mb) ? { name, mb } : undefined;
+}
+
 /** What the watch keeps of a `/health` body, or undefined when the body says none of it. */
 export function healthOf(body: unknown): BoxHealth | undefined {
   const { vitals, readiness, recentErrors } = fieldsOf(body);
   const counts = countsOf(fieldsOf(vitals));
-  const { uptimeMinutes } = fieldsOf(vitals);
-  const memoryOk = fieldsOf(fieldsOf(fieldsOf(readiness).checks).freeMemory).ok;
+  const { uptimeMinutes, freeMemoryMb } = fieldsOf(vitals);
+  const { checks, browserMemory } = fieldsOf(readiness);
+  const memoryOk = fieldsOf(fieldsOf(checks).freeMemory).ok;
+  const largestProgram = largestProgramOf(browserMemory);
   const health: BoxHealth = {
     ...(counts ? { counts } : {}),
     ...(counts && isNumber(uptimeMinutes) ? { uptimeMinutes } : {}),
     ...(typeof memoryOk === "boolean" ? { memoryOk } : {}),
+    ...(isNumber(freeMemoryMb) ? { freeMemoryMb } : {}),
+    ...(largestProgram ? { largestProgram } : {}),
     ...(Array.isArray(recentErrors) && recentErrors.length ? { recentErrors } : {}),
   };
   return Object.keys(health).length ? health : undefined;
@@ -89,15 +110,21 @@ function countErrors(before: BoxRecord, counts: Counts | undefined, bootAt: numb
 
 const found = (box: string, kind: string, at: number): BoxError => ({ id: `box:${box}:${kind}:${at}`, at, kind, reader: "none" });
 
+const lowMemory = (box: string, at: number, largest: Program | undefined): BoxError => ({ ...found(box, "memory-low", at), ...(largest ? { process: largest.name, processMb: largest.mb } : {}) });
+
 function answeredRecord(before: BoxRecord, { name, health = {} }: BoxAnswer, now: number): BoxRecord {
   const bootAt = health.uptimeMinutes === undefined ? null : now - health.uptimeMinutes * 60_000;
   const memoryLow = health.memoryOk === undefined ? before.memoryLow : !health.memoryOk;
-  const kinds = [...countErrors(before, health.counts, bootAt), ...(memoryLow && !before.memoryLow ? ["memory-low"] : [])];
+  const noticed = [
+    ...countErrors(before, health.counts, bootAt).map((kind) => found(name, kind, now)),
+    ...(memoryLow && !before.memoryLow ? [lowMemory(name, now, health.largestProgram)] : []),
+  ];
   const seen = new Set(before.errors.map((error) => error.id));
   const own = (health.recentErrors ?? []).flatMap((value) => ownError(name, value) ?? []).filter((error) => !seen.has(error.id) && seen.add(error.id));
   return {
     answeredAt: now, quietSince: now, silentSaid: false, counts: health.counts ?? before.counts, bootAt: bootAt ?? before.bootAt, memoryLow,
-    errors: [...before.errors, ...kinds.map((kind) => found(name, kind, now)), ...own],
+    freeMemoryMb: health.freeMemoryMb ?? null,
+    errors: [...before.errors, ...noticed, ...own],
   };
 }
 

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { LOOKBACK_MS } from "./errors.ts";
 import type { ErrorLine } from "./errors.ts";
 import { emptyOutbox, loadOutbox, MAX_BYTES, MAX_LINES, takeIn, timeIdle } from "./outbox.ts";
-import { metricsAddress, print, push } from "./push.ts";
+import { logLine, metricsAddress, print, push } from "./push.ts";
 import type { PushDeps } from "./push.ts";
 import { remoteWriteBody, snappyBlock } from "./remote-write.ts";
 
@@ -277,4 +277,13 @@ test("this host's own `fleet` copy goes out with the figures", async () => {
   const sent = decode(metrics.seen.filter((s) => s.path === "/api/v1/write").at(-1)!.body);
   assert.deepEqual(sent.filter((s) => s.labels.__name__ === "a11y_fleet_copy_behind_minutes").map((s) => [s.labels.copy, s.value]), [["fleet-cli", 7]]);
   await metrics.close();
+});
+
+test("A11-1095: a line with a program says it after the reader, and one without both parts says neither", () => {
+  const message = (over: Partial<ErrorLine>) => JSON.parse(logLine(line("a", over))).message as string;
+  const plain = "error=memory-low box=a11y-worker-2 job=none reader=none";
+  assert.equal(message({ process: "msedge.exe", processMb: 1345 }), `${plain} process=msedge.exe process_mb=1345`);
+  assert.equal(message({}), plain);
+  assert.equal(message({ process: "msedge.exe" }), plain);
+  assert.equal(message({ processMb: 1345 }), plain);
 });
