@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import { parseDuration } from "../fleet-jobs/duration.ts";
 import { parseOwner } from "../fleet-jobs/trial.ts";
 import { closeLapsed, decide, liveKeeps, liveWaits } from "./decide.ts";
-import type { Decision, Inputs, TrialBox } from "./decide.ts";
+import type { Inputs, TrialBox } from "./decide.ts";
 import { readInputs, sourcesHere } from "./inputs.ts";
 import type { Sources } from "./inputs.ts";
 import { ANSWER_MS } from "../fleet-trials.ts";
@@ -192,9 +192,8 @@ function askState(ask: Ask | undefined): string {
   return ask.toldAt === null ? "not told yet" : `told ${iso(ask.toldAt)}`;
 }
 
-function idleBox({ box, holder, idleSince, waiting }: TrialBox, { record, wanted }: Decision, keeps: Keep[]): IdleBox {
-  // An ask that stands while no wait lacks its box is not shown: nothing comes of it until one does.
-  const ask = idleSince === null ? undefined : record.asks.find((entry) => entry.box === box && entry.holder === holder && (wanted.has(box) || entry.failed !== null));
+function idleBox({ box, holder, idleSince, waiting }: TrialBox, asks: Ask[], keeps: Keep[]): IdleBox {
+  const ask = idleSince === null ? undefined : asks.find((entry) => entry.box === box && entry.holder === holder);
   const keep = keeps.find((entry) => entry.box === box);
   return {
     box, holder, idleSince: idleSince === null ? null : iso(idleSince), waiting: ask ? ask.waiting : waiting,
@@ -222,10 +221,12 @@ export function idleAnswer(deps: TrialDeps): IdleAnswer {
   };
   const read = inputsOrWhy(deps);
   if ("unread" in read) return { ...answer, unread: read.unread, boxes: null };
-  const decision = decide(read.inputs, record, { now, newId: () => "unrecorded" });
+  const decision = decide(read.inputs, record, { now, newId: newAskId });
   const keeps = liveKeeps(record, read.inputs.fleet.trials, now);
-  const onRecord = { ...decision, record: { ...decision.record, asks: decision.record.asks.filter((ask) => ask.id !== "unrecorded") } };
-  return { ...answer, unread: null, boxes: decision.boxes.map((box) => idleBox(box, onRecord, keeps)) };
+  // Shown are the asks on record that the decision lets stand: not one it would only now open, and not one that waits, unused, for a wait to lack its box again.
+  const onRecord = new Set(record.asks.map((ask) => ask.id));
+  const shown = decision.record.asks.filter((ask) => onRecord.has(ask.id) && (decision.wanted.has(ask.box) || ask.failed !== null));
+  return { ...answer, unread: null, boxes: decision.boxes.map((box) => idleBox(box, shown, keeps)) };
 }
 
 export function trialIdle(args: string[], deps: TrialDeps): Answer<IdleAnswer> {

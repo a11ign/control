@@ -48,16 +48,18 @@ export function readInputs({ store, ledger, idleFleet, sweep }: Sources): Inputs
   return { fleet, boxes: leaseBoxes(fleet, sweep()), ledger: live.ledger, jobs: readJobs(store) };
 }
 
-/** The control plane's own records, unless a test names others in the environment. */
-export function sourcesHere(env: NodeJS.ProcessEnv = process.env): Sources {
+function inventoryBoxes(): IdleFleet["boxes"] {
+  const { workers, refusal } = readControlPlaneFleet();
+  if (refusal !== null) throw new Error(refusal);
+  return workers;
+}
+
+/** The control plane's own records, unless a test names others in the environment. `inventory` is for a process that already keeps its own reading. */
+export function sourcesHere(env: NodeJS.ProcessEnv = process.env, inventory: () => IdleFleet["boxes"] = inventoryBoxes): Sources {
   return {
     store: new JobStore(storeDirFromEnv(env)),
     ledger: new LeaseLedger(ledgerPathIn(ledgerDirFromEnv(env))),
-    idleFleet: () => {
-      const { workers, refusal } = readControlPlaneFleet();
-      if (refusal !== null) throw new Error(refusal);
-      return idleFleetOf(workers, driftReader(env.A11Y_FLEET_DRIFT_FILE)(), readTrialsHere(env.A11Y_FLEET_TRIALS_FILE));
-    },
+    idleFleet: () => idleFleetOf(inventory(), driftReader(env.A11Y_FLEET_DRIFT_FILE)(), readTrialsHere(env.A11Y_FLEET_TRIALS_FILE)),
     sweep: () => readSinceFile(env.A11Y_FLEET_SINCE_FILE ?? SINCE_RECORD_PATH),
   };
 }

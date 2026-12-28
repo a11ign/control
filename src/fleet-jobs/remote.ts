@@ -20,12 +20,10 @@ import { ledgerClaims } from "./claims.ts";
 import { bodyRefusal, casesRefusal } from "./cases.ts";
 import { passesRefusal } from "./plan.ts";
 import { idleRefusal } from "./idle.ts";
-import { idleBoxNotes, idleFleetOf } from "./idle-boxes.ts";
+import { idleBoxNotes } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
-import { driftReader } from "./drift.ts";
 import { leaseBoxes } from "./lease-boxes.ts";
 import type { LeaseBox } from "./lease-boxes.ts";
-import { SINCE_RECORD_PATH, readSinceFile } from "../fleet-since.ts";
 import type { SinceRead } from "../fleet-since.ts";
 import type { TrialsRead } from "../fleet-trials.ts";
 import { readTrialsHere } from "../fleet-trials-here.ts";
@@ -42,6 +40,7 @@ import { exitWhenFlushed } from "./exit.ts";
 import { trialOfRelease } from "./trial-release.ts";
 import { trialIdle, trialKeep, trialTold, trialWait } from "../fleet-trial-waits/commands.ts";
 import type { Answer, TrialDeps } from "../fleet-trial-waits/commands.ts";
+import { sourcesHere } from "../fleet-trial-waits/inputs.ts";
 import { WaitStore, waitsPathFromEnv } from "../fleet-trial-waits/store.ts";
 import { errorsFrom, LOOKBACK_MS } from "../fleet-figures/errors.ts";
 import { figuresFrom } from "../fleet-figures/figures.ts";
@@ -536,7 +535,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const ledger = new LeaseLedger(ledgerPath);
   const fleetRecords = (now: number, since: number): Inputs => readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes });
   // The three record paths are the control plane's own unless a test names others.
-  const idleFleet = (): IdleFleet => idleFleetOf(boxes(), driftReader(process.env.A11Y_FLEET_DRIFT_FILE)(), readTrialsHere(process.env.A11Y_FLEET_TRIALS_FILE));
+  const { idleFleet, sweep } = sourcesHere(process.env, boxes);
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
   if (argv[0] === "submit") {
     try { input = await withResolvedTrial(input); } catch (error) {
@@ -544,7 +543,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       await exitWhenFlushed(REMOTE_EXIT.REFUSED);
     }
   }
-  const sweep = (): SinceRead => readSinceFile(process.env.A11Y_FLEET_SINCE_FILE ?? SINCE_RECORD_PATH);
   const waits = new WaitStore(waitsPathFromEnv());
   const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, sweep, waits, trials: () => readTrialsHere(process.env.A11Y_FLEET_TRIALS_FILE), stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
