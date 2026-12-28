@@ -71,7 +71,8 @@ test("a state file from before this has no `waiting` and reads as null; one that
   assert.deepEqual(reasonOf(copyFigures("fleet-jobs", readCheckedState(f.copyStates.jobs), NOW)), ["next-check"]);
   for (const text of ["{", "null", "{}", JSON.stringify({ ...old, checkedAt: "yesterday" }), JSON.stringify({ ...old, failure: undefined }),
     JSON.stringify({ ...old, checkedAt: 2026 }), JSON.stringify({ ...old, failure: { ...failure("play"), step: 7 } }),
-    JSON.stringify({ ...old, failure: { ...failure("play"), since: "once" } })]) {
+    JSON.stringify({ ...old, failure: { ...failure("play"), since: "once" } }),
+    JSON.stringify({ ...old, failure: { ...failure("play"), step: "arbitrary" } }), JSON.stringify({ ...old, waiting: "arbitrary" })]) {
     writeFileSync(f.copyStates.jobs, text);
     assert.equal(readCheckedState(f.copyStates.jobs), null, text);
   }
