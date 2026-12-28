@@ -70,22 +70,16 @@ stayed its own decision rather than being folded in here.
 
 The package reaches `packages/worker-fleet`, `packages/lab`, the core's `scripts/` and `guards` by relative path, so it is **laid** at `packages/control` in a checkout of `a11ign/a11ign`: on the
 control plane (`/root/a11y-witness/packages/control`) and in CI. Every `packages/control/...` its code and tests name is that laid path, and it does not move with this repository's layout. CI
-(`.github/workflows/ci.yml`) lays it over a checkout of the core at the commit in `CORE_REF` and runs the core's eslint, tsc and rstest config on it. To do the same by hand:
+(`pnpm run check`, `scripts/check/`) lays it over a checkout of the core at the commit in `CORE_REF` and runs the core's eslint, tsc and rstest config on it. CI runs the same script:
 
 ```bash
-git clone https://github.com/a11ign/a11ign core && git -C core checkout <CORE_REF>
-rm -rf core/packages/control && mkdir core/packages/control
-cp -R src ansible layers.json deploy-pins.json CLAUDE.md README.md core/packages/control/
-jq 'del(.version, .scripts, .devDependencies, .packageManager, .engines)' package.json > core/packages/control/package.json
-printf '{ "extends": "./tsconfig.json", "include": ["packages/control/src/**/*.ts"] }\n' > core/tsconfig.control.json
-cd core && pnpm install --frozen-lockfile
-pnpm exec eslint packages/control && pnpm exec tsc --noEmit -p tsconfig.control.json
-pnpm exec rstest run --config scripts/rstest/rstest.config.ts --include "packages/control/**/*.test.ts"
+pnpm run check --changed                                        # before a push: types, lint, layout, the root's tests and the package tests the change reaches
+atomaut budget run --name=control-check -- pnpm run check       # everything; on a host without atomaut, `pnpm run check`
 ```
 
-The fleet layer is laid by the core, at the tag the core's lockfile pins, and `src/` names its files by that layer's extension: `.ts` since `@a11ign/screenreader-fleet` 0.6.0 (a11ign/a11ign#4516), `.mjs` before. So a core at `CORE_REF` that still pins 0.5.3 cannot resolve this tree's imports; move `CORE_REF` to a core that pins 0.6.0 or later.
+The core and its install are kept in `${XDG_CACHE_HOME:-~/.cache}/a11ign/control-check/`, one folder for each checkout. The layers are the releases `deploy-pins.json` names, and `src/` names their files by those releases' extension.
 
-Bumping `CORE_REF` is a pull request: the only way the core's changes reach this repository. `pnpm test` here runs only this repository's own checks (`scripts/`), and `pnpm run layout-check` is
+Bumping `CORE_REF` is a pull request: the only way the core's changes reach this repository. `pnpm test` here runs only this repository's own checks (`scripts/`), not the package's tests, and `pnpm run layout-check` is
 `@a11ign/toolchain`'s check that the package stays at the root (one README, one manifest, no workspace file).
 
 `main` takes pull requests only, each with one approving review, through the merge queue.

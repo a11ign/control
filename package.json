@@ -17,6 +17,7 @@
     "./lab-carried": "./src/lab-carried.ts"
   },
   "scripts": {
+    "check": "node scripts/check/cli.ts",
     "doctor": "node src/with-control-plane-fleet.ts doctor",
     "worker:code": "node src/with-control-plane-fleet.ts worker-code",
     "fleet:status": "node src/fleet-status.ts",
