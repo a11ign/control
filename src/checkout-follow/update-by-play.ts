@@ -37,7 +37,7 @@ function update(copy: PlayedCopy, { git, gitDir, previous, playStartsFrom }: Att
   // `head !== target`: the link is back on the version before. On the target, the play was cut short after the switch, and is run again now.
   if (head !== target && failedLately(previous, target)) return { kind: "held" };
   const waiting = copy.mustWait?.();
-  if (waiting) return { kind: "waiting", reason: waiting };
+  if (waiting) return { kind: "waiting", wait: "jobs-running", reason: waiting };
   const from = unfinishedFrom ?? head;
   playStartsFrom(from);
   onBehalfOf(target, () => {

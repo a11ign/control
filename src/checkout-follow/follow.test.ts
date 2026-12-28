@@ -22,7 +22,7 @@ test("the lockfile changed: the packages are installed while the tree is still o
   assert.equal(box.packages(), lockfile(2));
   assert.equal(box.leftovers(), false, "no staging folder and a clean git status");
   const { checkedAt, ...state } = box.state();
-  assert.deepEqual(state, { copy: "control", head: next, target: next, behindSince: null, failure: null, unfinishedPlayFrom: null });
+  assert.deepEqual(state, { copy: "control", head: next, target: next, behindSince: null, failure: null, unfinishedPlayFrom: null, waiting: null, moving: false });
   assert.ok(Date.now() - Date.parse(checkedAt) < MINUTE);
   assert.equal(box.follow().status, 0);
   assert.equal(box.calls("corepack").length, 1, "the next run finds its mark and installs nothing");
@@ -134,10 +134,18 @@ test("a play is running: the tree is left alone and that is not a failure; syste
   assert.match(waiting.stdout, /a play is running \(a11y-fleet-deploy\.service\)/);
   assert.equal(box.head(), old);
   assert.equal(box.state().failure, null);
+  assert.equal(box.state().waiting, "play-running");
+  assert.ok(box.state().behindSince, "it asks main under a play, so how far behind it is stays true");
+  box.git(box.checkout, "remote", "set-url", "origin", join(box.root, "nowhere"));
+  box.forgetFetch();
+  assert.equal(box.follow().status, 0, "a fetch that fails under a play is no failure: the copy waits either way");
+  assert.deepEqual([box.state().waiting, box.state().failure], ["play-running", null]);
+  box.git(box.checkout, "remote", "set-url", "origin", box.origin);
   box.plays({ unreadable: true });
   assert.equal(box.follow().status, 1);
   assert.equal(box.head(), old);
   assert.equal(box.state().failure?.step, "plays");
+  assert.equal(box.state().waiting, null);
   const asked = box.calls("systemctl")[0]!;
   assert.match(asked, /--state=running,activating,deactivating,reloading /, "a finished play is `active (exited)`, which is not in flight");
   assert.deepEqual(asked.split(" ").filter((word) => word.endsWith(".service")), LAUNCHABLE_PLAYBOOK_NAMES.map((name) => `a11y-fleet-${name}.service`),

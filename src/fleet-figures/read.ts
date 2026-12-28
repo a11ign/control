@@ -5,6 +5,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { controlStatePath, isFollowState, readState } from "../checkout-follow/state.ts";
+import type { FollowState } from "../checkout-follow/state.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
@@ -61,6 +63,12 @@ function parseOffBoxes(text: string): string[] | null {
   return typeof stamps === "object" && stamps !== null ? Object.keys(stamps) : null;
 }
 
+/** The updater's state file, or null when there is none of the shape. */
+export function readCopyState(path: string): FollowState | null {
+  const state = readState(path);
+  return isFollowState(state) ? state : null;
+}
+
 /** When the job's state was last written, or null for a job that has none yet. */
 const writtenAt = (path: string): number | null => attempt(() => statSync(path).mtimeMs);
 
@@ -91,9 +99,12 @@ export type ReadOptions = {
   checkout?: string;
   sinceRecord?: string;
   plays?: (since: number) => PlayFailure[] | null;
+  /** The updaters' state files of the two copies on the control machine. */
+  copyStates?: { control: string; jobs: string };
 };
 
-export function readInputs({ storeDir, ledgerPath, now, since, inventory, checkout = CONTROL_PLANE_CHECKOUT_PATH, sinceRecord = SINCE_RECORD, plays = readPlayFailures }: ReadOptions): Inputs {
+export function readInputs({ storeDir, ledgerPath, now, since, inventory, checkout = CONTROL_PLANE_CHECKOUT_PATH, sinceRecord = SINCE_RECORD, plays = readPlayFailures,
+  copyStates = { control: controlStatePath("control"), jobs: controlStatePath("fleet-jobs") } }: ReadOptions): Inputs {
   const store = new JobStore(storeDir);
   const ledger = attempt(() => new LeaseLedger(ledgerPath, { now: () => now }).live());
   const read = {
@@ -110,7 +121,9 @@ export function readInputs({ storeDir, ledgerPath, now, since, inventory, checko
     offBoxes: fileOf(join(checkout, AUTO_OFF_STATE), parseOffBoxes),
     beat: fileOf(store.servicePath(), (text) => { const beat = JSON.parse(text) as Partial<ServiceBeat>; return typeof beat.heartbeatAt === "string" ? (beat as ServiceBeat) : null; }),
   };
-  const keyOf: Record<Source, keyof typeof read> = { inventory: "inventory", ledger: "ledger", jobs: "jobs", sweep: "sweep", freeze: "freeze", plays: "plays", box_watch: "watch", power: "offBoxes", service: "beat" };
-  const sources = Object.fromEntries(SOURCES.map((source) => [source, read[keyOf[source]] !== null])) as Record<Source, boolean>;
-  return { now, ...read, record: (job, file) => store.readRecord(job, file), sources };
+  const copies = { control: readCopyState(copyStates.control), jobs: readCopyState(copyStates.jobs) };
+  const keyOf: Record<Exclude<Source, "copies">, keyof typeof read> = { inventory: "inventory", ledger: "ledger", jobs: "jobs", sweep: "sweep", freeze: "freeze", plays: "plays", box_watch: "watch", power: "offBoxes", service: "beat" };
+  const readable = (source: Source): boolean => source === "copies" ? copies.control !== null && copies.jobs !== null : read[keyOf[source]] !== null;
+  const sources = Object.fromEntries(SOURCES.map((source) => [source, readable(source)])) as Record<Source, boolean>;
+  return { now, ...read, copies, record: (job, file) => store.readRecord(job, file), sources };
 }

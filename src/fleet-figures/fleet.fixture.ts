@@ -48,8 +48,13 @@ export function fleet(now = Date.now()) {
   runs("fleet-box-watch.json", { version: 1, at: now, boxes: {} });
   writeFileSync(store.servicePath(), JSON.stringify({ pid: 1, commit: "x", startedAt: iso(MINUTE), heartbeatAt: iso(1000) }));
 
+  const copyStates = { control: join(dir, "control-follow.json"), jobs: join(dir, "jobs-follow.json") };
+  const followed = { head: "x", target: "x", behindSince: null, failure: null, unfinishedPlayFrom: null, checkedAt: iso(MINUTE) };
+  json(copyStates.control, { copy: "control", ...followed });
+  json(copyStates.jobs, { copy: "fleet-jobs", ...followed });
+
   const options = (over: Partial<ReadOptions> = {}): ReadOptions => ({
-    storeDir, ledgerPath, now, since: now - 60 * MINUTE, inventory: () => [], checkout, sinceRecord, plays: () => [], ...over,
+    storeDir, ledgerPath, now, since: now - 60 * MINUTE, inventory: () => [], checkout, sinceRecord, plays: () => [], copyStates, ...over,
   });
-  return { dir, now, iso, store, ledger, job, record, runs, sinceRecord, json, options };
+  return { dir, now, iso, store, ledger, job, record, runs, sinceRecord, copyStates, json, options };
 }

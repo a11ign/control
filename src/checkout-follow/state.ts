@@ -6,6 +6,9 @@ import type { Step } from "./failure.ts";
 /** `since`: when this copy began to fail. `at`: the last attempt that failed. `commit`: the one whose packages could not be put in place, or, for a copy behind a link, whose play failed. */
 export type Failure = { since: string; at: string; step: Step; reason: string; commit: string | null };
 
+/** What an updater leaves a copy alone for, with no fault in it. */
+export type Wait = "play-running" | "jobs-running";
+
 /** What a copy's updater last found, one file for each copy. `head` and `target` are null when git could not say. */
 export type FollowState = {
   copy: string;
@@ -15,6 +18,10 @@ export type FollowState = {
   failure: Failure | null;
   /** The commit the copy was on when its play started, from then until a play succeeds; null for a copy no play moves. */
   unfinishedPlayFrom: string | null;
+  /** What the last run left the copy alone for. A state file from before A11-1068 has no such field, which reads as null. */
+  waiting?: Wait | null;
+  /** A play is under way: written before it starts, and gone once the run that started it has ended. */
+  moving?: boolean;
   checkedAt: string;
 };
 
@@ -30,6 +37,16 @@ export const userStatePath = (copy: string): string => join(process.env[STATE_DI
 export function readState(path: string): FollowState | null {
   try { return JSON.parse(readFileSync(path, "utf8")) as FollowState; } catch { return null; }
 }
+
+/** A state file is another process's, and maybe another version's: one that is not of the shape counts as none, and never stops the whole reading. */
+export function isFollowState(state: FollowState | null): state is FollowState {
+  if (typeof state !== "object" || state === null) return false;
+  const { checkedAt, behindSince, failure, head } = state;
+  return isTime(checkedAt) && (behindSince === null || isTime(behindSince)) && (head === null || typeof head === "string") && (failure === null || isFailure(failure));
+}
+
+const isFailure = ({ since, step, reason }: Failure): boolean => isTime(since) && typeof step === "string" && typeof reason === "string";
+const isTime = (value: unknown): boolean => typeof value === "string" && Number.isFinite(Date.parse(value));
 
 export function writeState(path: string, state: FollowState): void {
   mkdirSync(dirname(path), { recursive: true });

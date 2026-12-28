@@ -13,15 +13,17 @@ import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { userStatePath } from "../checkout-follow/state.ts";
 import { controlPlaneTransport, loadFleetEnv } from "../fleet-jobs/route.ts";
 import type { Transport } from "../fleet-jobs/route.ts";
 import { writeJsonAtomic } from "../fleet-jobs/store.ts";
 import { LOOKBACK_MS } from "./errors.ts";
 import type { ErrorLine } from "./errors.ts";
-import { IDLE_WHILE_WAITING } from "./figures.ts";
+import { copyFigures, IDLE_WHILE_WAITING } from "./figures.ts";
 import type { Sample } from "./figures.ts";
 import { loadOutbox, saveOutbox, takeIn, timeIdle } from "./outbox.ts";
 import type { Outbox } from "./outbox.ts";
+import { readCopyState } from "./read.ts";
 import { REMOTE_WRITE_HEADERS, remoteWriteBody } from "./remote-write.ts";
 
 export const READ_TIMEOUT_MS = 25_000;
@@ -44,6 +46,8 @@ export type PushDeps = {
   transport?: Transport;
   outboxPath: string;
   recordPath: string;
+  /** The state file of this host's `fleet` command updater: the one copy the control machine cannot read. */
+  cliStatePath: string;
   now?: () => number;
   log?: (line: string) => void;
   readTimeoutMs?: number;
@@ -109,7 +113,7 @@ const sinceOf = (outbox: Outbox, now: number): number => (outbox.readTo === null
 
 /** One run. Returns the exit code. */
 export async function push(deps: PushDeps): Promise<number> {
-  const { outboxPath, recordPath, logDoor = LOG_DOOR, now = Date.now, log = (line) => process.stdout.write(`${line}\n`), sendTimeoutMs = SEND_TIMEOUT_MS } = deps;
+  const { outboxPath, recordPath, cliStatePath, logDoor = LOG_DOOR, now = Date.now, log = (line) => process.stdout.write(`${line}\n`), sendTimeoutMs = SEND_TIMEOUT_MS } = deps;
   const metrics = deps.metrics();
   if (metrics === null) {
     log("no monitoring address is set (tickets.monitoring.metrics), so nothing is sent");
@@ -125,7 +129,7 @@ export async function push(deps: PushDeps): Promise<number> {
   // Saved before anything is sent, so a run that is cut here loses no line.
   saveOutbox(outboxPath, outbox);
   outbox = await sendLines(outbox, { outboxPath, logDoor, sendTimeoutMs }, failures);
-  const samples = [...(figures?.samples ?? []), ...ownFigures(outbox, at, idle !== undefined)];
+  const samples = [...(figures?.samples ?? []), ...ownFigures(outbox, at, idle !== undefined), ...cliFigures(cliStatePath, at)];
   let sent: { at: string; status: number; samples: number } | null = null;
   try {
     const status = await send(`${metrics}/api/v1/write`, remoteWriteBody(samples, at), REMOTE_WRITE_HEADERS, sendTimeoutMs);
@@ -160,6 +164,8 @@ function ownFigures(outbox: Outbox, at: number, timed: boolean): Sample[] {
   ];
 }
 
+const cliFigures = (statePath: string, at: number): Sample[] => copyFigures("fleet-cli", readCopyState(statePath), at);
+
 /** The last attempt, and the last send the door accepted. */
 function record(path: string, at: number, sent: object | null, failures: string[]): void {
   let lastAccepted = sent;
@@ -174,7 +180,7 @@ function record(path: string, at: number, sent: object | null, failures: string[
 export async function print(deps: PushDeps): Promise<number> {
   const { now = Date.now, log = (line) => process.stdout.write(`${line}\n`) } = deps;
   const { figures, errors, failures } = await readBoth(deps, now() - LOOKBACK_MS);
-  for (const { name, labels, value } of figures?.samples ?? []) log(`${name}{${Object.entries(labels).map(([k, v]) => `${k}="${v}"`).join(",")}} ${value}`);
+  for (const { name, labels, value } of [...(figures?.samples ?? []), ...cliFigures(deps.cliStatePath, now())]) log(`${name}{${Object.entries(labels).map(([k, v]) => `${k}="${v}"`).join(",")}} ${value}`);
   for (const error of errors?.errors ?? []) log(logLine(error));
   for (const failure of failures) log(`fleet-figures: ${failure}`);
   return failures.length ? 1 : 0;
@@ -188,6 +194,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
     metrics: () => metricsAddress(process.env.ATOMAUT_HOST || join(homedir(), ".atomaut/host.json")),
     outboxPath: join(state, "fleet-figures-outbox.json"),
     recordPath: join(state, "fleet-figures.json"),
+    cliStatePath: userStatePath("fleet-cli"),
   };
   try {
     process.exitCode = await (process.argv.includes("--print") ? print(deps) : push(deps));

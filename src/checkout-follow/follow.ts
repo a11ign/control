@@ -40,7 +40,10 @@ export const follow = (options: FollowOptions): number =>
 
 function followMain({ checkout, rename }: FollowOptions, { git, gitDir, previous }: Attempt): Outcome {
   const playing = playsInFlight();
-  if (playing.length) return playIsRunning(playing);
+  if (playing.length) {
+    lookAtMain(git);
+    return playIsRunning(playing);
+  }
   fetchMain(git, { unlessWithinMs: previous?.failure?.step === "fetch" ? 0 : FETCH_EVERY_MS });
   const { head, target, relation } = followablePosition(git);
   const wanted = relation === "behind" ? target : head;
@@ -63,7 +66,12 @@ function followMain({ checkout, rename }: FollowOptions, { git, gitDir, previous
   }));
 }
 
-const playIsRunning = (units: string[]): Outcome => ({ kind: "waiting", reason: `a play is running (${units.join(", ")})` });
+/** A fetch moves no file, so it is safe under a play, and how far behind the copy is stays true. One that fails changes nothing: the copy is waiting either way. */
+function lookAtMain(git: Git): void {
+  try { fetchMain(git, { unlessWithinMs: FETCH_EVERY_MS }); } catch { /* the next run after the play says so, if it still fails */ }
+}
+
+const playIsRunning = (units: string[]): Outcome => ({ kind: "waiting", wait: "play-running", reason: `a play is running (${units.join(", ")})` });
 
 function failedLately(previous: FollowState | null, commit: string): boolean {
   const failure = previous?.failure;

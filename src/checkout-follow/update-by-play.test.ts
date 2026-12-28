@@ -220,3 +220,21 @@ test("each unit runs its program, and its play installs that pair and names the 
     assert.match(read(`ansible/files/${unit}.timer`), new RegExp(`^Unit=${unit}\\.service$`, "m"));
   }
 });
+
+test("the state says a move is under way for as long as its play runs, and no longer", () => inSandbox((box) => {
+  box.commit(box.origin, { "other.txt": "x" });
+  const seen = `${box.root}/seen.json`;
+  box.program("ansible-playbook", `cp ${box.statePath("fleet-cli")} ${seen}\ngit -C ${box.checkout} merge --quiet --ff-only origin/main`);
+  assert.equal(updateCli(box), 0);
+  const during = JSON.parse(readFileSync(seen, "utf8")) as { moving: boolean; behindSince: string | null };
+  assert.deepEqual([during.moving, Boolean(during.behindSince)], [true, true]);
+  assert.equal(box.state("fleet-cli").moving, false);
+}));
+
+test("jobs-copy: a service that may not be stopped yet is waited for, and the state says it is jobs that are waited for", () => inSandbox((box) => {
+  box.commit(box.origin, { "other.txt": "x" });
+  assert.equal(withEnvOf(box, () => updateByPlay(jobsIn(box, { mustWait: () => "a job is running" }))), 0);
+  assert.deepEqual([box.state("fleet-jobs").waiting, box.state("fleet-jobs").moving, box.calls("ansible-playbook")], ["jobs-running", false, []]);
+  assert.equal(withEnvOf(box, () => updateByPlay(jobsIn(box, { mustWait: () => null }))), 0);
+  assert.equal(box.state("fleet-jobs").waiting, null);
+}));

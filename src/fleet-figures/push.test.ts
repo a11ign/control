@@ -114,7 +114,7 @@ function setup(metrics: string | null, logDoor: string, plane: Plane = {}) {
   const said: string[] = [];
   const clock = { now: NOW };
   const deps: PushDeps = {
-    metrics: () => metrics, logDoor, outboxPath: join(dir, "outbox.json"), recordPath: join(dir, "record.json"), now: () => clock.now,
+    metrics: () => metrics, logDoor, outboxPath: join(dir, "outbox.json"), recordPath: join(dir, "record.json"), cliStatePath: join(dir, "none.json"), now: () => clock.now,
     log: (text) => said.push(text), sendTimeoutMs: 300, readTimeoutMs: 5000,
     transport: (args) => {
       asked.push(args);
