@@ -5,13 +5,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readCheckedState } from "../checkout-follow/state.ts";
 import type { FollowState } from "../checkout-follow/state.ts";
 import { remote } from "../fleet-jobs/remote.ts";
 import { COPY_WAITS, UPDATER_SILENT_MS, copyFigures } from "./figures.ts";
 import type { Sample } from "./figures.ts";
 import { fleet, MINUTE } from "./fleet.fixture.ts";
 import { print } from "./push.ts";
-import { readCopyState, readInputs } from "./read.ts";
+import { readInputs } from "./read.ts";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const ago = (ms: number): string => new Date(NOW - ms).toISOString();
@@ -51,6 +52,7 @@ test("a copy last seen on main has no minutes while nothing can have asked since
   assert.deepEqual(told({ failure: failure("fetch") }), [undefined, ["failed-fetch"]]);
   assert.deepEqual(told({ failure: failure("plays") }), [undefined, ["failed-plays"]]);
   assert.deepEqual(told({ head: null, target: null }), [undefined, ["none"]], "git could not say where it is");
+  assert.deepEqual(told({ waiting: "play-running", mainUnseen: true }), [undefined, ["play-running"]], "the fetch under the play failed");
   assert.deepEqual(told({ failure: failure("play") }), [0, ["failed-play"]], "a failure after the fetch leaves what was seen");
 });
 
@@ -63,10 +65,10 @@ test("a state file from before this has no `waiting` and reads as null; one that
   const f = fleet(NOW);
   const { waiting: _waiting, moving: _moving, ...old } = state(behind);
   f.json(f.copyStates.jobs, old);
-  assert.deepEqual(reasonOf(copyFigures("fleet-jobs", readCopyState(f.copyStates.jobs), NOW)), ["next-check"]);
-  for (const text of ["{", "null", "{}", JSON.stringify({ ...old, checkedAt: "yesterday" })]) {
+  assert.deepEqual(reasonOf(copyFigures("fleet-jobs", readCheckedState(f.copyStates.jobs), NOW)), ["next-check"]);
+  for (const text of ["{", "null", "{}", JSON.stringify({ ...old, checkedAt: "yesterday" }), JSON.stringify({ ...old, failure: undefined })]) {
     writeFileSync(f.copyStates.jobs, text);
-    assert.equal(readCopyState(f.copyStates.jobs), null, text);
+    assert.equal(readCheckedState(f.copyStates.jobs), null, text);
   }
 });
 

@@ -22,6 +22,8 @@ export type FollowState = {
   waiting?: Wait | null;
   /** A play is under way: written before it starts, and gone once the run that started it has ended. */
   moving?: boolean;
+  /** The last run left the copy alone and its fetch failed, so `target` and `behindSince` may be old. */
+  mainUnseen?: boolean;
   checkedAt: string;
 };
 
@@ -45,8 +47,15 @@ export function isFollowState(state: FollowState | null): state is FollowState {
   return isTime(checkedAt) && (behindSince === null || isTime(behindSince)) && (head === null || typeof head === "string") && (failure === null || isFailure(failure));
 }
 
-const isFailure = ({ since, step, reason }: Failure): boolean => isTime(since) && typeof step === "string" && typeof reason === "string";
+const isFailure = (failure: Failure): boolean =>
+  typeof failure === "object" && isTime(failure.since) && typeof failure.step === "string" && typeof failure.reason === "string";
 const isTime = (value: unknown): boolean => typeof value === "string" && Number.isFinite(Date.parse(value));
+
+/** `readState` for a reader that is not the updater: null unless the file is of the shape. */
+export function readCheckedState(path: string): FollowState | null {
+  const state = readState(path);
+  return isFollowState(state) ? state : null;
+}
 
 export function writeState(path: string, state: FollowState): void {
   mkdirSync(dirname(path), { recursive: true });

@@ -151,9 +151,9 @@ function waitOf({ checkedAt, waiting, moving, failure, behindSince }: FollowStat
 }
 
 /** Whole minutes behind `main`, 0 on it. Null when that cannot be told, because 0 would say the copy is up to date. */
-function minutesBehind({ head, behindSince }: FollowState, wait: CopyWait, now: number): number | null {
+function minutesBehind({ head, behindSince, mainUnseen }: FollowState, wait: CopyWait, now: number): number | null {
   if (behindSince !== null) return Math.max(0, Math.floor((now - Date.parse(behindSince)) / 60_000));
-  return head === null || MAIN_UNSEEN.includes(wait) ? null : 0;
+  return head === null || mainUnseen || MAIN_UNSEEN.includes(wait) ? null : 0;
 }
 
 /** How far behind `main` one copy of control is, and why. A copy whose state could not be read has no figure. */

@@ -12,7 +12,7 @@ export type Outcome =
   /** The copy is on `main` with its packages. `did` says what moved, or null when nothing had to. */
   | { kind: "current"; did: string | null }
   /** Left alone for now, and that is not a fault: a play or a job is running. An earlier failure stands. */
-  | { kind: "waiting"; wait: Wait; reason: string }
+  | { kind: "waiting"; wait: Wait; reason: string; mainUnseen?: boolean }
   /** Left alone because of the failure already recorded, which it is too soon to try again. */
   | { kind: "held" };
 
@@ -34,14 +34,14 @@ export function runRecorded(copy: Copy, work: (attempt: Attempt) => Outcome, { l
   try {
     const previous = readState(copy.statePath);
     let unfinishedPlayFrom = previous?.unfinishedPlayFrom ?? null;
-    const record = (failure: Failure | null, now: Pick<FollowState, "waiting" | "moving">): void =>
-      writeState(copy.statePath, { copy: copy.copy, ...whereItIs(git), failure, unfinishedPlayFrom, ...now, checkedAt: new Date().toISOString() });
-    const playStartsFrom = (commit: string): void => { unfinishedPlayFrom = commit; record(previous?.failure ?? null, { waiting: null, moving: true }); };
+    const record = (failure: Failure | null, standing: Pick<FollowState, "waiting" | "moving" | "mainUnseen">): void =>
+      writeState(copy.statePath, { copy: copy.copy, ...whereItIs(git), failure, unfinishedPlayFrom, ...standing, checkedAt: new Date().toISOString() });
+    const playStartsFrom = (commit: string): void => { unfinishedPlayFrom = commit; record(previous?.failure ?? null, { waiting: null, moving: true, mainUnseen: false }); };
 
     const result = outcomeOf(() => work({ git, gitDir, previous, playStartsFrom }));
     if (!(result instanceof StepFailure) && result.kind === "current") unfinishedPlayFrom = null;
     const failure = failureAfter(result, previous?.failure ?? null);
-    record(failure, { waiting: waitOf(result), moving: false });
+    record(failure, { ...leftAlone(result), moving: false });
     return report(copy, result, failure);
   } finally { lock.release(); }
 }
@@ -53,7 +53,10 @@ function outcomeOf(work: () => Outcome): Outcome | StepFailure {
   }
 }
 
-const waitOf = (result: Outcome | StepFailure): Wait | null => !(result instanceof StepFailure) && result.kind === "waiting" ? result.wait : null;
+function leftAlone(result: Outcome | StepFailure): { waiting: Wait | null; mainUnseen: boolean } {
+  if (result instanceof StepFailure || result.kind !== "waiting") return { waiting: null, mainUnseen: false };
+  return { waiting: result.wait, mainUnseen: result.mainUnseen ?? false };
+}
 
 function failureAfter(result: Outcome | StepFailure, before: Failure | null): Failure | null {
   if (!(result instanceof StepFailure)) return result.kind === "current" ? null : before;

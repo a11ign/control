@@ -39,12 +39,11 @@ export const follow = (options: FollowOptions): number =>
   runRecorded(options, (attempt) => followMain(options, attempt), { lockWaitSeconds: options.lockWaitSeconds });
 
 function followMain({ checkout, rename }: FollowOptions, { git, gitDir, previous }: Attempt): Outcome {
+  // A fetch that failed stamps `FETCH_HEAD` all the same, so after one the stamp says nothing.
+  const unlessWithinMs = previous?.failure?.step === "fetch" || previous?.mainUnseen ? 0 : FETCH_EVERY_MS;
   const playing = playsInFlight();
-  if (playing.length) {
-    lookAtMain(git);
-    return playIsRunning(playing);
-  }
-  fetchMain(git, { unlessWithinMs: previous?.failure?.step === "fetch" ? 0 : FETCH_EVERY_MS });
+  if (playing.length) return { ...playIsRunning(playing), mainUnseen: !sawMain(git, unlessWithinMs) };
+  fetchMain(git, { unlessWithinMs });
   const { head, target, relation } = followablePosition(git);
   const wanted = relation === "behind" ? target : head;
   const packagesAreRight = during("install", () => lockfileMark(git, wanted)) === installedMark(checkout);
@@ -66,12 +65,15 @@ function followMain({ checkout, rename }: FollowOptions, { git, gitDir, previous
   }));
 }
 
-/** A fetch moves no file, so it is safe under a play, and how far behind the copy is stays true. One that fails changes nothing: the copy is waiting either way. */
-function lookAtMain(git: Git): void {
-  try { fetchMain(git, { unlessWithinMs: FETCH_EVERY_MS }); } catch { /* the next run after the play says so, if it still fails */ }
+/** A fetch moves no file, so it is safe under a play, and how far behind the copy is stays true. One that fails is no failure: the copy is waiting either way. */
+function sawMain(git: Git, unlessWithinMs: number): boolean {
+  try {
+    fetchMain(git, { unlessWithinMs });
+    return true;
+  } catch { return false; }
 }
 
-const playIsRunning = (units: string[]): Outcome => ({ kind: "waiting", wait: "play-running", reason: `a play is running (${units.join(", ")})` });
+const playIsRunning = (units: string[]): Extract<Outcome, { kind: "waiting" }> => ({ kind: "waiting", wait: "play-running", reason: `a play is running (${units.join(", ")})` });
 
 function failedLately(previous: FollowState | null, commit: string): boolean {
   const failure = previous?.failure;

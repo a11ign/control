@@ -22,7 +22,7 @@ test("the lockfile changed: the packages are installed while the tree is still o
   assert.equal(box.packages(), lockfile(2));
   assert.equal(box.leftovers(), false, "no staging folder and a clean git status");
   const { checkedAt, ...state } = box.state();
-  assert.deepEqual(state, { copy: "control", head: next, target: next, behindSince: null, failure: null, unfinishedPlayFrom: null, waiting: null, moving: false });
+  assert.deepEqual(state, { copy: "control", head: next, target: next, behindSince: null, failure: null, unfinishedPlayFrom: null, waiting: null, moving: false, mainUnseen: false });
   assert.ok(Date.now() - Date.parse(checkedAt) < MINUTE);
   assert.equal(box.follow().status, 0);
   assert.equal(box.calls("corepack").length, 1, "the next run finds its mark and installs nothing");
@@ -139,8 +139,16 @@ test("a play is running: the tree is left alone and that is not a failure; syste
   box.git(box.checkout, "remote", "set-url", "origin", join(box.root, "nowhere"));
   box.forgetFetch();
   assert.equal(box.follow().status, 0, "a fetch that fails under a play is no failure: the copy waits either way");
-  assert.deepEqual([box.state().waiting, box.state().failure], ["play-running", null]);
+  assert.deepEqual([box.state().waiting, box.state().failure, box.state().mainUnseen], ["play-running", null, true]);
+  assert.equal(box.follow().status, 0);
+  assert.equal(box.state().mainUnseen, true, "a fetch that just failed is not read as a recent look at main");
+  box.plays({ running: "" });
+  assert.equal(box.follow().status, 1, "nor after the play: it is fetched again, and now it says so");
+  assert.equal(box.state().failure?.step, "fetch");
+  box.plays({ running: "a11y-fleet-deploy.service loaded active running x" });
   box.git(box.checkout, "remote", "set-url", "origin", box.origin);
+  assert.equal(box.follow().status, 0);
+  assert.equal(box.state().mainUnseen, false, "seen again");
   box.plays({ unreadable: true });
   assert.equal(box.follow().status, 1);
   assert.equal(box.head(), old);

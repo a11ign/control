@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { userStatePath } from "../checkout-follow/state.ts";
+import { readCheckedState, userStatePath } from "../checkout-follow/state.ts";
 import { controlPlaneTransport, loadFleetEnv } from "../fleet-jobs/route.ts";
 import type { Transport } from "../fleet-jobs/route.ts";
 import { writeJsonAtomic } from "../fleet-jobs/store.ts";
@@ -23,7 +23,6 @@ import { copyFigures, IDLE_WHILE_WAITING } from "./figures.ts";
 import type { Sample } from "./figures.ts";
 import { loadOutbox, saveOutbox, takeIn, timeIdle } from "./outbox.ts";
 import type { Outbox } from "./outbox.ts";
-import { readCopyState } from "./read.ts";
 import { REMOTE_WRITE_HEADERS, remoteWriteBody } from "./remote-write.ts";
 
 export const READ_TIMEOUT_MS = 25_000;
@@ -164,7 +163,7 @@ function ownFigures(outbox: Outbox, at: number, timed: boolean): Sample[] {
   ];
 }
 
-const cliFigures = (statePath: string, at: number): Sample[] => copyFigures("fleet-cli", readCopyState(statePath), at);
+const cliFigures = (statePath: string, at: number): Sample[] => copyFigures("fleet-cli", readCheckedState(statePath), at);
 
 /** The last attempt, and the last send the door accepted. */
 function record(path: string, at: number, sent: object | null, failures: string[]): void {
