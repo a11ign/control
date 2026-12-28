@@ -254,3 +254,10 @@ test("A11-1072: the command itself handles --record-put-back: beside another fla
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /REFUSING --record-put-back: it stands alone, and was given --apply/);
 });
+
+test("A11-1072: a box that failed is not read back even when its report line is in the log", async () => {
+  const control = plane({ log: logOf({ read: ["a11y-worker-7", "a11y-worker-9"], recapped: ["a11y-worker-7"], failed: ["a11y-worker-9"] }) });
+  const { result, out } = await flag(control);
+  assert.equal(result, 1);
+  assert.match(out, /NOT read back: a11y-worker-9: the deploy failed there/);
+});
