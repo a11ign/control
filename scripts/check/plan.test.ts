@@ -77,6 +77,7 @@ function ran(request: Request, change: Record<string, string>, reached: string[]
       if (command[0] === "git") return exec(command, cwd, options);
       commands.push(command.join(" ").replace("pnpm exec rstest ", "rstest ").replaceAll("packages/control/", "").replace(" --config scripts/rstest/rstest.config.ts", ""));
       const listing = command.includes("list");
+      if (command.includes("rstest") && cwd !== "/core") return { ok: false, output: "rstest runs in the core" };
       if (listing && reached === "fails") return { ok: false, output: "the config does not load" };
       const listed = listing && reached !== "fails" ? reached.map((file) => (file.startsWith("..") ? file : `\x1b[90mpackages/control/\x1b[39m${file}`)) : [];
       return { ok: true, output: listed.join("\n") };
