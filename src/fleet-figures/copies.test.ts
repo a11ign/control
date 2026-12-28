@@ -65,7 +65,8 @@ test("no label holds a message or a commit", () => {
 
 test("a state file from before this has no `waiting` and reads as null; one that is not a state at all gives no figure", () => {
   const f = fleet(NOW);
-  const { waiting: _waiting, moving: _moving, ...old } = state(behind);
+  // JSON leaves an undefined field out, as a file from before has none of the three.
+  const old = { ...state(behind), waiting: undefined, moving: undefined };
   f.json(f.copyStates.jobs, old);
   assert.deepEqual(reasonOf(copyFigures("fleet-jobs", readCheckedState(f.copyStates.jobs), NOW)), ["next-check"]);
   for (const text of ["{", "null", "{}", JSON.stringify({ ...old, checkedAt: "yesterday" }), JSON.stringify({ ...old, failure: undefined }),

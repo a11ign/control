@@ -6,7 +6,6 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { controlStatePath, readCheckedState } from "../checkout-follow/state.ts";
-import type { FollowState } from "../checkout-follow/state.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";

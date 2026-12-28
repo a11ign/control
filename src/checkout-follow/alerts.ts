@@ -13,7 +13,7 @@ import { SERVICE_CHECKOUT } from "../fleet-jobs/paths.ts";
 import { withoutAddresses } from "../fleet-jobs/without-addresses.ts";
 import { oneLine } from "./failure.ts";
 import { controlStatePath, isFollowState, readState, userStatePath } from "./state.ts";
-import type { Failure, FollowState } from "./state.ts";
+import type { FollowState } from "./state.ts";
 
 /** How far behind `main`, how long failing, and how long unwritten a copy may be before it is listed. */
 export const COPY_OVERDUE_MS = 24 * 3_600_000;
