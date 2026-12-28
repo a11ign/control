@@ -4,8 +4,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { harness } from "./runner.fixture.ts";
+import { flush, harness } from "./runner.fixture.ts";
 import type { CaptureResult } from "./runner.ts";
+import type { JobStateFile } from "./types.ts";
 
 const url = (name: string): string => `https://x.test/${name}`;
 const ok: CaptureResult = { status: 200, json: {} };
@@ -125,4 +126,144 @@ test("a case job's group goes on on its box after a page fault in it", async () 
   assert.deepEqual(state.dropped, []);
   assert.deepEqual(state.captures.map((c) => [c.case, c.box, c.status]), ids.map((name) => [name, "w2", name === "four" ? "done" : "failed"]));
   t.done();
+});
+
+/** The four faults that may be the page's or the box's (A11-1071). */
+const EITHERS = ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into"];
+const either = (fault = "focus-walk-deadline"): CaptureResult => ({ status: 500, json: { error: fault, fault } });
+
+test("three pages with a fault that may be the page's leave the only box in the job, and the page after them is captured", async () => {
+  for (const fault of EITHERS) {
+    const state = await answering([either(fault), either(fault), either(fault), ok]);
+    assert.deepEqual(state.dropped, [], fault);
+    assert.deepEqual(state.captures.map((c) => c.status), ["failed", "failed", "failed", "done"], fault);
+  }
+});
+
+test("such a fault neither adds to a box's row of faults nor resets it", async () => {
+  assert.deepEqual((await answering([boxFault, either(), boxFault, ok])).dropped, [], "it did not add: two box faults are two");
+  const state = await answering([boxFault, either(), boxFault, boxFault, ok]);
+  assert.match(state.dropped[0]!.reason, /3 captures in a row failed on it/);
+  assert.match(state.captures[4]!.error!, /left the fleet/);
+});
+
+/**
+ * One job on w2 and w3, its captures ended one at a time and in the order given, each with its own answer. With one pass `w2` gets the 1st, 3rd and 5th
+ * page and `w3` the others; with two each box gets every page, in order.
+ */
+async function inTurn(turns: [box: string, page: string, answer: CaptureResult][], { passes = 1, names = ["a", "b", "c", "d", "e", "f"], boxes = 2 } = {}) {
+  const open = new Map<string, { page: string; end: (answer: CaptureResult) => void }>();
+  const t = harness({ capture: (box, body) => new Promise((resolve) => open.set(box.name, { page: body.url as string, end: resolve })) });
+  const id = t.submit({ kind: "count", count: boxes }, { pages: names.map(url), passes });
+  await t.runner.tick();
+  await flush();
+  for (const [box, page, answer] of turns) {
+    const capture = open.get(box);
+    assert.equal(capture?.page, url(page), `${box} has ${page} in flight`);
+    open.delete(box);
+    capture!.end(answer);
+    await flush();
+  }
+  const state = t.state(id);
+  while (open.size) for (const [box, capture] of open) { open.delete(box); capture.end(ok); await flush(); }
+  await t.runner.settled();
+  t.done();
+  return state;
+}
+
+const droppedOf = (state: JobStateFile): string[] => state.dropped.map((d) => d.box);
+
+test("three such faults on pages another box had captured already take the box out", async () => {
+  const state = await inTurn([
+    ["w2", "a", either()], ["w3", "a", ok],
+    ["w3", "b", ok], ["w3", "c", ok],
+  ], { passes: 2, names: ["a", "b", "c", "d"] });
+  assert.deepEqual(droppedOf(state), [], "positive control: one proven fault is one");
+  const proven = await inTurn([
+    ["w3", "a", ok], ["w3", "b", ok], ["w3", "c", ok],
+    ["w2", "a", either()], ["w2", "b", either()], ["w2", "c", either()],
+  ], { passes: 2, names: ["a", "b", "c", "d"] });
+  assert.deepEqual(droppedOf(proven), ["w2"]);
+  assert.match(proven.dropped[0]!.reason, /3 captures in a row failed on it; the last: focus-walk-deadline/);
+});
+
+test("three such faults take the box out when another box captures their pages afterwards, at the third", async () => {
+  const faults: Parameters<typeof inTurn>[0] = [["w2", "a", either()], ["w2", "b", either()], ["w2", "c", either()]];
+  const opts = { passes: 2, names: ["a", "b", "c", "d"] };
+  assert.deepEqual(droppedOf(await inTurn([...faults, ["w3", "a", ok], ["w3", "b", ok]], opts)), [], "two of the three pages are proven");
+  const state = await inTurn([...faults, ["w3", "a", ok], ["w3", "b", ok], ["w3", "c", ok]], opts);
+  assert.deepEqual(droppedOf(state), ["w2"]);
+  assert.match(state.dropped[0]!.reason, /3 captures in a row failed on it/);
+});
+
+test("a success on the box clears its waiting faults", async () => {
+  const state = await inTurn([
+    ["w2", "a", either()], ["w2", "b", either()], ["w2", "c", either()], ["w2", "d", ok],
+    ["w3", "a", ok], ["w3", "b", ok], ["w3", "c", ok],
+  ], { passes: 2, names: ["a", "b", "c", "d"] });
+  assert.deepEqual(droppedOf(state), []);
+});
+
+test("a success on another page proves no waiting fault", async () => {
+  const state = await inTurn([
+    ["w2", "a", either()], ["w2", "c", either()], ["w2", "e", either()],
+    ["w3", "b", ok], ["w3", "d", ok], ["w3", "f", ok],
+  ]);
+  assert.deepEqual(droppedOf(state), []);
+});
+
+test("a fault another box had too is not proven by that box's failure", async () => {
+  const state = await inTurn([
+    ["w3", "a", either()], ["w3", "b", either()], ["w3", "c", either()],
+    ["w2", "a", either()], ["w2", "b", either()], ["w2", "c", either()],
+  ], { passes: 2, names: ["a", "b", "c", "d"] });
+  assert.deepEqual(droppedOf(state), []);
+});
+
+test("an each-box job counts a fault of a page another box captured", async () => {
+  const t = harness({ capture: async (box) => (box.name === "w2" ? either() : ok) });
+  const id = t.submit({ kind: "count", count: 2 }, { pages: ["a", "b", "c", "d"].map(url), eachBox: true });
+  await t.drain();
+  assert.deepEqual(droppedOf(t.state(id)), ["w2"]);
+  t.done();
+});
+
+test("a case job's case is its own page: another case of the same URL proves nothing", async () => {
+  const cases = ["one", "two", "three", "four", "five", "six"].map((id, i) => ({ id, group: i % 2 ? "h" : "g", url: url("same"), body: { id } }));
+  const t = harness({ capture: async (_box, body) => (["one", "three", "five"].includes(body.id as string) ? either() : ok) });
+  const id = t.submit({ kind: "count", count: 2 }, { pages: [], cases });
+  await t.drain();
+  const state = t.state(id);
+  assert.deepEqual(state.captures.filter((c) => c.status === "failed").map((c) => c.case), ["one", "three", "five"]);
+  assert.equal(new Set(state.captures.filter((c) => c.status === "failed").map((c) => c.box)).size, 1, "positive control: one box failed all three");
+  assert.deepEqual(state.dropped, []);
+  t.done();
+});
+
+test("pages another box captured prove nothing of a different page's fault", async () => {
+  const state = await inTurn([
+    ["w3", "b", ok], ["w3", "d", ok], ["w3", "f", ok],
+    ["w2", "a", either()], ["w2", "c", either()], ["w2", "e", either()],
+  ]);
+  assert.deepEqual(droppedOf(state), []);
+});
+
+test("a box's own capture of a page proves nothing of its fault on it", async () => {
+  // The same page four times on one box, as when two passes of a page come to share one.
+  const answers = [ok, either(), either(), either()];
+  let sent = 0;
+  const t = harness({ capture: async () => answers[sent++]! });
+  const id = t.submit({ kind: "count", count: 1 }, { pages: ["a", "a", "a", "a"].map(url) });
+  await t.drain();
+  assert.equal(sent, 4);
+  assert.deepEqual(t.state(id).dropped, []);
+  t.done();
+});
+
+test("a waiting fault is counted once, however many boxes capture its page afterwards", async () => {
+  const state = await inTurn([
+    ["w2", "a", either()], ["w3", "a", ok], ["w4", "a", ok],
+    ["w2", "b", either()], ["w3", "b", ok],
+  ], { passes: 3, names: ["a", "b", "c", "d"], boxes: 3 });
+  assert.deepEqual(droppedOf(state), []);
 });
