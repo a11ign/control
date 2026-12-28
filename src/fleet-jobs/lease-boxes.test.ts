@@ -89,6 +89,8 @@ const UNREAD: [string, Pick<RemoteDeps, "idleFleet" | "sweep">, string][] = [
   ["the sweep record", { ...readable, sweep: () => ({ unreadable: "the sweep record is empty" }) }, "the sweep record is empty"],
   ["a sweep that never ran", { ...readable, sweep: () => ({ missing: true as const }) }, "no sweep has run yet (a11y-fleet-sweep.timer)"],
   ["no records at all", {}, "no fleet records are configured"],
+  ["no inventory reader", { sweep: readable.sweep }, "no fleet records are configured"],
+  ["no sweep reader", { idleFleet: readable.idleFleet }, "no fleet records are configured"],
 ];
 
 for (const [what, records, why] of UNREAD) {
