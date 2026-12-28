@@ -4,6 +4,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { RECORD_PUT_BACK_COMMAND, putBackRecords, recordPutBack } from "./fleet-put-back.ts";
 import { deployDescription } from "./fleet-play-unit.ts";
 
@@ -230,4 +232,23 @@ test("A11-1072: records read but never written still name the kept record of a b
   const log = logOf({ read: ["a11y-worker-7"], recapped: ["a11y-worker-7", "a11y-worker-9"] });
   const { out } = await putBack(control, log);
   assert.equal(out.match(/Trial records kept: a11y-worker-9/g)?.length, 1, out);
+});
+
+test("A11-1072: the unit is asked for its description, and every read and write has a 60 s limit with its stderr kept", async () => {
+  const control = plane();
+  const options: unknown[] = [];
+  await observed(() => recordPutBack(["--record-put-back"], (command, given) => {
+    if (kindOf(command) !== "drift") options.push(given);
+    return control.ssh(command);
+  }, clock()));
+  assert.match(control.commands[0]!, / -p Description a11y-fleet-deploy /);
+  assert.deepEqual(options, Array(4).fill({ capture: true, timeoutMs: 60_000 }));
+});
+
+test("A11-1072: the command itself handles --record-put-back: beside another flag it is refused before anything is asked", () => {
+  const command = fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url));
+  const run = spawnSync(process.execPath, [command, "--playbook=deploy.yml", "--record-put-back", "--apply"],
+    { encoding: "utf8", timeout: 60_000, env: { ...process.env, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: command } });
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /REFUSING --record-put-back: it stands alone, and was given --apply/);
 });

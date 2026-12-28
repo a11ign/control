@@ -529,13 +529,13 @@ test("A11-1072: a play read as running past the budget still says STILL RUNNING 
 });
 
 /** `runBehindTheGates` for a put-back or a trial whose follow loses one read mid-play; returns what was written to the trial file. */
-async function droppedRun({ trial = null as Parameters<typeof runBehindTheGates>[0]["trial"], unreachable = false } = {}) {
+async function droppedRun({ trial = null as Parameters<typeof runBehindTheGates>[0]["trial"], unreachable = false, chosen = "deploy.yml" } = {}) {
   const written: string[] = [];
   const queue = [GONE, RUNNING, ENDED];
   let started: Parameters<typeof startPlaybookUnit>[0] | undefined;
   let reads = 0;
   const back = `ok: [a11y-worker-6] => { "msg": "a11y-worker-6 at abc serving aaaa (expected aaaa)" }\n${RECAP}`;
-  const result = await observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "a11y-worker-6", serialFlag: undefined,
+  const result = await observed(() => runBehindTheGates({ chosen, ref: "HEAD", limitFlag: "a11y-worker-6", serialFlag: undefined,
     allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 600_000, trial }, {
     exit, wait: async () => {},
     ssh: (command) => {
@@ -577,6 +577,9 @@ test("A11-1072: the advice to record a put-back is given for a deploy without --
     const onTrial = await droppedRun({ unreachable: true, trial });
     assert.equal(onTrial.status, 4, onTrial.out);
     assert.doesNotMatch(onTrial.out, /--record-put-back/);
+    const sleeping = await droppedRun({ unreachable: true, chosen: "sleep.yml" });
+    assert.equal(sleeping.status, 4, sleeping.out);
+    assert.doesNotMatch(sleeping.out, /--record-put-back/);
   } finally { Date.now = real; }
 });
 
@@ -589,4 +592,27 @@ test("A11-1072: a deploy's description round-trips, and any other text is refuse
     `x a11y-deploy:put-back:${STARTED}`, "a11y-deploy:put-back:2026-12-28", "a11y-deploy:put-back:2026-99-99T00:00:00.000Z"]) {
     assert.equal(parseDeployDescription(text), null, text);
   }
+});
+
+test("A11-1072: a follow read that fails for any other reason is thrown, not waited out", async () => {
+  const other = Object.assign(new Error("ssh"), { status: 1 });
+  await assert.rejects(followUnit(UNIT, 60_000, { exit, wait: async () => {}, ssh: () => { throw other; } }), other);
+});
+
+/** A put-back whose records can never be read, on a clock only `wait` moves. */
+async function unrecorded(status: number) {
+  let clock = 0;
+  const result = await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status, replaced: false, log: RECAP }, limitFlag: undefined,
+    trial: null, startedAt: STARTED }, { exit, now: () => clock, wait: async (ms) => { clock += ms; }, ssh: () => { throw dropped(); } }));
+  return { ...result, clock };
+}
+
+test("A11-1072: records left unwritten exit 1 after 2 minutes on the run's clock, and a failed play is still named as failed", async () => {
+  const failed = await unrecorded(2);
+  assert.equal(failed.status, 1, failed.out);
+  assert.equal(failed.clock, 120_000);
+  assert.match(failed.out, /FAILED \(ansible exit 2\)/);
+  const played = await unrecorded(0);
+  assert.equal(played.status, 1);
+  assert.doesNotMatch(played.out, /FAILED \(ansible|completed/);
 });

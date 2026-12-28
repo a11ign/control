@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { ControlPlaneUnread, OUTAGE_GRACE_MS, askAgain, isDroppedConnection, whySshFailed } from "./ssh-retry.ts";
 
@@ -65,4 +65,28 @@ test("A11-1072: a stretch of failures prints one line when it starts and one whe
 test("A11-1072: with no stderr the reason is the status, never the command line", () => {
   assert.equal(whySshFailed(failure({ status: 255 })), "ssh to the control plane failed (255)");
   assert.equal(whySshFailed(failure({ code: "ETIMEDOUT" })), "ssh did not answer in time");
+  assert.equal(whySshFailed(failure({ code: "ENOENT" })), "ssh to the control plane failed (ENOENT)");
+  assert.equal(whySshFailed(failure({})), "ssh to the control plane failed (no status)");
+});
+
+test("A11-1072: with no clock given, the next ask is a real 5 s later", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const real = process.stderr.write;
+  process.stderr.write = (() => true) as typeof real;
+  try {
+    let asks = 0;
+    const answer = askAgain(() => {
+      if (++asks === 1) throw DROPPED;
+      return "answer";
+    });
+    mock.timers.tick(4_999);
+    await Promise.resolve();
+    assert.equal(asks, 1);
+    mock.timers.tick(1);
+    assert.equal(await answer, "answer");
+    assert.equal(asks, 2);
+  } finally {
+    process.stderr.write = real;
+    mock.timers.reset();
+  }
 });
