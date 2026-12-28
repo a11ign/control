@@ -409,3 +409,23 @@ test("A11-1094 claims that are not a list, and boxes that are not names, are unr
     assert.equal(readAt(T0, text), "unreadable", what);
   }
 });
+
+test("A11-1094 an older end keeps the claim's own fields and takes the end's shortened expiry", () => {
+  const top = held("old", { endedAt: T0 + 1, expiresAt: T0 + 2 });
+  const file = fileOf([held("old")], top);
+  assert.equal(readAt(T0 + 1, file), "held old");
+  assert.equal(readAt(T0 + 2, file), "stale old");
+});
+
+test("A11-1094 beside a waiting claim: it is marked as waiting, and a dead run's claim keeps the boxes for the grace", () => {
+  const cp = withUnits();
+  const unit = "a11y-fleet-deploy-x1";
+  try {
+    claim(cp, { boxes: ["w3"], unit });
+    cp.unit(unit, "a".repeat(32), "active", "exited");
+    claim(cp, { holder: "w:3", waiting: true, now: T0 + 5, longestRunMs: 90_000 });
+    const [dead, waiter] = JSON.parse(cp.onDisk() as string).claims;
+    assert.deepEqual([dead.endedAt, dead.expiresAt], [T0 + 5, T0 + 5 + LOCK_GRACE_MS]);
+    assert.equal(waiter.waiting, true);
+  } finally { cp.dispose(); }
+});
