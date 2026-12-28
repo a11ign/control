@@ -351,3 +351,14 @@ test("A11-983: a partly failed trial still exits 6, the dropped box keeps its re
     assert.deepEqual(control.records().map((record) => record.box), ["w3"]);
   } finally { control.dispose(); }
 });
+
+test("A11-1094: a claim that cannot be asked releases the lease that was taken for it", async () => {
+  const control = plane();
+  try {
+    await assert.rejects(runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "w3", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
+      displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: null }, {
+      exit, ssh: control.ssh, claim: () => { throw new Error("the lock could not be asked"); },
+    }), /the lock could not be asked/);
+    assert.deepEqual([control.steps.at(-1), control.held()], ["release", {}]);
+  } finally { control.dispose(); }
+});

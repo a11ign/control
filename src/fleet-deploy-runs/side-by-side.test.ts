@@ -173,3 +173,10 @@ test("A11-1094: a whole-fleet deploy removes the finished units of earlier box d
   assert.equal(fleet.status, 0, fleet.out);
   assert.deepEqual(Object.keys(control.units()), ["a11y-fleet-deploy.service"]);
 }));
+
+test("A11-1094: a deploy of named boxes that may wait puts no waiting claim on the fleet, so other boxes still deploy", () => onControl(async (control) => {
+  const first = await control.run({ holder: "a", boxes: "w3", owner: "A11-1", waitMinutes: 5 });
+  assert.equal(first.status, 0, first.out);
+  const other = await control.run({ holder: "b", boxes: "w4", owner: "A11-2" });
+  assert.equal(other.status, 0, other.out);
+}));

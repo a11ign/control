@@ -116,3 +116,28 @@ test("A11-1094: the freeze and the sweep also wait for a deploy of named boxes",
     assert.match(text, /a11y-fleet-deploy\.service "a11y-fleet-deploy-\*\.service"/, unit);
   }
 });
+
+test("A11-1094: a wait takes the boxes once they are released; at its deadline it gives up its place in the queue", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wait-take-"));
+  try {
+    const ledger = new LeaseLedger(ledgerPathIn(dir));
+    ledger.tryTake({ id: "j", holder: "fleet-jobs:j", kind: "capture", label: "A11-930", boxes: ["w3"] });
+    let clock = Date.now();
+    let release = true;
+    const clockwork = { now: () => clock, sleep: async (ms: number) => { clock += ms; if (release) ledger.releaseAll("j"); } };
+    const wait = { id: "fleet-deploy:x", owner: "A11-1", boxes: ["w3"], ttlMs: 60_000, enqueuedAt: clock, deadline: clock + 60_000 };
+    assert.equal((await waitForDeploy(ledger, wait, clockwork)).taken, true);
+    ledger.releaseAll(wait.id);
+    release = false;
+    ledger.tryTake({ id: "j", holder: "fleet-jobs:j", kind: "capture", label: "A11-930", boxes: ["w3"] });
+    const late = { ...wait, id: "fleet-deploy:y", deadline: clock + 4000 };
+    assert.equal((await waitForDeploy(ledger, late, clockwork)).taken, false);
+    assert.ok(clock >= late.deadline);
+    ledger.releaseAll("j");
+    assert.equal(ledger.tryTake({ id: "k", holder: "fleet-jobs:k", kind: "capture", label: "A11-931", boxes: ["w3"], respectQueue: true }).taken, true, "nobody is left in the queue");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A11-1094: --off names no build, so another pin with it is refused", () => {
+  assert.match(JSON.stringify(ownNvdaRun({ owner: "A11-1", off: true, pinPath: "/nonexistent" })), /with --off/);
+});

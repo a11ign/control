@@ -89,6 +89,12 @@ test("a box name that is not one is never put on a command line", async () => {
   assert.deepEqual(s.deploys, []);
 });
 
+test("A11-1094: an ask id that is not one word is never put on a command line either", async () => {
+  const s = stand({ next: { end: { box: "w2", holder: "A11-1", ask: "a b;reboot" }, unread: null } });
+  assert.equal(await endIdle(s.deps), 1);
+  assert.deepEqual(s.deploys, []);
+});
+
 test("a play that may still be running is reported to nobody, so its box stays booked", async () => {
   for (const ran of [
     { status: null, output: STARTED },
