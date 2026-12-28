@@ -3,16 +3,21 @@
  * run from the control plane (A11-1072). One place, so the two cannot judge a box differently.
  */
 import { lastRunOf, readBackBoxes } from "./deploy-read-back.ts";
-import { retakeDriftRecord } from "./fleet-drift-refresh.ts";
+import { TrialsKeptChanging, changeTrials } from "./fleet-deploy-runs/trial-records.ts";
+import { chooseRuns, type ChosenRun } from "./fleet-deploy-runs/put-back-runs.ts";
+import { retakeDriftRecordFor } from "./fleet-drift-refresh.ts";
 import { recapBoxes, trialOutcome } from "./fleet-jobs/trial-recap.ts";
-import { isInProgress, journalCommand, parseDeployDescription, parseUnitRecord, playUnitName, unitRecordCommand } from "./fleet-play-unit.ts";
-import { afterPutBack, parseTrials, readTrialsCommand, withoutBoxes, writeTrialsCommand, type TrialRecord } from "./fleet-trials.ts";
+import { BOX_NAME, deployRunsCommand, journalCommand, playUnitName } from "./fleet-play-unit.ts";
+import { afterPutBack, deployedAndReadBack, withoutBoxes, type TrialRecord, type TrialsRead } from "./fleet-trials.ts";
 import { ControlPlaneUnread, READ_TIMEOUT_MS, askAgain, whySshFailed, type Clock } from "./ssh-retry.ts";
 
 export const RECORD_PUT_BACK_FLAG = "--record-put-back";
 export const RECORD_PUT_BACK_COMMAND = `pnpm run fleet:deploy -- ${RECORD_PUT_BACK_FLAG}`;
 
-/** What `--record-put-back` may stand beside: the flag the npm script itself adds, and pnpm's separator. */
+const LIMIT_PREFIX = "--limit=";
+const WHOLE_FLEET = "a11y_workers";
+
+/** What `--record-put-back` may stand beside: the flag the npm script itself adds, pnpm's separator, and `--limit=<boxes>`. */
 const STANDS_WITH = [RECORD_PUT_BACK_FLAG, "--playbook=deploy.yml", "--"];
 
 type Remote = (command: string, options?: { capture?: boolean; timeoutMs?: number }) => unknown;
@@ -30,12 +35,13 @@ function whyNotReadBack({ stopped, failed }: { stopped: string[]; failed: string
 
 /**
  * What to say about the boxes in the last run's recap that the deploy did not read back (A11-846), or null when it read back every one. A box named
- * here that `records` (the trial records on the control plane) holds keeps its record, and the message says so.
+ * here that `records` (the trial records on the control plane) holds keeps its record, and the message says so. With `only`, those boxes are asked
+ * about instead of the recap's, so one the run never reached is named too.
  */
-export function notReadBackMessage({ log, records }: { log: string; records: Pick<TrialRecord, "box">[] }): string | null {
+export function notReadBackMessage({ log, records, only }: { log: string; records: Pick<TrialRecord, "box">[]; only?: string[] }): string | null {
   const run = lastRunOf(log);
   const served = new Set(readBackBoxes(log));
-  const boxes = recapBoxes(run);
+  const boxes = only ?? recapBoxes(run);
   const failed = trialOutcome({ boxes, log: run }).dropped.map(({ box }) => box);
   const unread = boxes.filter((box) => failed.includes(box) || !served.has(box));
   if (unread.length === 0) return null;
@@ -46,31 +52,38 @@ export function notReadBackMessage({ log, records }: { log: string; records: Pic
   return `NOT read back: ${unread.join(", ")}: ${why}${keptNote} ${next}`;
 }
 
-/** A finished run without `--trial`: what its journal says, and when it was started. */
-export type PutBackRun = { log: string; startedAt: string };
+/** A finished run without `--trial`: what its journal says, and when it was started. `boxes` keeps the bookkeeping to those boxes. */
+export type PutBackRun = { log: string; startedAt: string; boxes?: string[] };
 
 /** `cleared` and `newer` gather across passes (a write whose answer was lost may have landed); `seen` is the last list read. */
 type Passes = { cleared: Set<string>; newer: Set<string>; seen: TrialRecord[]; sayNotReadBack: () => void };
 
 /** One reading of the records, and the write that follows from it. */
-function clearReadBack({ log, startedAt }: PutBackRun, remote: Remote, passes: Passes) {
-  const read = parseTrials(String(remote(readTrialsCommand(), { capture: true, timeoutMs: READ_TIMEOUT_MS })));
-  if ("unreadable" in read) return read;
-  // A record newer than the run is a trial booked after this put-back: the run's read-backs say nothing about it.
-  const isOlder = (record: TrialRecord) => Date.parse(record.startedAt) <= Date.parse(startedAt);
-  const readBack = afterPutBack(read.records.filter(isOlder), log).cleared;
-  for (const box of afterPutBack(read.records.filter((record) => !isOlder(record)), log).cleared) passes.newer.add(box);
-  passes.seen = read.records;
-  passes.sayNotReadBack(); // before the write, which may throw: the boxes that were missed are named either way
-  if (readBack.length > 0) {
+function clearReadBack({ log, startedAt, boxes }: PutBackRun, remote: Remote, passes: Passes): TrialsRead {
+  let attempted: string[] = [];
+  return changeTrials(remote, (records) => {
+    // Asked again only when the last write was refused: what it would have cleared was not.
+    for (const box of attempted) passes.cleared.delete(box);
+    attempted = [];
+    const asked = boxes ? records.filter((record) => boxes.includes(record.box)) : records;
+    // A record newer than the run is a trial booked after this put-back: the run's read-backs say nothing about it.
+    const isOlder = (record: TrialRecord) => Date.parse(record.startedAt) <= Date.parse(startedAt);
+    const readBack = afterPutBack(asked.filter(isOlder), log).cleared;
+    for (const box of afterPutBack(asked.filter((record) => !isOlder(record)), log).cleared) passes.newer.add(box);
+    passes.seen = records;
+    passes.sayNotReadBack(); // before the write, which may throw: the boxes that were missed are named either way
+    if (readBack.length === 0) return null;
+    // Counted before the write, which may land and lose its answer.
+    attempted = readBack.filter((box) => !passes.cleared.has(box));
     for (const box of readBack) passes.cleared.add(box);
-    remote(writeTrialsCommand(withoutBoxes(read.records, readBack)), { capture: true, timeoutMs: READ_TIMEOUT_MS });
-  }
-  return read;
+    return withoutBoxes(records, readBack);
+  }, { timeoutMs: READ_TIMEOUT_MS });
 }
 
-const notConfirmed = (why: string): string => `the trial records were NOT confirmed as written: the control plane did not answer (${why}). `
-  + `When it answers, record the put-back without deploying again: ${RECORD_PUT_BACK_COMMAND}`;
+const recordCommand = (boxes?: string[]): string => boxes ? `${RECORD_PUT_BACK_COMMAND} ${LIMIT_PREFIX}${boxes.join(",")}` : RECORD_PUT_BACK_COMMAND;
+
+const notConfirmed = (why: string, boxes?: string[]): string => `the trial records were NOT confirmed as written: the control plane did not answer (${why}). `
+  + `When it answers, record the put-back without deploying again: ${recordCommand(boxes)}`;
 
 /**
  * A DEPLOY WITHOUT --trial IS THE PUT-BACK: each box read back is on the manifest's core and its worker code, so its trial record goes. A box
@@ -80,19 +93,21 @@ const notConfirmed = (why: string): string => `the trial records were NOT confir
 export async function putBackRecords(run: PutBackRun, remote: Remote, clock: Clock = {}): Promise<boolean> {
   let said = false;
   const passes: Passes = { cleared: new Set(), newer: new Set(), seen: [], sayNotReadBack: () => {
-    const message = said ? null : notReadBackMessage({ log: run.log, records: passes.seen });
+    const message = said ? null : notReadBackMessage({ log: run.log, records: passes.seen, only: run.boxes });
     if (message) process.stderr.write(`\n  ${message}\n`);
     said ||= message !== null;
   } };
   const { cleared, newer } = passes;
-  let read: ReturnType<typeof parseTrials>;
+  let read: TrialsRead;
   try {
-    // Read, work out and write as ONE piece: writing an earlier pass's list again could undo another command's change.
+    // Read, work out and write as ONE piece: `changeTrials` writes only over what it read, so another command's change is never undone.
     read = await askAgain(() => clearReadBack(run, remote, passes), clock);
   } catch (error) {
-    if (!(error instanceof ControlPlaneUnread)) throw error;
+    if (!(error instanceof ControlPlaneUnread) && !(error instanceof TrialsKeptChanging)) throw error;
     passes.sayNotReadBack();
-    process.stderr.write(`\n  ${notConfirmed(error.message)}\n`);
+    process.stderr.write(error instanceof TrialsKeptChanging
+      ? `\n  the trial records were NOT written: ${error.message}. Record the put-back without deploying again: ${recordCommand(run.boxes)}\n`
+      : `\n  ${notConfirmed(error.message, run.boxes)}\n`);
     return false;
   }
   passes.sayNotReadBack(); // an unreadable file never reached the one above
@@ -102,22 +117,10 @@ export async function putBackRecords(run: PutBackRun, remote: Remote, clock: Clo
   if (cleared.size > 0) {
     process.stdout.write(`  trial put back: ${[...cleared].join(", ")} read back on the manifest; their trial records are cleared\n`);
   }
-  retakeDriftRecord(run.log, remote);
+  retakeDriftRecordFor(deployedAndReadBack(run.boxes ?? recapBoxes(lastRunOf(run.log)), run.log), remote);
   if (!("unreadable" in read)) return true;
   process.stderr.write(`\n  NOT clearing trial records after the put-back: ${read.unreadable}. Fix the file, then re-run.\n`);
   return false;
-}
-
-/** The finished run the control plane still holds, or why there is none to record. */
-function recordableRun(answer: string): { invocation: string; startedAt: string } | { refusal: string } {
-  const { invocation, active, sub, description } = parseUnitRecord(answer);
-  if (!active) return { refusal: "the unit's state could not be read, so there is no finished run to record. Deploy again." };
-  if (isInProgress({ active, sub })) return { refusal: "the play is still running. Run this again once it has ended." };
-  if (!/^[0-9a-f]{32}$/.test(invocation)) return { refusal: "the control plane holds no finished run of the deploy. Deploy again." };
-  const mark = parseDeployDescription(description);
-  if (mark === null) return { refusal: "the unit does not say whether its run was a trial or a put-back (it was started by an older command). Deploy again." };
-  if (mark.trial) return { refusal: "the last run was a trial, not a put-back. Deploy without --trial to put its boxes back." };
-  return { invocation, startedAt: mark.startedAt };
 }
 
 const refused = (why: string): number => {
@@ -125,29 +128,49 @@ const refused = (why: string): number => {
   return 2;
 };
 
-/** The exit status for the run the control plane holds: 0 read back, 1 not wholly, 2 refused. */
-async function recordHeldRun(remote: Remote, clock: Clock): Promise<number> {
-  const ask = (command: string) => askAgain(() => String(remote(command, { capture: true, timeoutMs: READ_TIMEOUT_MS })), clock);
-  const unit = playUnitName("deploy.yml");
-  const run = recordableRun(await ask(unitRecordCommand(unit)));
-  if ("refusal" in run) return refused(run.refusal);
+type Ask = (command: string) => Promise<string>;
+
+/** One run's bookkeeping, from its journal: 0 read back, 1 not wholly. */
+async function recordRun({ invocation, startedAt, boxes }: ChosenRun, ask: Ask, remote: Remote, clock: Clock): Promise<number> {
   // By the invocation only, never the unit's whole history: an older run's read-backs are no evidence about this one.
-  const log = await ask(journalCommand(unit, run.invocation));
+  const log = await ask(journalCommand(playUnitName("deploy.yml"), invocation));
   if (recapBoxes(lastRunOf(log)).length === 0) {
     process.stderr.write("\n  NOT recorded: the journal of that run holds no PLAY RECAP that names a box. Deploy again.\n");
     return 1;
   }
-  process.stdout.write(`  recording the put-back started ${run.startedAt}\n`);
-  const recorded = await putBackRecords({ log, startedAt: run.startedAt }, remote, clock);
-  return recorded && notReadBackMessage({ log, records: [] }) === null ? 0 : 1;
+  process.stdout.write(`  recording the put-back started ${startedAt}${boxes ? ` on ${boxes.join(", ")}` : ""}\n`);
+  const recorded = await putBackRecords({ log, startedAt, boxes }, remote, clock);
+  return recorded && notReadBackMessage({ log, records: [], only: boxes }) === null ? 0 : 1;
 }
 
-/** `--record-put-back`: the bookkeeping of the last put-back, from the control plane's own journal. It starts no play and changes no box. */
+/** The exit status for the runs the control plane holds: 0 read back, 1 not wholly, 2 refused. */
+async function recordHeldRuns(boxes: string[] | null, remote: Remote, clock: Clock): Promise<number> {
+  const ask: Ask = (command) => askAgain(() => String(remote(command, { capture: true, timeoutMs: READ_TIMEOUT_MS })), clock);
+  const boxesInJournal = async (invocation: string) => recapBoxes(lastRunOf(await ask(journalCommand(playUnitName("deploy.yml"), invocation))));
+  const chosen = await chooseRuns({ answer: await ask(deployRunsCommand()), boxes, boxesInJournal, command: recordCommand });
+  if ("refusal" in chosen) return refused(chosen.refusal);
+  let status = 0;
+  for (const run of chosen.runs) status = Math.max(status, await recordRun(run, ask, remote, clock));
+  return status;
+}
+
+/** The boxes `--limit` names, null for the whole fleet, or why the flag cannot be read. */
+function limitedBoxes(limits: string[]): { boxes: string[] | null } | { refusal: string } {
+  if (limits.length === 0) return { boxes: null };
+  const value = limits[0]!.slice(LIMIT_PREFIX.length);
+  const boxes = value.split(",");
+  if (limits.length > 1 || !boxes.every((box) => BOX_NAME.test(box))) return { refusal: `it takes one ${LIMIT_PREFIX}<box>[,<box>...], and was given ${limits.join(" ")}.` };
+  return { boxes: value === WHOLE_FLEET ? null : boxes };
+}
+
+/** `--record-put-back`: the bookkeeping of a finished put-back, from the control plane's own journal. It starts no play and changes no box. */
 export async function recordPutBack(argv: string[], remote: Remote, clock: Clock = {}): Promise<number> {
-  const others = argv.filter((arg) => !STANDS_WITH.includes(arg));
-  if (others.length > 0) return refused(`it stands alone, and was given ${others.join(" ")}.`);
+  const others = argv.filter((arg) => !STANDS_WITH.includes(arg) && !arg.startsWith(LIMIT_PREFIX));
+  if (others.length > 0) return refused(`it stands alone or beside ${LIMIT_PREFIX}, and was given ${others.join(" ")}.`);
+  const limit = limitedBoxes(argv.filter((arg) => arg.startsWith(LIMIT_PREFIX)));
+  if ("refusal" in limit) return refused(limit.refusal);
   try {
-    return await recordHeldRun(remote, clock);
+    return await recordHeldRuns(limit.boxes, remote, clock);
   } catch (error) {
     const why = error instanceof ControlPlaneUnread ? error.message : whySshFailed(error);
     process.stderr.write(`\n  NOT recorded: asking the control plane failed (${why}).\n`);

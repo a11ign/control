@@ -140,6 +140,7 @@ import { inventoryPathFor } from "./control-plane-fleet.ts";
 import { magicPacket, readWakeProof, DEFAULT_PROOF_PATH, PROOF_WINDOW_MS } from "./fleet-wake.ts";
 import { recordCaptures, DEFAULT_CAPTURES_STATE_PATH } from "./fleet-watch.ts";
 import { readFleetLock } from "./fleet-lock.ts";
+import { isDeployUnit } from "./fleet-play-unit.ts";
 import { BOX_WATCH_PATH, healthOf, recordBoxAnswers } from "./fleet-figures/box-watch.ts";
 import type { BoxHealth } from "./fleet-figures/box-watch.ts";
 import { booksBox } from "./fleet-figures/leased.ts";
@@ -373,7 +374,8 @@ const playFinished = ({ active, sub }: { active: string; sub: string; }) => acti
 /**
  * Read the play signal (#3543): the `a11y-fleet-<playbook>` units on this host, via `systemctl list-units`. Pure over
  * `run`, so a test supplies systemd's answer. The tick's own unit `a11y-fleet-auto-off.service` is running whenever
- * this runs and is not a playbook's unit, so only the units of `LAUNCHABLE_PLAYBOOK_NAMES` are counted.
+ * this runs and is not a playbook's unit, so only the units of `LAUNCHABLE_PLAYBOOK_NAMES` are counted, and every deploy's own unit (A11-1094),
+ * whose name ends in a run id.
  */
 export function readPlaysInFlight({ run = spawnSync, units = playbookUnits() }: { run?: typeof spawnSync; units?: string[]; } = {}): { reading: PlayReading; detail: string; } {
   const result = run("systemctl", ["list-units", "--all", "--type=service", "--no-pager", "--output=json", "a11y-fleet-*.service"],
@@ -390,7 +392,7 @@ export function readPlaysInFlight({ run = spawnSync, units = playbookUnits() }: 
   if (!Array.isArray(listed) || listed.some((u) => typeof u?.unit !== "string" || typeof u?.active !== "string" || typeof u?.sub !== "string")) {
     return { reading: "unreadable", detail: "systemctl list-units answered JSON without unit/active/sub on every row" };
   }
-  const running = listed.filter((u) => units.includes(u.unit) && !playFinished(u)).map((u) => u.unit);
+  const running = listed.filter((u) => (units.includes(u.unit) || isDeployUnit(u.unit)) && !playFinished(u)).map((u) => u.unit);
   return running.length ? { reading: "running", detail: running.join(", ") } : { reading: "none", detail: "" };
 }
 

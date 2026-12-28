@@ -44,12 +44,16 @@ function whySshFailed(error: unknown): string {
 
 /** A record whose reading began at or after the request: `checkedAt` is taken before the boxes are asked. */
 function retake(remote: Remote): Retaken {
+  // A11-1094: the age is judged against the FIRST request. A second put-back asking alongside joins one reading after another, and a reading that began
+  // after this one first asked has read its boxes since they were put back.
+  let firstRequestedAt = "";
   for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
     const [requestedAt = "", ...text] = String(remote(RETAKE_COMMAND, { capture: true, timeoutMs: ATTEMPT_TIMEOUT_MS })).split("\n");
     const written = text.join("\n");
     const record = parseDriftRecord(written);
     if (record === null) return { failed: "what the control plane holds is not a drift record" };
-    if (Date.parse(record.checkedAt) >= Date.parse(requestedAt)) return { record, refused: driftFrom(written) };
+    firstRequestedAt ||= requestedAt;
+    if (Date.parse(record.checkedAt) >= Date.parse(firstRequestedAt)) return { record, refused: driftFrom(written) };
   }
   return { failed: `the record is still older than the request after ${ATTEMPTS} starts` };
 }

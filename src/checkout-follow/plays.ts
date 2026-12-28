@@ -8,10 +8,13 @@ import { StepFailure } from "./failure.ts";
 export const PLAYS_THAT_HOLD_THE_CHECKOUT = ["deploy", "sleep", "provision-role", "recover", "inventory-install",
   "control-host-install", "os-rollback", "collect-logs", "patch", "freeze", "freeze-proof", "display-power"];
 
+/** A deploy of named boxes has a unit of its own (A11-1094), `a11y-fleet-deploy-<run id>`, which no list of names holds. */
+export const BOX_DEPLOY_UNITS = "a11y-fleet-deploy-*.service";
+
 /** The running plays' units, by name. `active (exited)`, which a finished play leaves behind, is not one of the states asked for. Throws when systemd cannot be asked. */
 export function playsInFlight(): string[] {
   const asked = spawnSync("systemctl", ["list-units", "--no-legend", "--plain", "--state=running,activating,deactivating,reloading",
-    ...PLAYS_THAT_HOLD_THE_CHECKOUT.map((name) => `a11y-fleet-${name}.service`)], { encoding: "utf8" });
+    ...PLAYS_THAT_HOLD_THE_CHECKOUT.map((name) => `a11y-fleet-${name}.service`), BOX_DEPLOY_UNITS], { encoding: "utf8" });
   if (asked.error || asked.status !== 0) {
     throw new StepFailure("plays", `systemd could not say whether a play is running: ${asked.error?.message ?? (asked.stderr.trim() || `systemctl exited ${asked.status}`)}`);
   }

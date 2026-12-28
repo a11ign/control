@@ -47,7 +47,8 @@ test("#5014 take: writes who, what and until when, where the timer reads it, and
     const outcome = takeFleetLock({ ...provision(), transport: cp.transport });
     assert.deepEqual(outcome, { taken: true, replacedUnreadable: false,
       lock: { operation: "provision-role.yml", holder: "agents:100", takenAt: T0, expiresAt: T0 + 4 * HOUR } });
-    assert.deepEqual(JSON.parse(cp.onDisk() as string), outcome.taken && outcome.lock);
+    assert.deepEqual(JSON.parse(cp.onDisk() as string), outcome.taken && { ...outcome.lock, claims: [outcome.lock] },
+      "the claim, and its fields at the top for a checkout on an older version");
     const reading = cp.reading(T0 + 1);
     assert.equal(reading.state, "held");
     assert.ok(cp.commands.every((command) => command.includes(CONTROL_PLANE_CHECKOUT_PATH + "/runs/fleet-lock.json")),
@@ -209,4 +210,222 @@ test("#5014 parseFleetLock: a lock with an endedAt that is not a number is unrea
   const good = { operation: "deploy.yml", holder: "h", takenAt: 1, expiresAt: 5, endedAt: 2 };
   assert.equal(parseFleetLock(JSON.stringify(good), 3).state, "held");
   assert.equal(parseFleetLock(JSON.stringify({ ...good, endedAt: "soon" }), 3).state, "unreadable");
+});
+
+// A11-1094 -- one claim per run.
+
+/** A control plane that also has a `systemctl`, which answers each unit from the file of its name. */
+function withUnits() {
+  const cp = controlPlane();
+  const bin = join(cp.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "systemctl"), `#!/bin/sh\nfor unit; do :; done\ncat "${bin}/$unit" 2>/dev/null || printf 'InvocationID=\\nActiveState=inactive\\nSubState=dead\\n'\n`, { mode: 0o755 });
+  const transport = (command: string) => execFileSync("sh", ["-c", `PATH="${bin}:$PATH"; ${cp.rewrite(command)}`], { encoding: "utf8" });
+  const unit = (name: string, invocation: string, active: string, sub: string) =>
+    writeFileSync(join(bin, name), `InvocationID=${invocation}\nActiveState=${active}\nSubState=${sub}\n`);
+  return { ...cp, transport, unit };
+}
+
+const claim = (cp: ReturnType<typeof controlPlane>, extra: Partial<Parameters<typeof takeFleetLock>[0]> = {}) =>
+  takeFleetLock({ operation: "deploy.yml", longestRunMs: HOUR, now: T0, holder: "a:1", transport: cp.transport, ...extra });
+const holders = (cp: ReturnType<typeof controlPlane>) => (JSON.parse(cp.onDisk() as string).claims as { holder: string }[]).map((entry) => entry.holder);
+
+test("A11-1094 claims: two runs on different boxes each hold one, and ending one leaves the lock held for the other, in either order", () => {
+  for (const [first, second] of [["a:1", "b:2"], ["b:2", "a:1"]] as const) {
+    const cp = controlPlane();
+    try {
+      assert.equal(claim(cp, { holder: "a:1", boxes: ["w3"] }).taken, true);
+      assert.equal(claim(cp, { holder: "b:2", boxes: ["w4"] }).taken, true, "a claim for boxes never refuses another: their leases have decided");
+      assert.deepEqual(expireFleetLock({ operation: "deploy.yml", holder: first, now: T0 + 1, transport: cp.transport }).ended, true);
+      const reading = cp.reading(T0 + 1 + LOCK_GRACE_MS);
+      assert.equal(reading.state, "held", "the other run's claim still stands after the first one's grace");
+      assert.equal(reading.state === "held" && reading.lock.holder, second);
+      const top = JSON.parse(cp.onDisk() as string);
+      assert.deepEqual([top.holder, top.endedAt, top.expiresAt], [second, undefined, T0 + HOUR], "and an older checkout reads that one");
+    } finally { cp.dispose(); }
+  }
+});
+
+test("A11-1094 claims: which refuses which", () => {
+  const cases: [string, Partial<Parameters<typeof takeFleetLock>[0]>, Partial<Parameters<typeof takeFleetLock>[0]>, boolean][] = [
+    ["a fleet run beside a claim for boxes", { boxes: ["w3"] }, {}, false],
+    ["provision beside a claim for boxes", { boxes: ["w3"] }, { operation: "provision-role.yml" }, false],
+    ["boxes beside a fleet deploy, the same operation", {}, { boxes: ["w3"] }, false],
+    ["boxes beside a waiting fleet deploy", { waiting: true }, { boxes: ["w3"] }, false],
+    ["a waiting fleet deploy beside a claim for boxes", { boxes: ["w3"] }, { waiting: true }, true],
+    ["a waiting fleet deploy beside a running provision", { operation: "provision-role.yml" }, { waiting: true }, false],
+    ["a fleet deploy beside a fleet deploy", {}, {}, true],
+  ];
+  for (const [what, standing, wanted, taken] of cases) {
+    const cp = controlPlane();
+    try {
+      assert.equal(claim(cp, standing).taken, true, what);
+      assert.equal(claim(cp, { holder: "b:2", ...wanted }).taken, taken, what);
+    } finally { cp.dispose(); }
+  }
+});
+
+test("A11-1094 claims: an ended or expired claim refuses nobody and is dropped, except beside a waiting claim, which lapses soon", () => {
+  const cp = controlPlane();
+  try {
+    claim(cp, { holder: "a:1", boxes: ["w3"] });
+    claim(cp, { holder: "gone:9", boxes: ["w5"], longestRunMs: 10 });
+    expireFleetLock({ operation: "deploy.yml", holder: "a:1", now: T0 + 1, transport: cp.transport });
+    claim(cp, { holder: "w:3", waiting: true, now: T0 + 100, longestRunMs: 90_000 });
+    assert.deepEqual(holders(cp), ["a:1", "w:3"], "the ended claim's grace still keeps the boxes if the waiter goes away");
+    assert.equal(claim(cp, { holder: "w:3", now: T0 + 200 }).taken, true, "the waiter's own claim becomes the running one");
+    assert.deepEqual(holders(cp), ["w:3"]);
+  } finally { cp.dispose(); }
+});
+
+test("A11-1094 a file in the old form reads as one fleet claim, and an older writer's end of it is read", () => {
+  const cp = controlPlane();
+  try {
+    const old = { operation: "deploy.yml", holder: "old:1", takenAt: T0, expiresAt: T0 + HOUR };
+    cp.seed(JSON.stringify(old));
+    assert.equal(claim(cp, { boxes: ["w3"] }).taken, false);
+    cp.seed(JSON.stringify({ ...old, claims: [] }));
+    assert.equal(cp.reading(T0).state, "unreadable", "no claim at all is not a lock");
+    cp.seed(JSON.stringify({ ...old, claims: [{ operation: "deploy.yml" }] }));
+    assert.equal(cp.reading(T0).state, "unreadable", "nor is a claim that is not whole");
+  } finally { cp.dispose(); }
+});
+
+test("A11-1094 an older checkout's end, which touches only the top-level fields, ends the claim they were filled from", () => {
+  const cp = controlPlane();
+  try {
+    claim(cp, { holder: "old:1" });
+    claim(cp, { holder: "w:3", waiting: true, now: T0 + 1, longestRunMs: 90_000 });
+    const file = JSON.parse(cp.onDisk() as string);
+    assert.equal(file.holder, "old:1", "the older checkout ends what it reads at the top");
+    cp.seed(JSON.stringify({ ...file, endedAt: T0 + 2, expiresAt: T0 + 2 + LOCK_GRACE_MS }));
+    const reading = cp.reading(T0 + 3);
+    assert.equal(reading.state === "held" && reading.lock.holder, "w:3", "read here");
+    assert.equal(claim(cp, { holder: "w:3", now: T0 + 100_000, boxes: ["w3"] }).taken, true, "and by the remote step: the old run refuses nobody");
+  } finally { cp.dispose(); }
+});
+
+test("A11-1094 the remote step carries no function's own text, which a loader may have written its helpers into", () => {
+  const commands: string[] = [];
+  takeFleetLock({ ...provision(), transport: (command) => { commands.push(command); return JSON.stringify({ taken: false, held: { operation: "a", holder: "b", takenAt: 1, expiresAt: 2 } }); } });
+  assert.doesNotMatch(commands[0]!, /__name|function representative/);
+});
+
+test("A11-1094 a killed command's claim counts as ended once systemd reports its unit's run over, and not before the unit started", () => {
+  const cp = withUnits();
+  const unit = "a11y-fleet-deploy-x1";
+  const fleetRun = (now: number) => claim(cp, { operation: "provision-role.yml", holder: "p:1", now });
+  try {
+    claim(cp, { boxes: ["w3"], unit });
+    assert.equal(fleetRun(T0 + 1).taken, false, "not started yet");
+    cp.unit(unit, "a".repeat(32), "active", "running");
+    assert.equal(fleetRun(T0 + 2).taken, false, "running");
+    cp.unit(unit, "a".repeat(32), "active", "exited");
+    assert.equal(fleetRun(T0 + 3).taken, true, "over");
+  } finally { cp.dispose(); }
+});
+
+test("A11-1094 an earlier run of a reused unit name is not read as the new claim's end, also after the claim is taken again", () => {
+  const cp = withUnits();
+  const unit = "a11y-fleet-deploy";
+  try {
+    cp.unit(unit, "a".repeat(32), "active", "exited");
+    claim(cp, { boxes: ["w3"], unit });
+    claim(cp, { boxes: ["w3"], unit, now: T0 + 1 });
+    assert.equal(claim(cp, { holder: "b:2", now: T0 + 2 }).taken, false);
+    cp.unit(unit, "b".repeat(32), "failed", "failed");
+    assert.equal(claim(cp, { holder: "b:2", now: T0 + 3 }).taken, true);
+  } finally { cp.dispose(); }
+});
+
+test("A11-1094 a systemd that does not answer ends no claim", () => {
+  const cp = withUnits();
+  try {
+    cp.unit("u1", "a".repeat(32), "active", "exited");
+    claim(cp, { boxes: ["w3"], unit: "u2" });
+    writeFileSync(join(cp.root, "bin/systemctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    assert.equal(claim(cp, { holder: "b:2", now: T0 + 1 }).taken, false);
+  } finally { cp.dispose(); }
+});
+
+test("A11-1094 a unit name that is not one is refused before a shell sees it", () => {
+  assert.throws(() => takeFleetLock({ ...provision(), unit: "a; reboot", transport: () => "" }), /not a unit name/);
+});
+
+const held = (holder: string, extra: Record<string, unknown> = {}) => ({ operation: "deploy.yml", holder, takenAt: T0, expiresAt: T0 + HOUR, ...extra });
+const fileOf = (claims: Record<string, unknown>[], top: Record<string, unknown> = claims[0]!) => JSON.stringify({ ...top, claims });
+const readAt = (now: number, text: string) => {
+  const reading = parseFleetLock(text, now);
+  return reading.state === "held" || reading.state === "stale" ? `${reading.state} ${reading.lock.holder}` : reading.state;
+};
+
+test("A11-1094 the claim an older checkout reads: unexpired before expired, unended before ended, then the latest to expire, in any order", () => {
+  const soon = held("soon", { expiresAt: T0 + 10 });
+  const late = held("late", { expiresAt: T0 + 20 });
+  const ended = held("ended", { expiresAt: T0 + 30, endedAt: T0 });
+  const cases: [number, Record<string, unknown>[], string][] = [
+    [T0, [soon, late], "held late"],
+    [T0, [ended, soon], "held soon"],
+    [T0 + 10, [soon, ended], "held ended"],
+    [T0 + 20, [late, ended], "held ended"],
+    [T0 + 30, [ended, late], "stale late"],
+  ];
+  for (const [now, claims, wanted] of cases) {
+    for (const ordered of [claims, [...claims].reverse()]) {
+      assert.equal(readAt(now, fileOf(ordered)), wanted, `${ordered.map((entry) => entry.holder)} at ${now - T0}`);
+    }
+  }
+});
+
+test("A11-1094 the remote step writes the top-level fields from the same claim this file would pick", () => {
+  for (const claims of [[held("soon", { expiresAt: T0 + 10 }), held("late", { expiresAt: T0 + 20 })], [held("late", { expiresAt: T0 + 20 }), held("soon", { expiresAt: T0 + 10 })]]) {
+    const cp = controlPlane();
+    try {
+      cp.seed(fileOf([...claims, held("mine", { expiresAt: T0 + 5 })]));
+      expireFleetLock({ operation: "deploy.yml", holder: "mine", now: T0, graceMs: 1, transport: cp.transport });
+      assert.equal(JSON.parse(cp.onDisk() as string).holder, "late");
+    } finally { cp.dispose(); }
+  }
+});
+
+test("A11-1094 an older end belongs only to the claim the top-level fields were filled from", () => {
+  const top = held("old", { endedAt: T0 + 1, expiresAt: T0 + 2 });
+  for (const [what, other] of [["another holder", held("b")], ["another operation", held("old", { operation: "patch.yml" })],
+    ["another take", held("old", { takenAt: T0 - 1 })]] as const) {
+    assert.equal(readAt(T0 + 5, fileOf([other], top)), `held ${other.holder}`, what);
+    const cp = controlPlane();
+    try {
+      cp.seed(fileOf([other], top));
+      assert.equal(takeFleetLock({ operation: "x", longestRunMs: 1, now: T0 + 5, holder: "n", boxes: ["w1"], transport: cp.transport }).taken, false, `${what}, over there`);
+    } finally { cp.dispose(); }
+  }
+  // A claim already ended keeps its own, longer, grace.
+  assert.equal(readAt(T0 + 5, fileOf([held("old", { endedAt: T0, expiresAt: T0 + 50 })], top)), "held old");
+});
+
+test("A11-1094 claims that are not a list, and boxes that are not names, are unreadable", () => {
+  for (const [what, text] of [["claims as text", JSON.stringify({ ...held("a"), claims: "x" })],
+    ["boxes as text", JSON.stringify(held("a", { boxes: "w3" }))], ["a box that is a number", JSON.stringify(held("a", { boxes: [3] }))]] as const) {
+    assert.equal(readAt(T0, text), "unreadable", what);
+  }
+});
+
+test("A11-1094 an older end keeps the claim's own fields and takes the end's shortened expiry", () => {
+  const top = held("old", { endedAt: T0 + 1, expiresAt: T0 + 2 });
+  const file = fileOf([held("old")], top);
+  assert.equal(readAt(T0 + 1, file), "held old");
+  assert.equal(readAt(T0 + 2, file), "stale old");
+});
+
+test("A11-1094 beside a waiting claim: it is marked as waiting, and a dead run's claim keeps the boxes for the grace", () => {
+  const cp = withUnits();
+  const unit = "a11y-fleet-deploy-x1";
+  try {
+    claim(cp, { boxes: ["w3"], unit });
+    cp.unit(unit, "a".repeat(32), "active", "exited");
+    claim(cp, { holder: "w:3", waiting: true, now: T0 + 5, longestRunMs: 90_000 });
+    const [dead, waiter] = JSON.parse(cp.onDisk() as string).claims;
+    assert.deepEqual([dead.endedAt, dead.expiresAt], [T0 + 5, T0 + 5 + LOCK_GRACE_MS]);
+    assert.equal(waiter.waiting, true);
+  } finally { cp.dispose(); }
 });
