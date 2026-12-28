@@ -63,12 +63,14 @@ test("a file the core is never laid with reaches nothing", () => {
 interface Ran {
   results: StepResult[];
   commands: string[];
+  said: string[];
 }
 
 /** `reached` is what the stand-in `rstest list` answers. */
 function ran(request: Request, change: Record<string, string>, reached: string[] | "fails" = [], env: NodeJS.ProcessEnv = {}): Ran {
   const commands: string[] = [];
   let results: StepResult[] = [];
+  const said: string[] = [];
   inTmp((checkout) => {
     repository(checkout, FILES);
     git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
@@ -82,9 +84,9 @@ function ran(request: Request, change: Record<string, string>, reached: string[]
       const listed = listing && reached !== "fails" ? reached.map((file) => (file.startsWith("..") ? file : `\x1b[90mpackages/control/\x1b[39m${file}`)) : [];
       return { ok: true, output: listed.join("\n") };
     };
-    results = runSteps(planSteps(request, { checkout, core: "/core", run, slow: { "src/slow.test.ts": 700 }, env }), () => {}, () => 0);
+    results = runSteps(planSteps(request, { checkout, core: "/core", run, slow: { "src/slow.test.ts": 700 }, env }), (line) => said.push(line), () => 0);
   });
-  return { results, commands };
+  return { results, commands, said };
 }
 
 const QUICK = 5;
@@ -166,5 +168,6 @@ test("a list that fails fails the stage, and only test files of the package are 
   const read = ran({ changed: true }, change, ["src/walk.test.ts", "src/note.md", "../outside/x.test.ts"]);
   assert.equal(read.commands.at(-1), "rstest run --include src/walk.test.ts");
   const failed = ran({ changed: true }, change, "fails");
+  assert.ok(failed.said.some((line) => line.startsWith("could not list the tests the change reaches:\n")), failed.said.join("\n"));
   assert.deepEqual(failed.results.at(-1)!.passed, false);
 });
