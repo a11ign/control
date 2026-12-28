@@ -18,7 +18,8 @@ import type { LeaseLedger, Took } from "./ledger.ts";
 import { LEASE_GRACE_MS } from "./types.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { CONTROL_TSX_LOADER } from "../fleet-jobs/paths.ts";
-import { parseTrials, readTrialsCommand, withTrials, withoutBoxes, writeTrialsCommand } from "../fleet-trials.ts";
+import { TrialsKeptChanging, changeTrials } from "../fleet-deploy-runs/trial-records.ts";
+import { withTrials, withoutBoxes } from "../fleet-trials.ts";
 import type { TrialRecord } from "../fleet-trials.ts";
 
 const HOLDER_PREFIX = "fleet-deploy:";
@@ -103,16 +104,16 @@ function takeOverSsh(take: DeployTake, remote: Transport): string | null {
   }
 }
 
-function readRecords(remote: Transport): TrialRecord[] {
-  const read = parseTrials(String(remote(readTrialsCommand(), { capture: true })));
+/** `changeTrials`, where a file that cannot be read is an error: a booking never writes over one. */
+function changeRecords(remote: Transport, change: (records: TrialRecord[]) => TrialRecord[]): void {
+  const read = changeTrials(remote, change);
   if ("unreadable" in read) throw new Error(`${read.unreadable}. Fix the file, then re-run`);
-  return read.records;
 }
 
 /** The records of `boxes` as `previous` had them, every other box's as it stands now. */
 function restoreRecords(previous: TrialRecord[], boxes: string[], remote: Transport): void {
   const before = previous.filter((record) => boxes.includes(record.box));
-  remote(writeTrialsCommand(withTrials(withoutBoxes(readRecords(remote), boxes), before)));
+  changeRecords(remote, (records) => withTrials(withoutBoxes(records, boxes), before));
 }
 
 /** The lease, then the records: one per box the trial names, written before the play so that a dead operator still leaves them. */
@@ -128,10 +129,13 @@ export function bookTrialBoxes({ take, records, remote }: { take: DeployTake; re
     releaseDeployLease(take.id, remote);
   };
   try {
-    previous = readRecords(remote);
-    remote(writeTrialsCommand(withTrials(previous, records)));
+    changeRecords(remote, (standing) => {
+      previous = standing;
+      return withTrials(standing, records);
+    });
   } catch (cause) {
-    // A write whose answer was lost may have landed.
+    // A write whose answer was lost may have landed; one that was refused every time did not, so there is nothing to put back.
+    if (cause instanceof TrialsKeptChanging) previous = null;
     undo();
     return { ok: false, status: 1, message: `the trial of ${take.boxes.join(", ")} could not be recorded: ${why(cause)}. Nothing was started.` };
   }

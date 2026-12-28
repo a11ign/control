@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { retakeDriftRecord } from "./fleet-drift-refresh.ts";
+import { retakeDriftRecord, retakeDriftRecordFor } from "./fleet-drift-refresh.ts";
 
 const ASKED = "2026-12-23T03:35:00.000Z";
 const LATER = "2026-12-23T03:35:09.000Z";
@@ -117,4 +117,25 @@ test("A11-951: a difference in a field this checkout does not know is what the j
   const { out } = retaken([record({ differences: [difference("a11y-worker-14", { field: "Firmware" })] })]);
   assert.match(out, /STILL OFF THE MANIFEST, jobs will be refused there: a11y-worker-14 off the manifest: Firmware is 2025\.1, the manifest wants 2026\.3\n/);
   assert.doesNotMatch(out, /a11y-worker-14 on the manifest/);
+});
+
+test("A11-1094: two put-backs asking together: the second reading is judged against the FIRST request, not its own", () => {
+  const answers = ["2026-12-28T12:00:10.000Z\n2026-12-28T12:00:00.000Z", "2026-12-28T12:03:00.000Z\n2026-12-28T12:02:00.000Z"];
+  let asked = 0;
+  const out: string[] = [];
+  const real = { out: process.stdout.write, err: process.stderr.write };
+  const keep = ((chunk: unknown) => { out.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  process.stdout.write = keep;
+  process.stderr.write = keep;
+  try {
+    retakeDriftRecordFor(["a11y-worker-7"], () => {
+      const [requested, checkedAt] = answers[asked++]!.split("\n");
+      return `${requested}\n${JSON.stringify({ checkedAt, differences: [], unreachable: [], unreadable: null, parked: [], skipped: {}, asked: [] })}`;
+    });
+  } finally {
+    process.stdout.write = real.out;
+    process.stderr.write = real.err;
+  }
+  assert.equal(asked, 2);
+  assert.match(out.join(""), /drift record re-taken at 2026-12-28T12:02:00\.000Z/);
 });

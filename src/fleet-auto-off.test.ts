@@ -1732,3 +1732,10 @@ test("A11-1061: the watch counts a box as expected on unless this switched it of
   assert.equal(await quietSince(true, true), 1);
   assert.equal(await quietSince(true, false), 5000);
 });
+
+test("A11-1094 readPlaysInFlight: a box deploy's own unit is a play, beside the named ones", () => {
+  const says = (sub: string) => readPlaysInFlight({ run: (() => ({ status: 0,
+    stdout: JSON.stringify([{ unit: "a11y-fleet-deploy-lz3k-41.service", active: "active", sub }]) })) as never }).reading;
+  assert.equal(says("running"), "running");
+  assert.equal(says("exited"), "none");
+});

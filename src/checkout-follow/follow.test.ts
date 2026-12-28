@@ -156,7 +156,7 @@ test("a play is running: the tree is left alone and that is not a failure; syste
   assert.equal(box.state().waiting, null);
   const asked = box.calls("systemctl")[0]!;
   assert.match(asked, /--state=running,activating,deactivating,reloading /, "a finished play is `active (exited)`, which is not in flight");
-  assert.deepEqual(asked.split(" ").filter((word) => word.endsWith(".service")), LAUNCHABLE_PLAYBOOK_NAMES.map((name) => `a11y-fleet-${name}.service`),
+  assert.deepEqual(asked.split(" ").filter((word) => word.endsWith(".service")), [...LAUNCHABLE_PLAYBOOK_NAMES.map((name) => `a11y-fleet-${name}.service`), "a11y-fleet-deploy-*.service"],
     "by the unit names the launcher gives them: systemd says nothing about a name it does not know");
 }));
 

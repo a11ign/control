@@ -20,19 +20,48 @@ const IN_PROGRESS_ACTIVE_STATES = ["activating", "deactivating", "reloading"];
 
 export type UnitState = { invocation: string; active: string; sub: string; status: string; since: string };
 
-/** What a `deploy.yml` run was, written on its unit (A11-1072): a trial's boxes are read back as a put-back's are, so the journal cannot say. */
-export type DeployMark = { trial: boolean; startedAt: string };
+/**
+ * What a `deploy.yml` run was, written on its unit (A11-1072): a trial's boxes are read back as a put-back's are, so the journal cannot say.
+ * `boxes` (A11-1094) is what it was limited to; a run without them was for the whole fleet, or was started by a command that did not write them.
+ */
+export type DeployMark = { trial: boolean; startedAt: string; boxes?: string[] };
 
-const DEPLOY_DESCRIPTION = /^a11y-deploy:(put-back|trial):(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/;
+const DEPLOY_DESCRIPTION = /^a11y-deploy:(put-back|trial):(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)(?::([\w.-]+(?:,[\w.-]+)*))?$/;
+export const BOX_NAME = /^[\w.-]+$/;
 
 /** No spaces or quotes, so it is safe in the shell command that starts the unit. */
-export function deployDescription({ trial, startedAt }: DeployMark): string {
-  return `a11y-deploy:${trial ? "trial" : "put-back"}:${startedAt}`;
+export function deployDescription({ trial, startedAt, boxes }: DeployMark): string {
+  const unsafe = (boxes ?? []).filter((box) => !BOX_NAME.test(box));
+  if (unsafe.length) throw new Error(`not a box name: ${unsafe.join(" ")}`);
+  return `a11y-deploy:${trial ? "trial" : "put-back"}:${startedAt}${boxes?.length ? `:${boxes.join(",")}` : ""}`;
 }
 
 export function parseDeployDescription(text: string): DeployMark | null {
   const match = DEPLOY_DESCRIPTION.exec(text);
-  return match && !Number.isNaN(Date.parse(match[2]!)) ? { trial: match[1] === "trial", startedAt: match[2]! } : null;
+  if (!match || Number.isNaN(Date.parse(match[2]!))) return null;
+  return { trial: match[1] === "trial", startedAt: match[2]!, ...(match[3] ? { boxes: match[3].split(",") } : {}) };
+}
+
+const DEPLOY_UNIT = playUnitName("deploy.yml");
+const RUN_ID = /^[a-z0-9-]+$/;
+const DEPLOY_UNIT_NAME = /^a11y-fleet-deploy(-[a-z0-9-]+)?(\.service)?$/;
+
+/** The unit of one deploy of named boxes (A11-1094): its own, so that it starts beside another's. */
+export function boxDeployUnit(runId: string): string {
+  if (!RUN_ID.test(runId)) throw new Error(`not a run id for a unit name: ${runId}`);
+  return `${DEPLOY_UNIT}-${runId}`;
+}
+
+/** Whether a unit is a deploy's: the one of the whole fleet, or one of named boxes. */
+export const isDeployUnit = (unit: string): boolean => DEPLOY_UNIT_NAME.test(unit);
+
+/** The record of every deploy run systemd still holds, one block each. The named unit always answers, so no block at all is a failed read. */
+export function deployRunsCommand(): string {
+  return unitRecordCommand(`${DEPLOY_UNIT} '${DEPLOY_UNIT}-*.service'`);
+}
+
+export function parseDeployRuns(text: string): (UnitState & { description: string })[] {
+  return text.split(/\n\s*\n/).filter((block) => block.trim() !== "").map(parseUnitRecord);
 }
 
 export function playUnitName(chosen: string): string {

@@ -594,8 +594,8 @@ test("#5030 1: a wake that left a box ready writes a `wake` lock that runs to no
     const plane = controlPlane();
     try {
       const { lines } = keepOn(plane, [{ name: "w1", state }, { name: "w2", state: "no-answer" }]);
-      assert.deepEqual(writtenLock(plane),
-        { operation: WAKE_LOCK_OPERATION, holder: "laptop:7", takenAt: LOCK_NOW, expiresAt: LOCK_NOW + LOCK_GRACE_MS }, state);
+      const claim = { operation: WAKE_LOCK_OPERATION, holder: "laptop:7", takenAt: LOCK_NOW, expiresAt: LOCK_NOW + LOCK_GRACE_MS };
+      assert.deepEqual(writtenLock(plane), { ...claim, claims: [claim] }, state);
       assert.equal(WAKE_LOCK_OPERATION, "wake");
       assert.match(lines.join("\n"), /fleet lock taken for the boxes woken/);
     } finally { plane.dispose(); }
