@@ -20,7 +20,7 @@ export type PlayedCopy = Copy & {
   playArgs: string[];
 };
 
-/** Above the job service's own 660 s stop limit, twice over. */
+/** Above the job service's own 880 s stop limit, twice over. */
 const PLAY_TIMEOUT_MS = 30 * 60_000;
 /** A version whose play failed, with the link back on the one before, is tried again after this long. A new commit is tried at once. */
 const RETRY_AFTER_MS = 60 * 60_000;

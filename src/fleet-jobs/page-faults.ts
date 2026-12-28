@@ -15,6 +15,17 @@ export const PAGE_FAULT = {
 } as const;
 
 /**
+ * The worker's codes that may be the page's or the box's (A11-1071): the answer alone does not say which. The runner counts one against a box only when
+ * another box captured the same page. Also held to the worker's codes by `scripts/page-fault-codes.test.ts`.
+ */
+export const EITHERS_FAULT = {
+  FOCUS_WALK_DEADLINE: "focus-walk-deadline",
+  PAGE_NOT_CALMED: "page-not-calmed",
+  BROWSE_MODE_NOT_PROVEN: "browse-mode-not-proven",
+  PAGE_TYPED_INTO: "page-typed-into",
+} as const;
+
+/**
  * A 5xx the runner hands to another box (A11-910): a window that is not the page's was in front, which another box may not have. Also held to the worker's
  * codes by `scripts/page-fault-codes.test.ts`.
  */
@@ -62,6 +73,9 @@ export function causedByPage(body: unknown): boolean {
   if (fault === PAGE_FAULT.RENDERER_OVER_LIMIT) return measuredOverLimit(diagnostics);
   return ALWAYS_THE_PAGES.includes(fault);
 }
+
+/** Whether this answer body reports a fault that may be the page's or the box's. PURE. */
+export const mayBeThePages = (body: unknown): boolean => Object.values<unknown>(EITHERS_FAULT).includes(fieldsOf(body).fault);
 
 /** Whether this answer body says a window that is not the page's was in front. PURE. */
 export const metForeignWindow = (body: unknown): boolean => fieldsOf(body).fault === HANDED_ON_FAULT.FOREIGN_WINDOW;

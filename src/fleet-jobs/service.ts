@@ -27,7 +27,7 @@ import { renewUnfinished, renewingWhile } from "./drain.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerDirFromEnv, ledgerPathIn } from "../fleet-leases/paths.ts";
 import { storeDirFromEnv } from "./paths.ts";
-import { Runner } from "./runner.ts";
+import { CAPTURE_LIMIT_MS, Runner } from "./runner.ts";
 import type { RunnerDeps } from "./runner.ts";
 import { JobStore, writeJsonAtomic } from "./store.ts";
 import type { PinsReading } from "./manifest.ts";
@@ -56,6 +56,10 @@ export function readPins(): PinsReading {
   } catch (error) { return { unreadable: (error as Error).message }; }
 }
 
+/** One capture on one box, given up at `CAPTURE_LIMIT_MS` and not at the capture client's own shorter default. */
+export const captureOn = (send: typeof captureTolerantly): RunnerDeps["capture"] =>
+  (box, body) => send({ worker: box.url, body, timeoutMs: CAPTURE_LIMIT_MS });
+
 /** The real dependencies: the lease ledger, the drift record, the control plane's inventory, the pinned capture client, and each worker's `/health`. */
 export function realDeps(store: JobStore, log: (line: string) => void): RunnerDeps {
   return {
@@ -65,7 +69,7 @@ export function realDeps(store: JobStore, log: (line: string) => void): RunnerDe
     driftFields: driftFieldsReader(),
     trials: () => readTrialsHere(),
     boxes: inventoryResolver({ log }),
-    capture: (box, body) => captureTolerantly({ worker: box.url, body }),
+    capture: captureOn(captureTolerantly),
     health: async (box) => (await requestJson(`${box.url}/health`, { timeoutMs: 12_000 })).json ?? null,
     pins: readPins,
     readFacts: factsReader({ log }),

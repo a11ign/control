@@ -22,10 +22,10 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/r
 # THE LOADER IS A HOST FACT, NAMED BY ABSOLUTE PATH (#4292, #4341): `/usr/bin/node` strips types only from 24, and a bare `--import tsx` does not resolve beside a raw checkout.
 # `fleet-jobs-install.yml` runs the loader before it installs this unit, so a plane without it fails there and not as a service that never starts.
 ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/fleet-jobs/src/fleet-jobs/service.ts
-# ON STOP the service stops dispatching and waits for the captures in flight, which the worker's own 600 s limit bounds. The job is left running in the store and the next start
-# resumes it. `TimeoutStopSec` is above that limit, or systemd would kill a capture it was waiting for.
+# ON STOP the service stops dispatching and waits for the captures in flight, which its own 820 s limit on one capture bounds (`CAPTURE_LIMIT_MS`, above the 780 s a
+# worker may take). The job is left running in the store and the next start resumes it. `TimeoutStopSec` is above that limit, or systemd would kill a capture it was waiting for.
 KillSignal=SIGTERM
-TimeoutStopSec=660
+TimeoutStopSec=880
 
 [Install]
 WantedBy=multi-user.target
