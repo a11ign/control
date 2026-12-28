@@ -52,7 +52,7 @@ jobs:
   # IT RUNS IN SHARDS (A11-1085), one runner each: `scripts/check/shard.ts` says which files each takes and fails one that ran no test. The matrix is the only place the
   # count is written, and `needs.suite.result` is `success` only when every shard's is. `fail-fast: false`, so one red shard does not cancel what the others would have said.
   # THREE, AS MEASURED (2026-12-28): as one job the suite took 14 m 40 s. With four shards it ended 5 m 40 s after the first one started (run 52247592240), inside the 8 minutes
-  # asked for with room to spare, so a fourth runner on every run buys little: it goes back to four if three take over 6 m 30 s.
+  # asked for with room to spare, so a fourth runner on every run buys little: three stay while they end inside those 8 minutes, and four are used if they do not.
   checks:
     runs-on: ubuntu-latest
     steps:
