@@ -85,6 +85,7 @@ esac`);
     folder: (commitId: string) => join(versions, "versions", commitId),
     folders: () => readdirSync(join(versions, "versions"), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(),
     unit: () => readFileSync(join(units, UNIT), "utf8"),
+    unitIsInstalled: () => { cpSync(join(origin, "ansible/files", UNIT), join(units, UNIT)); chmodSync(join(units, UNIT), 0o644); },
     beat: () => JSON.parse(readFileSync(join(store, "service.json"), "utf8")) as { commit: string },
     saysItRuns: (commitId: string) => writeFileSync(join(store, "service.json"), JSON.stringify({ commit: commitId, startedAt: "2026-01-01T00:00:00.000Z", heartbeatAt: new Date().toISOString() })),
     systemctl: (verb: string) => (existsSync(at("systemctl")) ? readFileSync(at("systemctl"), "utf8") : "").split("\n").filter((line) => line.split(" ")[0] === verb).length,
@@ -124,6 +125,8 @@ test("the first run turns the checkout into a link, restarts the service once, a
 test("a first move restarts the service even when the commit it says it runs is the one put in place", { skip }, () => onHost((host) => {
   const old = host.oldCheckout();
   host.saysItRuns(old);
+  // Installed and unchanged too, so that only the move asks for the restart.
+  host.unitIsInstalled();
   const run = host.play();
   assert.equal(run.status, 0, run.output);
   assert.equal(host.systemctl("restart"), 1, "it runs from the folder that was renamed");
