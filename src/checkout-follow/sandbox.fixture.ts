@@ -6,12 +6,19 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandboxGitEnv } from "./git-safe-env.ts";
 import type { FollowState } from "./state.ts";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+/** The packages a copy of this source imports from: this repository's own, or those of the core that lays this package, which has them higher up. */
+export const MODULES = (() => {
+  for (let dir = ROOT; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, "node_modules/@a11ign/screenreader-fleet")) || dirname(dir) === dir) return join(dir, "node_modules");
+  }
+})();
 export const lockfile = (version: number): string => `lockfileVersion: '9.0'\n# packages ${version}\n`;
 
 export type Sandbox = ReturnType<typeof makeSandbox>;
@@ -62,7 +69,9 @@ export function makeSandbox() {
   havePackages(1);
   installs(); plays(); playbook();
 
-  const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: at("home"), A11Y_CHECKOUT_FOLLOW_DIR: stateDir };
+  const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: at("home"), A11Y_CHECKOUT_FOLLOW_DIR: stateDir,
+    // The jobs copy reads the job store: never this host's own.
+    A11Y_FLEET_JOBS_DIR: at("store") };
   const FOLLOW = [join(checkout, "src/checkout-follow/follow.ts")];
   return {
     root, origin, checkout, commit, git, program, installs, plays, playbook, havePackages, env,
@@ -90,7 +99,7 @@ export async function inSandbox(body: (sandbox: Sandbox) => void | Promise<void>
 
 /** Run `work` with the sandbox's PATH, HOME and state folder as this process's own, for what is called and not started. */
 export function withEnvOf<T>(sandbox: Sandbox, work: () => T): T {
-  const names = ["PATH", "HOME", "A11Y_CHECKOUT_FOLLOW_DIR"] as const;
+  const names = ["PATH", "HOME", "A11Y_CHECKOUT_FOLLOW_DIR", "A11Y_FLEET_JOBS_DIR"] as const;
   const before = names.map((name) => process.env[name]);
   for (const name of names) process.env[name] = sandbox.env[name];
   try { return work(); } finally {

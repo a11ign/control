@@ -286,6 +286,8 @@ export class Runner {
     const gaveUp = this.takeGivenUp(id, planned);
     const holdBack = wantedAfter(request, [...planned, ...gaveUp.map((g) => g.box)]).count > 0;
     const readings = await this.readingsAtStart(request, boxes);
+    // A stop came while the boxes woke: this service starts no job, and the next one takes it from the queue (A11-1068).
+    if (this.stopping) return this.letGo(id);
     const state: JobStateFile = {
       version: request.version, state: "running", boxes: planned, readings: { ...readings, ...Object.fromEntries(dropped.map((b) => [b.name, null])) },
       dropped: [...dropped.map((b) => ({ box: b.name, reason: b.reason })), ...gaveUp], notes, captures: planOf(request, planned, holdBack), startedAt: this.iso(),
@@ -1086,7 +1088,12 @@ export class Runner {
   private async captureOne(run: Run, name: string, entry: CaptureEntry): Promise<void> {
     if (isFactsJob(run.request)) return this.readOne(run, name, entry);
     const box = run.boxes.get(name)!;
-    if (entry.note === RE_CAPTURED && !(await this.waitIdle(box, run.id))) entry.note = `${RE_CAPTURED}; the box still reported busy after ${Math.round(this.d.busyWaitMs / 1000)}s, so the capture was sent anyway`;
+    if (entry.note === RE_CAPTURED) {
+      const idle = await this.waitIdle(box, run.id);
+      // A stop ends that wait, and a stopping service sends nothing: the next one takes this capture again.
+      if (this.stopping) return;
+      if (!idle) entry.note = `${RE_CAPTURED}; the box still reported busy after ${Math.round(this.d.busyWaitMs / 1000)}s, so the capture was sent anyway`;
+    }
     const { status, capture, rejection } = await this.send(box, this.bodyFor(run, entry));
     const outcome = outcomeOf(status, rejection, capture);
     if (outcome === "refused" || outcome === "timed-out" || (outcome === "foreign-window" && !handedOnForWindow(entry))) {

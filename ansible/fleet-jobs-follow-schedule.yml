@@ -1,9 +1,9 @@
 ---
-# Install the timer that keeps the job service's checkout on `main`, on the control plane (A11-839).
+# Install the timer that keeps the job service on `main`, on the control plane (A11-839).
 #
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-jobs-follow-schedule.yml
 #
-# The timer fires every 15 minutes; `src/checkout-follow/jobs-copy.ts` runs `fleet-jobs-install.yml` when `/root/fleet-jobs` is behind and no job is queued or running,
+# The timer fires every 5 minutes; `src/checkout-follow/jobs-copy.ts` runs `fleet-jobs-install.yml` when `/root/fleet-jobs` is behind, while jobs run too,
 # and writes `/var/lib/a11y-checkout-follow/fleet-jobs.json`. The shape is `fleet-sweep-schedule.yml`'s: copy the pair, reload only on a change, enable, read back.
 - name: The control plane must be in the inventory before anything claims to have run
   hosts: localhost

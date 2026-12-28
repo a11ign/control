@@ -10,20 +10,23 @@
 # on any box -- it sends the workers' own `/capture` -- so the fleet stays frozen (A11-205). The CLI reaches it over this play's host, the control plane, by the ssh every
 # control command already uses: there is no port (ADR `A11-243-adr-0001`).
 #
-# ## Its own checkout, and why
+# ## Its own copy of control, and why (A11-1068, docs/control-copies.md)
 #
 # The service runs from `/root/fleet-jobs`, NOT `/root/control`. `a11y-fleet-auto-off.service` moves `/root/control` to `main` before every tick, and a long-lived process must
-# not have its tree moved under it. A separate checkout also lets a BRANCH be proven on the plane before it merges (`-e fleet_jobs_ref=<branch>`) without putting `/root/control` off
-# `main`, which the auto-off guard refuses as `stale-checkout`. The checkout moves here and nowhere else, and the service is restarted only when the ref or the unit text moved.
+# not have its tree moved under it. `/root/fleet-jobs` is a link to the version in use, one folder per commit in `/root/fleet-jobs-versions`. A move builds the new commit in
+# its own folder, proves it there (`service.ts --check` reads every unfinished job), renames the link onto it and restarts the service, while jobs run: the old service
+# stops sending captures, keeps the ones under way and their boxes' leases, and the new one resumes the same jobs. It also lets a BRANCH be proven on the plane before it
+# merges (`-e fleet_jobs_ref=<branch>`) without putting `/root/control` off `main`, which the auto-off guard refuses as `stale-checkout`.
 # After a merge, `pnpm run fleet:jobs-install` with the default ref puts the service back on `main`.
 #
-# ## Read back
+# ## Read back, and the way back
 #
-# The play does not stop at "started": it reads the unit's SubState, then the service's own heartbeat (`service.json`), and requires the heartbeat to be fresh and to name the commit
-# of the checkout this play just put in place. A unit that is running the OLD tree, or running and not looping, fails here and not at the first job.
+# The play does not stop at "restarted": it reads the unit's SubState, then the service's own heartbeat (`service.json`), and requires the heartbeat to be fresh, to name the
+# commit of the folder the link names and, after a restart, to be from a process started since. When that fails the link goes back to the version before, the service is
+# restarted on it, and the play fails naming both commits.
 #
 # Modelled on `auto-off-schedule.yml` (the require-inventory precondition on localhost, "install, reload only if changed, enable and start, read back") and
-# `control-host-install.yml` (the checkout, the pnpm the manifest pins, the lockfile install).
+# `fleet-cli-agents-install.yml` (the version folders).
 - name: The control plane must be in the inventory before anything claims to have run
   # `ansible-playbook` prints `skipping: no hosts matched` and exits 0 on zero hosts (#1980), so this precondition runs on localhost first.
   hosts: localhost
@@ -45,142 +48,370 @@
     fleet_jobs_ref: main
     fleet_jobs_repo_url: https://github.com/a11ign/control.git
     fleet_jobs_checkout: /root/fleet-jobs
+    fleet_jobs_versions: "{{ fleet_jobs_checkout }}-versions"
     fleet_jobs_store: /var/lib/a11y-fleet-jobs
     # The `tsx` the control plane's TypeScript runs under (#4292, #4341), the same install `control-host-install.yml` asserts and the unit names.
     control_tsx_loader: /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs
+    control_node: /usr/bin/node
     control_corepack: /usr/bin/corepack
     fleet_jobs_units:
       - a11y-fleet-jobs.service
+    # How often, and how far apart, the restarted service is asked for its state.
+    fleet_jobs_retries: 20
+    fleet_jobs_delay: 3
 
   tasks:
-    - name: The service's own checkout is on the plane, at the ref asked for
-      ansible.builtin.git:
-        repo: "{{ fleet_jobs_repo_url }}"
-        dest: "{{ fleet_jobs_checkout }}"
-        version: "{{ fleet_jobs_ref }}"
-        update: true
-      register: fleet_jobs_checkout_state
+    - name: What is at the service's path
+      ansible.builtin.stat:
+        path: "{{ fleet_jobs_checkout }}"
+      register: fleet_jobs_found
 
-    - name: Read the pnpm version that checkout's package.json pins
-      ansible.builtin.slurp:
-        path: "{{ fleet_jobs_checkout }}/package.json"
-      register: fleet_jobs_manifest
-
-    - name: The pin must be one exact pnpm version
+    # A real folder there is the checkout from before versions had folders.
+    - name: Say whether this run makes the first move
       ansible.builtin.set_fact:
-        fleet_jobs_pnpm_pin: "{{ (fleet_jobs_manifest.content | b64decode | from_json).packageManager | default('', true) }}"
+        fleet_jobs_first_move: "{{ fleet_jobs_found.stat.isdir | default(false) }}"
 
-    - name: Refuse a manifest that pins no exact pnpm, rather than install whichever is newest
-      ansible.builtin.assert:
-        that: fleet_jobs_pnpm_pin is match('^pnpm@[0-9]+[.][0-9]+[.][0-9]+$')
-        fail_msg: >-
-          {{ fleet_jobs_checkout }}/package.json has packageManager "{{ fleet_jobs_pnpm_pin }}", which is not an exact pnpm version (`pnpm@X.Y.Z`). Nothing has been installed.
-        success_msg: "the checkout pins {{ fleet_jobs_pnpm_pin }}"
+    - name: A checkout that is still a real folder is control's
+      when: fleet_jobs_first_move
+      block:
+        - name: Read its origin
+          ansible.builtin.command:
+            argv: [git, -C, "{{ fleet_jobs_checkout }}", remote, get-url, origin]
+          register: fleet_jobs_origin
+          changed_when: false
 
-    - name: Enable corepack, then activate the pnpm the checkout pins
+        - name: Refuse a directory whose origin is not control, rather than move someone else's checkout
+          ansible.builtin.assert:
+            that: fleet_jobs_origin.stdout | trim == fleet_jobs_repo_url
+            fail_msg: "{{ fleet_jobs_checkout }} has origin {{ fleet_jobs_origin.stdout | trim }}, not {{ fleet_jobs_repo_url }}. Nothing was moved."
+
+    # The updater runs the play from a folder inside the checkout it moves. Ansible starts every command in the play's own folder, so renaming that checkout would fail
+    # every task after it. A copy of the play outside it does the move, and this run ends there.
+    - name: Move a checkout that this play was started inside, from outside it
+      when:
+        - fleet_jobs_first_move
+        - (playbook_dir | realpath).startswith((fleet_jobs_checkout | realpath) ~ '/')
+      block:
+        # Pipelined: otherwise Ansible removes the task's temporary folder with one more command, started in a folder that is no longer there.
+        - name: Run a copy of this play from outside the checkout
+          vars:
+            ansible_pipelining: true
+          ansible.builtin.shell:
+            cmd: |
+              set -eu
+              out=$(mktemp -d)
+              trap 'rm -rf "${out:?}"' EXIT
+              cp -R "$FROM" "$out/ansible"
+              cd "$out"
+              ANSIBLE_CONFIG="$out/ansible/ansible.cfg" ansible-playbook {{ ansible_inventory_sources | map('quote') | map('regex_replace', '^', '-i ') | join(' ') }} -e "$VARS" ansible/fleet-jobs-install.yml
+          environment:
+            FROM: "{{ playbook_dir }}"
+            VARS: >-
+              {{ {'fleet_jobs_ref': fleet_jobs_ref, 'fleet_jobs_repo_url': fleet_jobs_repo_url, 'fleet_jobs_checkout': fleet_jobs_checkout, 'fleet_jobs_store': fleet_jobs_store,
+              'control_tsx_loader': control_tsx_loader, 'control_node': control_node, 'control_corepack': control_corepack,
+              'fleet_jobs_retries': fleet_jobs_retries, 'fleet_jobs_delay': fleet_jobs_delay} | to_json }}
+          changed_when: true
+
+        - name: The copy did the move
+          ansible.builtin.meta: end_play
+
+    - name: Enable corepack
       ansible.builtin.command:
         argv: ["{{ control_corepack }}", enable]
       environment:
         COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       changed_when: false
 
-    - name: Activate that pnpm through corepack
+    # Production dependencies only (the two published layers).
+    - name: Build the version asked for
+      ansible.builtin.import_tasks: tasks/build-version.yml
+      vars:
+        version_repo_url: "{{ fleet_jobs_repo_url }}"
+        version_ref: "{{ fleet_jobs_ref }}"
+        version_root: "{{ fleet_jobs_versions }}"
+        version_corepack: "{{ control_corepack }}"
+        version_install_flags: [--prod]
+
+    - name: Prove that version before it replaces the one in use
+      block:
+        # ASSERTED, NOT INSTALLED: the loader is a host fact outside this repository. This runs it rather than `stat`ting it, because "the file exists" is not "`node --import` resolves it".
+        - name: The loader the service runs under must resolve
+          ansible.builtin.command:
+            argv: ["{{ control_node }}", --import, "{{ control_tsx_loader }}", -e, "console.log('tsx ok')"]
+          register: fleet_jobs_tsx_probe
+          changed_when: false
+          failed_when: false
+
+        - name: Say which loader resolved, or the command that installs it
+          ansible.builtin.assert:
+            that: fleet_jobs_tsx_probe.rc == 0 and 'tsx ok' in fleet_jobs_tsx_probe.stdout
+            fail_msg: >-
+              {{ control_tsx_loader }} does not resolve under {{ control_node }} (rc {{ fleet_jobs_tsx_probe.rc }}: {{ fleet_jobs_tsx_probe.stderr | default('', true) | trim }}). The service
+              would die at start. Install it beside the layer: `mkdir -p /opt/a11y-tsx && cd /opt/a11y-tsx && npm install --ignore-scripts --save-exact tsx@4.23.15` (a11ign/a11ign#4292).
+            success_msg: "{{ control_tsx_loader }} resolves under {{ control_node }}"
+
+        - name: Read that version's service
+          ansible.builtin.slurp:
+            src: "{{ version_dir }}/src/fleet-jobs/service.ts"
+          register: fleet_jobs_service_source
+
+        # A service without `--check` ignores the flag and STARTS, as a second writer of the store, so it is never run to find that out.
+        - name: That version can be asked whether it reads the jobs
+          ansible.builtin.assert:
+            that: "'--check' in (fleet_jobs_service_source.content | b64decode)"
+            fail_msg: "{{ version_dir }}/src/fleet-jobs/service.ts has no --check, so whether it reads the jobs cannot be asked. It is older than A11-1068."
+
+        - name: That version reads every unfinished job in the store
+          ansible.builtin.command:
+            argv: ["{{ control_node }}", --import, "{{ control_tsx_loader }}", "{{ version_dir }}/src/fleet-jobs/service.ts", --check]
+          environment:
+            A11Y_FLEET_JOBS_DIR: "{{ fleet_jobs_store }}"
+          register: fleet_jobs_check
+          changed_when: false
+
+      rescue:
+        - name: Remove the folder this run built
+          ansible.builtin.file:
+            path: "{{ version_dir }}"
+            state: absent
+          when: version_built
+
+        - name: Forget its worktree
+          ansible.builtin.command:
+            argv: [git, -C, "{{ fleet_jobs_versions }}/repo.git", worktree, prune]
+          changed_when: false
+
+        - name: Say which commit was refused, and stop
+          ansible.builtin.fail:
+            msg: >-
+              {{ version_commit }} ({{ fleet_jobs_ref }}) was not put in place, and the service was not touched:
+              {{ ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg }}
+
+    - name: What the unit is doing now
       ansible.builtin.command:
-        argv: ["{{ control_corepack }}", prepare, "{{ fleet_jobs_pnpm_pin }}", --activate]
-      environment:
-        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        argv: [systemctl, show, a11y-fleet-jobs.service, --property=SubState, --value]
+      register: fleet_jobs_before
       changed_when: false
 
-    # THE ONE INSTALL ADR 0012 ALLOWS as amended by ADR 0045 cut 9: the lockfile decides, no install script runs, production dependencies only (the two published layers).
-    - name: Install the checkout's production dependencies, from the lockfile alone
+    - name: What the service says it runs
       ansible.builtin.command:
-        argv: ["{{ control_corepack }}", pnpm, install, --frozen-lockfile, --ignore-scripts, --prod]
-        chdir: "{{ fleet_jobs_checkout }}"
-      environment:
-        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
-      register: fleet_jobs_install
-      changed_when: "'Already up to date' not in fleet_jobs_install.stdout"
-
-    # ASSERTED, NOT INSTALLED: the loader is a host fact outside this repository. This runs it rather than `stat`ting it, because "the file exists" is not "`node --import` resolves it".
-    - name: The loader the service runs under must resolve
-      ansible.builtin.command:
-        argv: [/usr/bin/node, --import, "{{ control_tsx_loader }}", -e, "console.log('tsx ok')"]
-      register: fleet_jobs_tsx_probe
+        argv: [cat, "{{ fleet_jobs_store }}/service.json"]
+      register: fleet_jobs_beat_before
       changed_when: false
       failed_when: false
 
-    - name: Say which loader resolved, or the command that installs it
-      ansible.builtin.assert:
-        that: fleet_jobs_tsx_probe.rc == 0 and 'tsx ok' in fleet_jobs_tsx_probe.stdout
-        fail_msg: >-
-          {{ control_tsx_loader }} does not resolve under /usr/bin/node (rc {{ fleet_jobs_tsx_probe.rc }}: {{ fleet_jobs_tsx_probe.stderr | default('', true) | trim }}). The service
-          would die at start. Install it beside the layer: `mkdir -p /opt/a11y-tsx && cd /opt/a11y-tsx && npm install --ignore-scripts --save-exact tsx@4.23.15` (a11ign/a11ign#4292).
-        success_msg: "{{ control_tsx_loader }} resolves under /usr/bin/node"
+    # ONLY A SERVICE THAT SAYS IT DRAINS IS STOPPED WITH JOBS RUNNING (`fleet-jobs/stop-gate.ts`). Before the link moves, so that a refusal leaves everything as it was.
+    - name: A service that cannot drain is moved only when no job is queued or running
+      when:
+        - fleet_jobs_before.stdout | trim == 'running'
+        - fleet_jobs_beat_before.rc != 0 or not ((fleet_jobs_beat_before.stdout | from_json).drains | default(false))
+      block:
+        - name: Which jobs are queued or running
+          ansible.builtin.command:
+            argv: ["{{ control_node }}", --import, "{{ control_tsx_loader }}", "{{ version_dir }}/src/fleet-jobs/stop-gate.ts"]
+          environment:
+            A11Y_FLEET_JOBS_DIR: "{{ fleet_jobs_store }}"
+          register: fleet_jobs_idle
+          changed_when: false
+          failed_when: false
 
-    - name: Install the unit file
-      ansible.builtin.copy:
-        src: "files/{{ item }}"
-        dest: "/etc/systemd/system/{{ item }}"
-        owner: root
-        group: root
-        mode: "0644"
-      loop: "{{ fleet_jobs_units }}"
-      register: fleet_jobs_units_installed
+        - name: None, or the service is left as it is
+          ansible.builtin.assert:
+            that: fleet_jobs_idle.rc == 0
+            fail_msg: >-
+              {{ version_commit }} ({{ fleet_jobs_ref }}) was not put in place, and the service was not touched: the running service does not say it keeps its boxes booked
+              while it stops, so it is moved when no job is queued or running. {{ fleet_jobs_idle.stderr | default('', true) | trim }}
 
-    - name: Pick up the unit if it changed
-      ansible.builtin.systemd:
-        daemon_reload: true
-      when: fleet_jobs_units_installed.results | selectattr('changed') | list | length > 0
+    - name: Switch the service's path to that version
+      ansible.builtin.import_tasks: tasks/switch-version.yml
+      vars:
+        switch_link: "{{ fleet_jobs_checkout }}"
+        switch_to: "{{ version_dir }}"
+        switch_versions: "{{ fleet_jobs_versions }}/versions"
+        switch_record: "{{ fleet_jobs_versions }}/unproven"
 
-    # RESTARTED ONLY WHEN THE TREE OR THE UNIT MOVED, and otherwise just kept running: a restart drains the captures in flight (up to the unit's TimeoutStopSec) and the next start
-    # resumes the jobs, so it costs a wait and loses nothing, but there is no reason to pay it when nothing changed. Also moved by a changed install, since new dependencies are new code.
-    - name: Enable the service, and start it, restarting it if what it runs changed
-      ansible.builtin.systemd:
-        name: a11y-fleet-jobs.service
-        enabled: true
-        state: "{{ 'restarted' if (fleet_jobs_checkout_state.changed or fleet_jobs_install.changed or (fleet_jobs_units_installed.results | selectattr('changed') | list | length > 0)) else 'started' }}"
+    # THE VERSION TO GO BACK TO IS THE LAST ONE THAT CAME UP, not whatever the link named: a play killed after the switch leaves the link on a version nothing has proven,
+    # and its rerun finds no other in the link. So the folder is written down before the link moves, and kept until the new one has been read back.
+    - name: Is a version still unproven from a run that was cut short
+      ansible.builtin.stat:
+        path: "{{ fleet_jobs_versions }}/unproven"
+      register: fleet_jobs_unproven
 
-    - name: The commit the checkout is on
-      ansible.builtin.command:
-        argv: [git, -C, "{{ fleet_jobs_checkout }}", rev-parse, HEAD]
-      register: fleet_jobs_head
-      changed_when: false
+    - name: Read which version had come up before it
+      ansible.builtin.slurp:
+        src: "{{ fleet_jobs_versions }}/unproven"
+      register: fleet_jobs_proven_text
+      when: fleet_jobs_unproven.stat.exists
 
-    - name: The service must reach SubState running
-      ansible.builtin.command:
-        argv: [systemctl, show, a11y-fleet-jobs.service, --property=SubState, --value]
-      register: fleet_jobs_substate
-      until: fleet_jobs_substate.stdout | trim == 'running'
-      retries: 20
-      delay: 3
-      changed_when: false
+    - name: The folder to go back to
+      ansible.builtin.set_fact:
+        fleet_jobs_previous: "{{ (fleet_jobs_proven_text.content | b64decode | trim) if fleet_jobs_unproven.stat.exists else switch_previous }}"
 
-    # The heartbeat is the service's own word that its loop is running, and the commit in it is the tree it loaded. It must name the commit this play just checked out (a unit still
-    # running the OLD tree reads as failed here) and it must be fresh (written in the last 30 s).
-    - name: Read the heartbeat on the plane
-      ansible.builtin.command:
-        argv: [cat, "{{ fleet_jobs_store }}/service.json"]
-      register: fleet_jobs_beat_text
-      until: >-
-        fleet_jobs_beat_text.rc == 0
-        and (fleet_jobs_beat_text.stdout | from_json).commit == (fleet_jobs_head.stdout | trim)
-      retries: 20
-      delay: 3
-      changed_when: false
+    - name: Restart the service on that version, read it back, and go back if that fails
+      block:
+        - name: Install the unit file
+          ansible.builtin.copy:
+            src: "files/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop: "{{ fleet_jobs_units }}"
+          register: fleet_jobs_units_installed
 
-    - name: The plane's clock now
-      ansible.builtin.command:
-        argv: [date, -u, +%s]
-      register: fleet_jobs_now
-      changed_when: false
+        - name: Pick up the unit if it changed
+          ansible.builtin.command:
+            argv: [systemctl, daemon-reload]
+          when: fleet_jobs_units_installed is changed
 
-    - name: The heartbeat must be fresh, so the loop is running and not just loaded once
-      ansible.builtin.assert:
-        that:
-          - (fleet_jobs_now.stdout | int) - ((fleet_jobs_beat_text.stdout | from_json).heartbeatAt | regex_replace('\.[0-9]+Z$', 'Z') | to_datetime('%Y-%m-%dT%H:%M:%SZ')).strftime('%s') | int < 30
-        fail_msg: >-
-          The service's heartbeat in {{ fleet_jobs_store }}/service.json is older than 30 s ({{ fleet_jobs_beat_text.stdout }}), so the unit is running and its loop is not.
-          `journalctl -u a11y-fleet-jobs.service` on the plane says why.
-        success_msg: >-
-          a11y-fleet-jobs.service is running at {{ (fleet_jobs_beat_text.stdout | from_json).commit }} ({{ fleet_jobs_ref }}) with a fresh heartbeat,
-          store {{ fleet_jobs_store }}
+        - name: Enable the service
+          ansible.builtin.command:
+            argv: [systemctl, enable, a11y-fleet-jobs.service]
+          changed_when: false
+
+        # RESTARTED ON WHAT RUNS, not on what this run changed, so a play that was killed after the switch still restarts on its next run, and a second run does nothing.
+        # The first move restarts too: the running service is in the folder that was renamed, whatever commit it says.
+        - name: Say whether the service has to be restarted
+          ansible.builtin.set_fact:
+            fleet_jobs_restart: >-
+              {{ fleet_jobs_first_move or fleet_jobs_units_installed is changed or fleet_jobs_before.stdout | trim != 'running'
+              or fleet_jobs_beat_before.rc != 0 or (fleet_jobs_beat_before.stdout | from_json).commit != version_commit }}
+
+        - name: The time before the restart
+          ansible.builtin.command:
+            argv: [date, -u, "+%Y-%m-%dT%H:%M:%S.000Z"]
+          register: fleet_jobs_restarting
+          changed_when: false
+
+        # One command, never a stop and then a start: a play killed between those would leave the service down. The stop drains for as long as a capture takes.
+        - name: Restart the service
+          ansible.builtin.command:
+            argv: [systemctl, restart, a11y-fleet-jobs.service]
+          when: fleet_jobs_restart
+
+        - name: The service must reach SubState running
+          ansible.builtin.command:
+            argv: [systemctl, show, a11y-fleet-jobs.service, --property=SubState, --value]
+          register: fleet_jobs_substate
+          until: fleet_jobs_substate.stdout | trim == 'running'
+          retries: "{{ fleet_jobs_retries }}"
+          delay: "{{ fleet_jobs_delay }}"
+          changed_when: false
+
+        # The heartbeat is the service's own word that its loop is running, and the commit in it is the tree it loaded. It must name the commit this play just put in place (a unit
+        # still running the OLD tree reads as failed here), after a restart be from a process started since, and be fresh (written in the last 30 s).
+        - name: Read the heartbeat on the plane
+          ansible.builtin.command:
+            argv: [cat, "{{ fleet_jobs_store }}/service.json"]
+          register: fleet_jobs_beat_text
+          until: >-
+            fleet_jobs_beat_text.rc == 0
+            and (fleet_jobs_beat_text.stdout | from_json).commit == version_commit
+            and (not fleet_jobs_restart or (fleet_jobs_beat_text.stdout | from_json).startedAt >= fleet_jobs_restarting.stdout)
+          retries: "{{ fleet_jobs_retries }}"
+          delay: "{{ fleet_jobs_delay }}"
+          changed_when: false
+
+        # Both times are the plane's, and both UTC strings: a play run by hand from another time zone must not read a fresh heartbeat as an hour old.
+        - name: The oldest heartbeat that is still fresh
+          ansible.builtin.command:
+            argv: [date, -u, -d, "30 seconds ago", "+%Y-%m-%dT%H:%M:%S.000Z"]
+          register: fleet_jobs_fresh_since
+          changed_when: false
+
+        - name: The heartbeat must be fresh, so the loop is running and not just loaded once
+          ansible.builtin.assert:
+            that:
+              - (fleet_jobs_beat_text.stdout | from_json).heartbeatAt >= fleet_jobs_fresh_since.stdout
+            fail_msg: >-
+              The service's heartbeat in {{ fleet_jobs_store }}/service.json is older than 30 s ({{ fleet_jobs_beat_text.stdout }}), so the unit is running and its loop is not.
+              `journalctl -u a11y-fleet-jobs.service` on the plane says why.
+            success_msg: >-
+              a11y-fleet-jobs.service is running at {{ (fleet_jobs_beat_text.stdout | from_json).commit }} ({{ fleet_jobs_ref }}) with a fresh heartbeat,
+              store {{ fleet_jobs_store }}
+
+        - name: This version has come up, so there is nothing to go back over
+          ansible.builtin.file:
+            path: "{{ fleet_jobs_versions }}/unproven"
+            state: absent
+
+      rescue:
+        - name: There is no other version to go back to
+          ansible.builtin.fail:
+            msg: >-
+              The service did not come up on {{ version_commit }} ({{ fleet_jobs_ref }}) and there is no version before it to go back to
+              (`journalctl -u a11y-fleet-jobs.service` on the plane says why): {{ ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg }}
+          when: fleet_jobs_previous in ['', version_dir]
+
+        - name: Keep why it failed
+          ansible.builtin.set_fact:
+            fleet_jobs_failure: "{{ ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg | default('', true) }}"
+
+        - name: Switch back to the version before
+          ansible.builtin.import_tasks: tasks/switch-version.yml
+          vars:
+            switch_link: "{{ fleet_jobs_checkout }}"
+            switch_to: "{{ fleet_jobs_previous }}"
+            switch_versions: "{{ fleet_jobs_versions }}/versions"
+          when: fleet_jobs_previous not in ['', version_dir]
+
+        # A new unit text that the service cannot start under would outlive the switch back.
+        - name: Put the unit file of the version before back
+          ansible.builtin.copy:
+            src: "{{ fleet_jobs_previous }}/ansible/files/{{ item }}"
+            remote_src: true
+            dest: "/etc/systemd/system/{{ item }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop: "{{ fleet_jobs_units }}"
+
+        - name: Pick that unit up
+          ansible.builtin.command:
+            argv: [systemctl, daemon-reload]
+
+        # A service that died again and again may be refused a start until this.
+        - name: Forget the failed starts
+          ansible.builtin.command:
+            argv: [systemctl, reset-failed, a11y-fleet-jobs.service]
+          changed_when: false
+          failed_when: false
+
+        - name: The commit of the version before
+          ansible.builtin.command:
+            argv: [git, -C, "{{ fleet_jobs_previous }}", rev-parse, HEAD]
+          register: fleet_jobs_previous_head
+          changed_when: false
+
+        - name: The time before the restart on it
+          ansible.builtin.command:
+            argv: [date, -u, "+%Y-%m-%dT%H:%M:%S.000Z"]
+          register: fleet_jobs_going_back
+          changed_when: false
+
+        - name: Restart the service on the version before
+          ansible.builtin.command:
+            argv: [systemctl, restart, a11y-fleet-jobs.service]
+
+        - name: That version must give a heartbeat
+          ansible.builtin.command:
+            argv: [cat, "{{ fleet_jobs_store }}/service.json"]
+          register: fleet_jobs_beat_back
+          until: >-
+            fleet_jobs_beat_back.rc == 0
+            and (fleet_jobs_beat_back.stdout | from_json).commit == (fleet_jobs_previous_head.stdout | trim)
+            and (fleet_jobs_beat_back.stdout | from_json).startedAt >= fleet_jobs_going_back.stdout
+          retries: "{{ fleet_jobs_retries }}"
+          delay: "{{ fleet_jobs_delay }}"
+          changed_when: false
+
+        - name: The link is on a version that came up
+          ansible.builtin.file:
+            path: "{{ fleet_jobs_versions }}/unproven"
+            state: absent
+
+        - name: Say which commits, and stop
+          ansible.builtin.fail:
+            msg: >-
+              The service did not come up on {{ version_commit }} ({{ fleet_jobs_ref }}), so {{ fleet_jobs_checkout }} was switched back to
+              {{ fleet_jobs_previous_head.stdout | trim }} and the service runs that: {{ fleet_jobs_failure }}

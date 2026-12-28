@@ -272,6 +272,37 @@ test("a box that is still busy after the wait gets the capture anyway, and the r
   t.done();
 });
 
+test("a stop that comes while a job's boxes are waking starts no job: it stays queued and its boxes are let go", async () => {
+  let woke!: () => void;
+  const waking = new Promise<void>((resolve) => { woke = resolve; });
+  let asked = false;
+  const fleet = staticResolver(BOXES);
+  const t = harness({ boxes: { ...fleet, choose: async (...args) => { asked = true; await waking; return fleet.choose(...args); } } });
+  const id = t.submit();
+  const looking = t.runner.tick();
+  for (let i = 0; i < 50 && !asked; i++) await tick();
+  assert.ok(asked, "the boxes are waking");
+  const stopped = t.runner.stop();
+  woke();
+  await Promise.all([looking, stopped]);
+  assert.equal(t.store.readState(id), null, "it has no state, so it is queued");
+  const held = t.ledger.read();
+  assert.ok(held.ok && held.ledger.leases.length === 0, JSON.stringify(held));
+  assert.deepEqual(t.asked, []);
+  t.done();
+});
+
+test("a stop that comes while a re-capture waits for its box sends nothing, and leaves that capture to the next service", async () => {
+  const t = harness({ health: async () => ({ busy: true, code: "c" }), busyWaitMs: 60_000, busyPollMs: 1 });
+  const id = interrupted(t);
+  await t.runner.tick();
+  await tick();
+  await t.runner.stop();
+  assert.ok(!t.asked.some((a) => a.page === PAGES[2]), `sent after the stop: ${JSON.stringify(t.asked)}`);
+  assert.notEqual(t.state(id).captures[2]!.status, "done");
+  t.done();
+});
+
 test("a resumed job whose box has left the inventory drops it and finishes on the others", async () => {
   const t = harness({ boxes: staticResolver(BOXES.filter((b) => b.name !== "w3")) });
   const id = interrupted(t);

@@ -1,0 +1,49 @@
+{
+ "version": 1,
+ "state": "running",
+ "boxes": [
+  "w2",
+  "w3"
+ ],
+ "readings": {
+  "w2": null,
+  "w3": null
+ },
+ "dropped": [],
+ "captures": [
+  {
+   "page": "https://x.test/a",
+   "pass": 1,
+   "file": "a.json",
+   "box": "w2",
+   "status": "done",
+   "startedAt": "2026-12-27T10:00:00.000Z",
+   "finishedAt": "2026-12-27T10:00:30.000Z",
+   "httpStatus": 200
+  },
+  {
+   "page": "https://x.test/b",
+   "pass": 1,
+   "file": "b.json",
+   "box": "w3",
+   "status": "dispatched",
+   "startedAt": "2026-12-27T10:00:30.000Z"
+  },
+  {
+   "page": "https://x.test/c",
+   "pass": 1,
+   "file": "c.json",
+   "box": "w2",
+   "status": "pending"
+  },
+  {
+   "page": "https://x.test/d",
+   "pass": 1,
+   "file": "d.json",
+   "box": "w3",
+   "status": "pending"
+  }
+ ],
+ "notes": [],
+ "startedAt": "2026-12-27T10:00:00.000Z"
+}

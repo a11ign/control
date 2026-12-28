@@ -1,0 +1,19 @@
+{
+ "version": 3,
+ "id": "fj-20261227T100000Z-000004",
+ "label": "A11-1068",
+ "pages": [],
+ "boxes": {
+  "kind": "named",
+  "names": [
+   "w2",
+   "w3"
+  ]
+ },
+ "passes": 1,
+ "body": {},
+ "freeze": null,
+ "submittedBy": "t@h",
+ "submittedAt": "2026-12-27T10:00:04.000Z",
+ "kind": "facts"
+}
