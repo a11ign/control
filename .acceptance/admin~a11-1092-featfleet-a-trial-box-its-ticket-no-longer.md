@@ -5,7 +5,7 @@ A trial box whose holder was told and did not answer in 10 minutes is booked wit
 Acceptance:
 
 ```bash
-node --test src/fleet-trial-waits/end.test.ts src/fleet-trial-waits/end-idle.test.ts src/fleet-trial-waits/waits.test.ts src/fleet-trial-waits/status.test.ts src/fleet-figures/figures.test.ts src/fleet-figures/files.test.ts src/control-owned/no-scheduled-install.test.ts scripts/trial-guide.test.ts src/fleet-trials.test.ts
+node --test src/fleet-trial-waits/end.test.ts src/fleet-trial-waits/end-idle.test.ts src/fleet-trial-waits/entry.test.ts src/fleet-trial-waits/waits.test.ts src/fleet-trial-waits/status.test.ts src/fleet-figures/figures.test.ts src/fleet-figures/files.test.ts src/control-owned/no-scheduled-install.test.ts scripts/trial-guide.test.ts src/fleet-trials.test.ts
 ```
 
 **What the block shows:** over a real job store, lease ledger, trials file and waits file in temporary folders, with a clock handed in: the booking and the second reading, each way a put-back can end, two tickets waiting at once, the program with a stand-in for the control machine and for the deploy, the unit and play, and the figures. No box is touched and no timer is installed.
