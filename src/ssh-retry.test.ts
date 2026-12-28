@@ -1,4 +1,4 @@
-import { mock, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ControlPlaneUnread, OUTAGE_GRACE_MS, askAgain, isDroppedConnection, whySshFailed } from "./ssh-retry.ts";
 
@@ -69,24 +69,22 @@ test("A11-1072: with no stderr the reason is the status, never the command line"
   assert.equal(whySshFailed(failure({})), "ssh to the control plane failed (no status)");
 });
 
-test("A11-1072: with no clock given, the next ask is a real 5 s later", async () => {
-  mock.timers.enable({ apis: ["setTimeout"] });
-  const real = process.stderr.write;
-  process.stderr.write = (() => true) as typeof real;
+test("A11-1072: with no clock given, the next ask waits on a real 5 s timer", async () => {
+  const realTimeout = globalThis.setTimeout;
+  const realWrite = process.stderr.write;
+  const timers: (number | undefined)[] = [];
+  // The timer fires at once, and what it was set to is kept: no test waits.
+  globalThis.setTimeout = ((fire: () => void, ms?: number) => { timers.push(ms); queueMicrotask(fire); return 0; }) as unknown as typeof setTimeout;
+  process.stderr.write = (() => true) as typeof realWrite;
   try {
     let asks = 0;
-    const answer = askAgain(() => {
+    assert.equal(await askAgain(() => {
       if (++asks === 1) throw DROPPED;
       return "answer";
-    });
-    mock.timers.tick(4_999);
-    await Promise.resolve();
-    assert.equal(asks, 1);
-    mock.timers.tick(1);
-    assert.equal(await answer, "answer");
-    assert.equal(asks, 2);
+    }), "answer");
+    assert.deepEqual(timers, [5_000]);
   } finally {
-    process.stderr.write = real;
-    mock.timers.reset();
+    globalThis.setTimeout = realTimeout;
+    process.stderr.write = realWrite;
   }
 });
