@@ -218,14 +218,17 @@ function bookEnding(deps: TrialDeps, record: WaitRecord, box: string, now: numbe
   const ask = record.asks.find((entry) => entry.box === box)!;
   const id = endHolder(ask);
   const took = deps.ledger.tryTake({ id, holder: id, kind: "maintain", label: ask.holder, boxes: [box], ttlMs: END_LEASE_MS });
-  if (!took.taken) return { record, booked: null };
+  // One that cannot be booked goes behind the other overdue boxes, and says why.
+  const passedOver = (current: WaitRecord, reason: string) => ({ record: withAsk(current, ask.id, { notStarted: { at: now, reason: reason.slice(0, MAX_REASON) } }), booked: null });
+  if (!took.taken) return passedOver(record, took.reason);
   let booked: Ask | null = null;
   try {
     const read = inputsOrWhy(deps);
     if ("unread" in read) return { record, booked: null };
     const ledger = { ...read.inputs.ledger, leases: read.inputs.ledger.leases.filter((lease) => lease.id !== id) };
     const second = decide({ ...read.inputs, ledger }, record, { now, newId: deps.newId ?? newAskId });
-    if (second.endable !== box || namedInQueue(ledger, box)) return { record: second.record, booked: null };
+    if (second.endable !== box) return { record: second.record, booked: null };
+    if (namedInQueue(ledger, box)) return passedOver(second.record, "a job in the queue names the box");
     booked = second.record.asks.find((entry) => entry.box === box)!;
     return { record: withAsk(second.record, booked.id, { endingSince: now, notStarted: undefined }), booked };
   } finally {

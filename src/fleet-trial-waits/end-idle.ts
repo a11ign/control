@@ -7,6 +7,10 @@
  * One firing ends at most one trial. The control machine says which (`trial-end-next`, which has already booked the box), this runs the ordinary way back to
  * production for that one box, and tells the control machine how it went (`trial-end-done`). It runs here because `fleet:deploy` is made to be started from a
  * host that reaches the control machine over ssh, and the read-back, the clearing of the trial record and the drift record are all in that command.
+ *
+ * `fleet:deploy` refuses every write while any box of the fleet is off the network, and the idle power-off makes that ordinary. A put-back changes one box, so
+ * each OTHER box it is held on is named with `--allow-offline`, and the box itself is woken first. A play that may still be running is reported to nobody: its
+ * lease lapses by itself, and the pass after that reads the box's trial record.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -14,7 +18,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { controlPlaneTransport, loadFleetEnv } from "../fleet-jobs/route.ts";
 import { playUnitName, startedMessage } from "../fleet-play-unit.ts";
-import type { EndDoneAnswer, EndNextAnswer, EndOutcome } from "./commands.ts";
+import type { EndNextAnswer, EndOutcome } from "./commands.ts";
 
 /** Held equal to `END_DEPLOY_MS` of `commands.ts` by a test, which the lease outlasts: importing that module would bring the whole decision with it. */
 export const DEPLOY_LIMIT_MS = 45 * 60_000;
@@ -22,13 +26,16 @@ const CALL_TIMEOUT_MS = 60_000;
 const REPORT_TRIES = 3;
 const REASON_LIMIT = 200;
 
-export type Ran = { status: number | null; output: string };
+/** How a command of this checkout ended. `neverRan` is one that could not be started at all. */
+export type Ran = { status: number | null; output: string; neverRan?: boolean };
 
 export type EndIdleDeps = {
   /** One remote command of the control machine's: its stdout, or a throw that says why there is none. */
   call: (args: string[]) => string;
-  deploy: (args: string[]) => Promise<Ran>;
+  /** `pnpm <args>` in this checkout, stopped after `timeoutMs`. */
+  pnpm: (args: string[], timeoutMs: number) => Promise<Ran>;
   log: (line: string) => void;
+  now?: () => number;
 };
 
 /** What `fleet:deploy` prints once its play is started. A start whose answer ssh lost may be running too. */
@@ -50,17 +57,50 @@ export function reasonOf({ status, output }: Ran): string {
 }
 
 export function outcomeOf(ran: Ran): EndOutcome {
-  if (!playStarted(ran.output)) return "not-started";
+  if (ran.neverRan || !playStarted(ran.output)) return "not-started";
   return ran.status === 0 ? "ok" : "failed";
 }
 
-const deployArgs = (box: string): string[] => ["run", "fleet:deploy", "--", `--limit=${box}`, "--allow-protocol-change"];
+/** A play that started and printed no recap was not seen to end; nor was anything a stopped `fleet:deploy` had under way. */
+export const mayStillRun = (ran: Ran): boolean => !ran.neverRan && (ran.status === null || (ran.status !== 0 && playStarted(ran.output) && !ran.output.includes("PLAY RECAP")));
+
+/** The boxes `fleet:deploy` says it is held on (`holdRefusal` of `fleet-playbook.ts`), or none. */
+export function heldBoxes(output: string): string[] {
+  if (!output.includes("holds this write at layer 2")) return [];
+  return [...output.matchAll(/^ *(?:off the network|unknown): +(.+)$/gm)].flatMap(([, names]) => names!.split(", ")).filter((name) => /^[A-Za-z0-9-]+$/.test(name) && name !== "none");
+}
+
+const deployArgs = (box: string, allowOffline: string[]): string[] =>
+  ["run", "fleet:deploy", "--", `--limit=${box}`, "--allow-protocol-change", ...allowOffline.map((name) => `--allow-offline=${name}`)];
+
+const ran = (args: string[], timeoutMs: number, { pnpm }: EndIdleDeps): Promise<Ran> =>
+  pnpm(args, timeoutMs).catch((error: unknown): Ran => ({ status: null, output: (error as Error).message, neverRan: true }));
+
+/**
+ * The put-back of one box. Refused for boxes off the network, it wakes this box if it is one of them and asks once more, naming the others. All of it shares
+ * one limit, which the box's lease outlasts.
+ */
+async function putBack(box: string, deps: EndIdleDeps): Promise<Ran> {
+  const { log, now = Date.now } = deps;
+  const until = now() + DEPLOY_LIMIT_MS;
+  const deploy = (allowOffline: string[]): Promise<Ran> => ran(deployArgs(box, allowOffline), until - now(), deps);
+  const first = await deploy([]);
+  const held = heldBoxes(first.output);
+  if (outcomeOf(first) !== "not-started" || held.length === 0) return first;
+  const others = held.filter((name) => name !== box);
+  if (held.includes(box)) {
+    log(`${box}: it is off the network, so it is woken first`);
+    const woken = await ran(["run", "fleet:wake", "--", box], until - now(), deps);
+    if (woken.status !== 0) return { ...first, output: `REFUSING: ${box} is off the network and fleet:wake did not bring it back` };
+  }
+  return deploy(others);
+}
 
 function report(box: string, outcome: EndOutcome, reason: string, { call, log }: EndIdleDeps): boolean {
   const args = ["trial-end-done", box, outcome, ...(outcome === "ok" ? [] : [reason])];
   for (let attempt = 1; attempt <= REPORT_TRIES; attempt += 1) {
     try {
-      JSON.parse(call(args)) as EndDoneAnswer;
+      call(args); // a refusal or an unreachable control machine throws
       return true;
     } catch (error) { log(`${box}: the result was not recorded (try ${attempt} of ${REPORT_TRIES}): ${(error as Error).message}`); }
   }
@@ -83,9 +123,13 @@ export async function endIdle(deps: EndIdleDeps): Promise<number> {
     return 1;
   }
   deps.log(`${box}: ${holder} was asked and did not answer; putting it back to production`);
-  const ran = await deps.deploy(deployArgs(box)).catch((error: unknown): Ran => ({ status: null, output: (error as Error).message }));
-  const outcome = outcomeOf(ran);
-  const reason = outcome === "ok" ? "" : reasonOf(ran);
+  const done = await putBack(box, deps);
+  if (mayStillRun(done)) {
+    deps.log(`${box}: the play may still be running, so the box stays booked until its lease lapses: ${reasonOf(done)}`);
+    return 0;
+  }
+  const outcome = outcomeOf(done);
+  const reason = outcome === "ok" ? "" : reasonOf(done);
   deps.log(`${box}: ${outcome}${reason && `: ${reason}`}`);
   return report(box, outcome, reason, deps) ? 0 : 1;
 }
@@ -98,9 +142,9 @@ function callControlPlane(args: string[]): string {
 }
 
 /** `pnpm` in this checkout, its output passed on to the journal as it comes and kept to be judged. */
-function deployHere(args: string[]): Promise<Ran> {
+function pnpmHere(args: string[], timeoutMs: number): Promise<Ran> {
   return new Promise((done, failed) => {
-    const child = spawn("pnpm", args, { cwd: resolve(import.meta.dirname, "../.."), stdio: ["ignore", "pipe", "pipe"], timeout: DEPLOY_LIMIT_MS });
+    const child = spawn("pnpm", args, { cwd: resolve(import.meta.dirname, "../.."), stdio: ["ignore", "pipe", "pipe"], timeout: Math.max(1, timeoutMs) });
     let output = "";
     const keep = (chunk: Buffer): void => { output += chunk; process.stdout.write(chunk); };
     child.stdout.on("data", keep);
@@ -112,5 +156,5 @@ function deployHere(args: string[]): Promise<Ran> {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   loadFleetEnv();
-  process.exitCode = await endIdle({ call: callControlPlane, deploy: deployHere, log: (line) => process.stdout.write(`${line}\n`) });
+  process.exitCode = await endIdle({ call: callControlPlane, pnpm: pnpmHere, log: (line) => process.stdout.write(`${line}\n`) });
 }

@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { END_DEPLOY_MS, END_LEASE_MS, trialFigures } from "./commands.ts";
 import type { EndNextAnswer } from "./commands.ts";
 import { DEPLOY_LIMIT_MS } from "./end-idle.ts";
+import { idleWords } from "../fleet-trials.ts";
 import { HOLDER, MIN, named, rig, trialOn } from "./waits.fixture.ts";
 
 type Rig = ReturnType<typeof rig>;
@@ -72,6 +73,16 @@ test("a job in the queue that names the box, not yet written, keeps it for this 
   assert.deepEqual(next(t).end, null);
   assert.deepEqual(maintained(t), []);
   assert.equal(t.asked().length, 1);
+  assert.equal(t.idle().boxes![0]!.askReason, "a job in the queue names the box");
+  t.done();
+});
+
+test("a box that cannot be booked goes behind the other overdue boxes", () => {
+  const { t, refresh } = overdue(["w2", "w3"], 2);
+  t.ledger.enqueue({ id: "j", holder: "fleet-jobs:j", kind: "capture", label: "A11-7", want: { named: ["w2"] }, enqueuedAt: t.now() });
+  assert.deepEqual(next(t).end, null);
+  refresh();
+  assert.equal(next(t).end!.box, "w3");
   t.done();
 });
 
@@ -81,6 +92,7 @@ test("a box a capture took after the decision is not put back", () => {
   t.ledger.tryTake = (spec) => { take({ ...spec, id: "c", holder: "c", kind: "capture" }); return take(spec); };
   assert.deepEqual(next(t).end, null);
   assert.deepEqual(maintained(t), []);
+  assert.match(t.idle().history.length === 0 ? t.record().asks[0]!.notStarted!.reason : "", /w2 is held by c/);
   t.done();
 });
 
@@ -154,6 +166,7 @@ test("a put-back refused before its play is tried again, shows why, and lets ano
   const box = t.idle().boxes!.find((entry) => entry.box === first)!;
   assert.match(box.ask, /^told /);
   assert.equal(box.askReason, "a play is running");
+  assert.match(idleWords(HOLDER, box, t.now()), /keeps the box; the put-back did not start: a play is running$/);
   refresh();
   const second = next(t).end!.box;
   assert.notEqual(second, first);

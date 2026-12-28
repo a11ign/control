@@ -52,7 +52,7 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-figures\/push\.ts$/,
     why: "The figures sender (A11-1061), on the agents host: it asks the control machine the two read-only commands `figures` and `errors` over the `fleet` command's own route, and posts the answers to the monitoring store. It starts no play and installs nothing anywhere. The test below reads its sources." },
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-trial-waits\/end-idle\.ts$/,
-    why: "Ends an idle trial (A11-1092), on the agents host: it runs `pnpm run fleet:deploy -- --limit=<one box>`, never `--trial`, the ordinary way back to the manifest, for the one box the control machine booked. It CHANGES that box, to what deploy-pins.json names, and upgrades nothing past it. The test below reads its source." },
+    why: "Ends an idle trial (A11-1092), on the agents host: it runs `pnpm run fleet:wake` for a box that is off, and `pnpm run fleet:deploy -- --limit=<one box>`, never `--trial`, the ordinary way back to the manifest, for the one box the control machine booked. It CHANGES that box, to what deploy-pins.json names, and upgrades nothing past it. The test below reads its source." },
   { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
     why: "The install server (A11-827): it serves four files over HTTP to a box that asks, answering GET and HEAD only. It starts nothing on any box." },
   { command: /^\/usr\/bin\/systemd-run --unit=a11y-job-corpus-snapshot /,
@@ -262,8 +262,9 @@ test("the figures sender (A11-1061) can start ssh or a shell to ask two read-onl
 test("the trial-ending program (A11-1092) starts `fleet:deploy` for one box, never `--trial`, and nothing else", () => {
   const program = read("src/fleet-trial-waits/end-idle.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   assert.deepEqual([...program.matchAll(/(?<![.\w])(spawn|spawnSync|execSync|execFile|execFileSync|fork|exec)\(([^,\n]+),/g)].map((m) => `${m[1]} ${m[2]}`).sort(), ['spawn "pnpm"', "spawnSync file"]);
-  assert.match(program, /\["run", "fleet:deploy", "--", `--limit=\$\{box\}`, "--allow-protocol-change"\]/);
-  assert.equal(program.match(/fleet:[a-z-]+"/g)!.length, 1, "no other script");
+  assert.match(program, /\["run", "fleet:deploy", "--", `--limit=\$\{box\}`, "--allow-protocol-change",/);
+  assert.match(program, /\["run", "fleet:wake", "--", box\]/);
+  assert.deepEqual(program.match(/"fleet:[a-z-]+"/g)!.sort(), ['"fleet:deploy"', '"fleet:wake"'], "no other script");
   assert.doesNotMatch(program, /--trial[=" ]|ansible-playbook|[a-z-]+\.yml",/);
   assert.doesNotMatch(program, INSTALLERS);
 });
