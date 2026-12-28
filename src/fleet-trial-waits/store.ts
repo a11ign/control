@@ -39,11 +39,13 @@ export type Ask = {
   /** When the put-back of this box began, and why it failed; both null until one is made. */
   endingSince: number | null;
   failed: { at: number; reason: string } | null;
+  /** The last put-back that was refused before its play started, so no box was changed and it is tried again. */
+  notStarted?: { at: number; reason: string };
 };
 
 export type Keep = { box: string; holder: string; until: number; reason: string; at: number };
 
-export type ClosedAsk = Omit<Ask, "trialStartedAt" | "failed"> & { closedAt: number; outcome: string };
+export type ClosedAsk = Omit<Ask, "trialStartedAt" | "failed" | "notStarted"> & { closedAt: number; outcome: string };
 
 export type WaitRecord = {
   version: typeof WAITS_VERSION;

@@ -54,7 +54,7 @@ export function fleet(now = Date.now()) {
   json(copyStates.jobs, { copy: "fleet-jobs", ...followed });
 
   const options = (over: Partial<ReadOptions> = {}): ReadOptions => ({
-    storeDir, ledgerPath, now, since: now - 60 * MINUTE, inventory: () => [], checkout, sinceRecord, plays: () => [], copyStates, ...over,
+    storeDir, ledgerPath, now, since: now - 60 * MINUTE, inventory: () => [], checkout, sinceRecord, plays: () => [], copyStates, trialIdle: () => ({ boxes: [], waiting: 0 }), ...over,
   });
   return { dir, now, iso, store, ledger, job, record, runs, sinceRecord, copyStates, json, options };
 }

@@ -1,0 +1,213 @@
+/** ENDING AN IDLE TRIAL (A11-1092, step 2): the box is booked, read again, put back, and the answer recorded. Over the stand-in fleet; no box. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { END_DEPLOY_MS, END_LEASE_MS, trialFigures } from "./commands.ts";
+import type { EndNextAnswer } from "./commands.ts";
+import { DEPLOY_LIMIT_MS } from "./end-idle.ts";
+import { HOLDER, MIN, named, rig, trialOn } from "./waits.fixture.ts";
+
+type Rig = ReturnType<typeof rig>;
+
+const next = (t: Rig): EndNextAnswer => t.answer<EndNextAnswer>("trial-end-next");
+const done = (t: Rig, ...args: string[]) => t.answer("trial-end-done", ...args);
+const maintained = (t: Rig): string[] => {
+  const live = t.ledger.live();
+  assert.ok(live.ok);
+  return live.ledger.leases.filter((lease) => lease.kind === "maintain").flatMap((lease) => lease.boxes);
+};
+
+/** `boxes` idle on one trial, one waiter, and every question it led to told and 11 minutes old. */
+function overdue(boxes = ["w2"], count = 1) {
+  const t = rig({ boxes });
+  const want = ["--boxes", `${count}`];
+  const { asks } = t.wait("A11-1046", ...want);
+  for (const ask of asks) t.told(ask);
+  t.waitThrough(11 * MIN, "A11-1046", ...want);
+  return { t, refresh: () => t.wait("A11-1046", ...want) };
+}
+
+test("nothing is booked before the holder was told and had 10 minutes", () => {
+  const t = rig({ boxes: ["w2"] });
+  const [ask] = t.wait("A11-1046").asks;
+  t.waitThrough(60 * MIN, "A11-1046");
+  assert.deepEqual(next(t).end, null);
+  t.told(ask!);
+  t.waitThrough(9 * MIN, "A11-1046");
+  assert.deepEqual(next(t).end, null);
+  assert.deepEqual(maintained(t), []);
+  t.done();
+});
+
+test("an overdue box is booked with a maintain lease that outlasts the deploy, and reads as being ended while it is", () => {
+  const { t, refresh } = overdue();
+  const { end } = next(t);
+  assert.deepEqual([end?.box, end?.holder], ["w2", HOLDER]);
+  const live = t.ledger.live();
+  assert.ok(live.ok);
+  assert.deepEqual(live.ledger.leases.map((l) => [l.kind, l.boxes, l.expiresAt - l.takenAt]), [["maintain", ["w2"], END_LEASE_MS]]);
+  t.tick(MIN);
+  refresh();
+  assert.equal(t.idle().boxes![0]!.ask, "ending", "its own lease does not make the box used and close the question");
+  assert.deepEqual(next(t).end, null, "a second firing starts nothing");
+  t.done();
+});
+
+test("a job submitted between the decision and the lease keeps the box", () => {
+  const trial = { layer: "nvda-worker" as const, package: "p", version: "1.0.0", code: "new" };
+  for (const [want, over] of [[named("w2"), {}], [{ kind: "count", count: 1 }, { trial }]] as const) {
+    const { t } = overdue();
+    const take = t.ledger.tryTake.bind(t.ledger);
+    t.ledger.tryTake = (spec) => { t.job(want, over); return take(spec); };
+    assert.deepEqual(next(t).end, null);
+    assert.deepEqual(maintained(t), []);
+    assert.deepEqual(t.asked(), []);
+    t.done();
+  }
+});
+
+test("a job in the queue that names the box, not yet written, keeps it for this pass", () => {
+  const { t } = overdue();
+  t.ledger.enqueue({ id: "j", holder: "fleet-jobs:j", kind: "capture", label: "A11-7", want: { named: ["w2"] }, enqueuedAt: t.now() });
+  assert.deepEqual(next(t).end, null);
+  assert.deepEqual(maintained(t), []);
+  assert.equal(t.asked().length, 1);
+  t.done();
+});
+
+test("a box a capture took after the decision is not put back", () => {
+  const { t } = overdue();
+  const take = t.ledger.tryTake.bind(t.ledger);
+  t.ledger.tryTake = (spec) => { take({ ...spec, id: "c", holder: "c", kind: "capture" }); return take(spec); };
+  assert.deepEqual(next(t).end, null);
+  assert.deepEqual(maintained(t), []);
+  t.done();
+});
+
+test("a second reading that fails lets the box go", () => {
+  const { t } = overdue();
+  const take = t.ledger.tryTake.bind(t.ledger);
+  t.ledger.tryTake = (spec) => { const took = take(spec); t.fleet.broken = "gone"; return took; };
+  assert.deepEqual(next(t).end, null);
+  assert.deepEqual(maintained(t), []);
+  t.done();
+});
+
+test("an unreadable fleet books nothing and writes nothing", () => {
+  const { t } = overdue();
+  const before = readFileSync(t.waits.path, "utf8");
+  writeFileSync(t.trialsPath, "{");
+  const answer = next(t);
+  assert.equal(answer.end, null);
+  assert.match(answer.unread!, /not JSON/);
+  assert.equal(readFileSync(t.waits.path, "utf8"), before);
+  t.done();
+});
+
+test("two waiters and two overdue boxes: the second is booked only after the first is reported", () => {
+  const t = rig({ boxes: ["w2", "w3"] });
+  for (const ticket of ["A11-1046", "A11-1047"]) for (const ask of t.wait(ticket).asks) if (ask.toldAt === null) t.told(ask);
+  const refresh = () => { t.wait("A11-1046"); t.wait("A11-1047"); };
+  for (let i = 0; i < 3; i += 1) { t.tick(4 * MIN); refresh(); }
+  const first = next(t).end!;
+  assert.deepEqual(next(t).end, null);
+  t.setTrials([trialOn(first.box === "w2" ? "w3" : "w2")]);
+  done(t, first.box, "ok");
+  assert.deepEqual(maintained(t), []);
+  assert.equal(t.idle().history.at(-1)!.outcome, "its trial there was ended and the box put back");
+  refresh();
+  assert.equal(next(t).end!.box, first.box === "w2" ? "w3" : "w2");
+  t.done();
+});
+
+test("a wait refreshed after the record was cleared closes the question, and the report still lets the box go", () => {
+  const { t, refresh } = overdue();
+  next(t);
+  t.setTrials([]);
+  refresh();
+  assert.deepEqual(t.asked(), []);
+  done(t, "w2", "ok");
+  assert.deepEqual(maintained(t), []);
+  t.done();
+});
+
+test("a deploy that ended well over a record that is still there, and one that failed, are not tried again", () => {
+  for (const [args, reason] of [[["ok"], /record is still there/], [["failed", "the read-back failed"], /the read-back failed/]] as const) {
+    const { t, refresh } = overdue();
+    next(t);
+    done(t, "w2", ...args);
+    assert.deepEqual(maintained(t), []);
+    refresh();
+    assert.deepEqual(next(t).end, null);
+    const box = t.idle().boxes![0]!;
+    assert.equal(box.ask, "could not be ended");
+    assert.match(box.askReason!, reason);
+    t.done();
+  }
+});
+
+test("a put-back refused before its play is tried again, shows why, and lets another overdue box go first", () => {
+  const { t, refresh } = overdue(["w2", "w3"], 2);
+  const first = next(t).end!.box;
+  done(t, first, "not-started", "a play is running");
+  assert.deepEqual(maintained(t), []);
+  const box = t.idle().boxes!.find((entry) => entry.box === first)!;
+  assert.match(box.ask, /^told /);
+  assert.equal(box.askReason, "a play is running");
+  refresh();
+  const second = next(t).end!.box;
+  assert.notEqual(second, first);
+  done(t, second, "not-started", "a play is running");
+  t.tick(MIN);
+  refresh();
+  assert.equal(next(t).end!.box, first, "the longest untried goes first");
+  t.done();
+});
+
+test("a program cut off: the lease lapses, and the next pass says failed while the record is there, ended when it is not", () => {
+  for (const cleared of [false, true]) {
+    const { t } = overdue();
+    next(t);
+    t.waitThrough(END_LEASE_MS - MIN, "A11-1046");
+    next(t);
+    assert.equal(t.idle().boxes![0]!.ask, "ending", "not while the lease lasts");
+    if (cleared) t.setTrials([]);
+    t.waitThrough(2 * MIN, "A11-1046");
+    next(t);
+    if (cleared) assert.equal(t.idle().history.at(-1)!.outcome, "its trial there was ended and the box put back");
+    else assert.match(t.idle().boxes![0]!.askReason!, /cut off/);
+    t.done();
+  }
+});
+
+test("end-done: a box, an outcome, and a reason unless it went well", () => {
+  const t = rig({ boxes: ["w2"] });
+  for (const args of [["w2"], ["w2", "maybe"], ["w2", "ok", "r", "more"]]) assert.match(t.run("trial-end-done", ...args).stderr, /usage/);
+  for (const args of [["w2", "failed"], ["w2", "not-started", "x".repeat(201)]]) assert.match(t.run("trial-end-done", ...args).stderr, /has a reason/);
+  t.done();
+});
+
+test("the figures: seconds idle per box, waits not yet satisfied, and which idle boxes are kept", () => {
+  const t = rig({ boxes: ["w2", "w3", "w4"], onTrial: ["w2", "w3"] });
+  const deps = () => ({ ...t.deps, store: t.store, ledger: t.ledger, idleFleet: t.idleFleet, sweep: t.sweep, waits: t.waits, trials: t.deps.trials!, known: t.deps.known!, now: t.now });
+  t.wait("A11-1046");
+  assert.equal(trialFigures(deps())!.waiting, 0, "a free box satisfies it");
+  t.wait("A11-1047");
+  t.answer("trial-keep", "w3", "--label", HOLDER, "--for", "1h", "--reason", "r");
+  assert.deepEqual(trialFigures(deps()), { boxes: [{ box: "w2", idleSeconds: 3600, kept: false }, { box: "w3", idleSeconds: 3600, kept: true }], waiting: 1 });
+  writeFileSync(t.waits.path, "{");
+  assert.equal(trialFigures(deps()), null);
+  writeFileSync(t.waits.path, `{"version":1,"waits":[],"asks":[],"keeps":[],"lastBusy":{},"history":[]}`);
+  t.fleet.broken = "gone";
+  assert.equal(trialFigures(deps()), null);
+  t.done();
+});
+
+test("the program's limit, the deploy's follow and the unit's timeout each outlast the one inside it", () => {
+  const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+  assert.equal(DEPLOY_LIMIT_MS, END_DEPLOY_MS);
+  const follow = /^const DEFAULT_PLAYBOOK_TIMEOUT_MS = (\d+) \* 60 \* 1000;$/m.exec(read("../fleet-playbook.ts"))!;
+  assert.ok(Number(follow[1]) * MIN < END_DEPLOY_MS && END_DEPLOY_MS < END_LEASE_MS);
+  const unit = /^TimeoutStartSec=(\d+)min$/m.exec(read("../../ansible/files/a11ign-fleet-trial-ends.service"))!;
+  assert.ok(Number(unit[1]) * MIN > END_DEPLOY_MS);
+});

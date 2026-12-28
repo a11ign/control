@@ -1,0 +1,11 @@
+[Unit]
+# A11-1092: once a minute. A run that is still going is not started a second time.
+Description=a11ign: look once a minute for a trial box to put back
+
+[Timer]
+OnCalendar=*-*-* *:*:30
+AccuracySec=5s
+Unit=a11ign-fleet-trial-ends.service
+
+[Install]
+WantedBy=timers.target

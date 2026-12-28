@@ -1,7 +1,7 @@
 /**
  * THE REMOTE HALF OF THE `fleet` COMMAND (A11-243, ADR `A11-243-adr-0001`).
  *
- *     node --import <tsx> src/fleet-jobs/remote.ts submit|recapture|status|cancel|list|tar|trial-wait|trial-told|trial-keep|trial-idle ...
+ *     node --import <tsx> src/fleet-jobs/remote.ts submit|recapture|status|cancel|list|tar|trial-wait|trial-told|trial-keep|trial-idle|trial-end-next|trial-end-done ...
  *
  * `cli.ts` reaches the control plane over its SSH and runs this from the service's OWN checkout, so the store is only ever read by code of the
  * same version as the service that writes it. Everything it answers is one JSON object (or list) on stdout; a refusal is a sentence on stderr and
@@ -38,7 +38,7 @@ import { parseTrialNvda, parseTrialSpec, trialOf } from "./trial.ts";
 import type { Trial } from "./trial.ts";
 import { exitWhenFlushed } from "./exit.ts";
 import { trialOfRelease } from "./trial-release.ts";
-import { trialIdle, trialKeep, trialTold, trialWait } from "../fleet-trial-waits/commands.ts";
+import { trialEndDone, trialEndNext, trialFigures, trialIdle, trialKeep, trialTold, trialWait } from "../fleet-trial-waits/commands.ts";
 import type { Answer, TrialDeps } from "../fleet-trial-waits/commands.ts";
 import { sourcesHere } from "../fleet-trial-waits/inputs.ts";
 import { WaitStore, waitsPathFromEnv } from "../fleet-trial-waits/store.ts";
@@ -473,13 +473,15 @@ const COMMANDS: Record<string, Handler> = {
   "trial-told": trialCommand(trialTold),
   "trial-keep": trialCommand(trialKeep),
   "trial-idle": trialCommand(trialIdle),
+  "trial-end-next": trialCommand(trialEndNext),
+  "trial-end-done": trialCommand(trialEndDone),
 };
 
 /** One remote command. PURE of process state: the store, the clock and stdin are handed in. */
 export function remote(argv: string[], deps: RemoteDeps): RemoteResult {
   const [command, ...rest] = argv;
   const handler = Object.hasOwn(COMMANDS, command ?? "") ? COMMANDS[command!]! : null;
-  if (!handler) return refuse("usage: remote.ts submit|recapture|status <id>|diff <id> [--page url]|cancel <id>|list [--label k] [--state s] [--limit n]|lease-list|figures|errors --since <time>|tar <id>|trial-wait|trial-told <ask>|trial-keep <box>|trial-idle");
+  if (!handler) return refuse("usage: remote.ts submit|recapture|status <id>|diff <id> [--page url]|cancel <id>|list [--label k] [--state s] [--limit n]|lease-list|figures|errors --since <time>|tar <id>|trial-wait|trial-told <ask>|trial-keep <box>|trial-idle|trial-end-next|trial-end-done <box> <outcome>");
   try {
     return handler(rest, deps, (deps.now ?? Date.now)());
   } catch (error) {
@@ -533,9 +535,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const known = (): string[] => boxes().map((w) => w.name);
   const ledgerPath = ledgerPathIn(ledgerDirFromEnv());
   const ledger = new LeaseLedger(ledgerPath);
-  const fleetRecords = (now: number, since: number): Inputs => readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes });
   // The three record paths are the control plane's own unless a test names others.
   const { idleFleet, sweep } = sourcesHere(process.env, boxes);
+  const waits = new WaitStore(waitsPathFromEnv());
+  const trials = () => readTrialsHere(process.env.A11Y_FLEET_TRIALS_FILE);
+  const trialRead = (now: number) => trialFigures({ store, ledger, idleFleet, sweep, waits, trials, known, now: () => now });
+  const fleetRecords = (now: number, since: number): Inputs =>
+    readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes, trialIdle: () => trialRead(now) });
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
   if (argv[0] === "submit") {
     try { input = await withResolvedTrial(input); } catch (error) {
@@ -543,8 +549,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       await exitWhenFlushed(REMOTE_EXIT.REFUSED);
     }
   }
-  const waits = new WaitStore(waitsPathFromEnv());
-  const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, sweep, waits, trials: () => readTrialsHere(process.env.A11Y_FLEET_TRIALS_FILE), stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
+  const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, sweep, waits, trials, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   await exitWhenFlushed(result.code);

@@ -222,3 +222,22 @@ test("silence is told as of the watch's last tick, a watch nobody keeps is not r
   watch(f.now - WATCH_STALE_MS - 1);
   assert.ok(lines(figures(f), "source_read").includes("box_watch=0"));
 });
+
+test("A11-1092: each idle trial box's seconds, how many idle unkept ones stand while a ticket waits, and how many wait, with no ticket key", () => {
+  const boxes = [{ box: "w2", idleSeconds: 900, kept: false }, { box: "w3", idleSeconds: 60, kept: true }, { box: "w4", idleSeconds: null, kept: false }];
+  const sent = (waiting: number) => {
+    const samples = figures(known(), { trialIdle: () => ({ boxes, waiting }) });
+    return ["trial_box_idle_seconds", "trial_boxes_idle_while_ticket_waits", "tickets_waiting_for_box"].map((name) => lines(samples, name));
+  };
+  assert.deepEqual(sent(2), [["w2=900", "w3=60"], ["=1"], ["=2"]]);
+  assert.deepEqual(sent(0)[1], ["=0"]);
+  assert.doesNotMatch(JSON.stringify(figures(known(), { trialIdle: () => ({ boxes, waiting: 1 }) })), /A11-/);
+});
+
+test("A11-1092: trial waits that cannot be read give no figure, never a zero, and say so", () => {
+  for (const trialIdle of [() => null, () => { throw new Error("unreadable"); }]) {
+    const samples = figures(known(), { trialIdle });
+    assert.deepEqual(samples.filter((s) => /trial|tickets_waiting/.test(s.name)), []);
+    assert.ok(lines(samples, "source_read").includes("trial_waits=0"));
+  }
+});
