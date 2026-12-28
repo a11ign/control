@@ -26,14 +26,18 @@ export type UnitState = { invocation: string; active: string; sub: string; statu
  */
 export type DeployMark = { trial: boolean; startedAt: string; boxes?: string[] };
 
+/** A run of `own-nvda.yml` under a deploy's unit name (A11-1094). It is no deploy: `--record-put-back` never reads it, and the start check reads its boxes. */
+export const OWN_NVDA_DESCRIPTION = "a11y-own-nvda:";
+
 const DEPLOY_DESCRIPTION = /^a11y-deploy:(put-back|trial):(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)(?::([\w.-]+(?:,[\w.-]+)*))?$/;
 export const BOX_NAME = /^[\w.-]+$/;
 
 /** No spaces or quotes, so it is safe in the shell command that starts the unit. */
-export function deployDescription({ trial, startedAt, boxes }: DeployMark): string {
+export function deployDescription({ trial, startedAt, boxes, ownNvda }: DeployMark & { ownNvda?: boolean }): string {
   const unsafe = (boxes ?? []).filter((box) => !BOX_NAME.test(box));
   if (unsafe.length) throw new Error(`not a box name: ${unsafe.join(" ")}`);
-  return `a11y-deploy:${trial ? "trial" : "put-back"}:${startedAt}${boxes?.length ? `:${boxes.join(",")}` : ""}`;
+  const kind = ownNvda ? OWN_NVDA_DESCRIPTION : `a11y-deploy:${trial ? "trial" : "put-back"}:`;
+  return `${kind}${startedAt}${boxes?.length ? `:${boxes.join(",")}` : ""}`;
 }
 
 export function parseDeployDescription(text: string): DeployMark | null {
@@ -54,6 +58,9 @@ export function boxDeployUnit(runId: string): string {
 
 /** Whether a unit is a deploy's: the one of the whole fleet, or one of named boxes. */
 export const isDeployUnit = (unit: string): boolean => DEPLOY_UNIT_NAME.test(unit);
+
+/** Every run that claims boxes, and every fleet run, starts under this ONE lock (A11-1094), so that two starts cannot both find nothing running. */
+export const START_LOCK = `/run/${DEPLOY_UNIT}.start.lock`;
 
 /** The record of every deploy run systemd still holds, one block each. The named unit always answers, so no block at all is a failed read. */
 export function deployRunsCommand(): string {
@@ -120,12 +127,13 @@ export function isInProgress({ active, sub }: Pick<UnitState, "active" | "sub">)
  * The start, under one `flock` per unit: read the state again, refuse a run in progress, and only then stop the ended unit and start.
  * `then` is everything that follows the check. The descriptor form, because `then` already carries quoted JSON.
  */
-export function guardedStart({ unit, then }: { unit: string; then: string }): string {
+export function guardedStart({ unit, then, lock = `/run/${unit}.start.lock`, check }: { unit: string; then: string; lock?: string; check?: string }): string {
   const running = [...IN_PROGRESS_ACTIVE_STATES.map((state) => `*ActiveState=${state}*`), "*SubState=running*"].join("|");
-  return `exec 9>/run/${unit}.start.lock || exit 1; flock 9 || exit 1; `
+  return `exec 9>${lock} || exit 1; flock 9 || exit 1; `
     + `state=$(systemctl show -p ActiveState -p SubState ${unit} 2>/dev/null); `
     // The running states first; an answer with no ActiveState is one that could not be read, and could not ask is not may proceed.
     + `case "$state" in ${running}) exit ${PLAY_RUNNING_EXIT_CODE};; *ActiveState=?*) ;; *) exit ${PLAY_UNREADABLE_EXIT_CODE};; esac; `
+    + (check ? `${check} || exit $?; ` : "")
     + then;
 }
 

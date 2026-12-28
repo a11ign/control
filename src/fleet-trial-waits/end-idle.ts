@@ -26,6 +26,8 @@ const CALL_TIMEOUT_MS = 60_000;
 const REPORT_TRIES = 3;
 const REASON_LIMIT = 200;
 
+type Booked = { box: string; lease: string };
+
 /** How a command of this checkout ended. `neverRan` is one that could not be started at all. */
 export type Ran = { status: number | null; output: string; neverRan?: boolean };
 
@@ -70,8 +72,11 @@ export function heldBoxes(output: string): string[] {
   return [...output.matchAll(/^ *(?:off the network|unknown): +(.+)$/gm)].flatMap(([, names]) => names!.split(", ")).filter((name) => /^[A-Za-z0-9-]+$/.test(name) && name !== "none");
 }
 
-const deployArgs = (box: string, allowOffline: string[]): string[] =>
-  ["run", "fleet:deploy", "--", `--limit=${box}`, "--allow-protocol-change", ...allowOffline.map((name) => `--allow-offline=${name}`)];
+/** The lease `trial-end-next` took on the box: held equal to `endHolder` of `decide.ts` by a test, which would bring the whole decision with it. */
+export const endLease = (box: string, ask: string): string => `fleet-trial-end:${box}:${ask}`;
+
+const deployArgs = ({ box, lease }: Booked, allowOffline: string[]): string[] =>
+  ["run", "fleet:deploy", "--", `--limit=${box}`, `--lease=${lease}`, "--allow-protocol-change", ...allowOffline.map((name) => `--allow-offline=${name}`)];
 
 const ran = (args: string[], timeoutMs: number, { pnpm }: EndIdleDeps): Promise<Ran> =>
   pnpm(args, timeoutMs).catch((error: unknown): Ran => ({ status: null, output: (error as Error).message, neverRan: true }));
@@ -80,10 +85,11 @@ const ran = (args: string[], timeoutMs: number, { pnpm }: EndIdleDeps): Promise<
  * The put-back of one box. Refused for boxes off the network, it wakes this box if it is one of them and asks once more, naming the others. All of it shares
  * one limit, which the box's lease outlasts.
  */
-async function putBack(box: string, deps: EndIdleDeps): Promise<Ran> {
+async function putBack(booked: Booked, deps: EndIdleDeps): Promise<Ran> {
+  const { box } = booked;
   const { log, now = Date.now } = deps;
   const until = now() + DEPLOY_LIMIT_MS;
-  const deploy = (allowOffline: string[]): Promise<Ran> => ran(deployArgs(box, allowOffline), until - now(), deps);
+  const deploy = (allowOffline: string[]): Promise<Ran> => ran(deployArgs(booked, allowOffline), until - now(), deps);
   const first = await deploy([]);
   const held = heldBoxes(first.output);
   if (outcomeOf(first) !== "not-started" || held.length === 0) return first;
@@ -116,14 +122,14 @@ export async function endIdle(deps: EndIdleDeps): Promise<number> {
   }
   if (next.unread !== null) deps.log(`no trial is ended, because the fleet could not be read: ${next.unread}`);
   if (next.end === null) return 0;
-  const { box, holder } = next.end;
+  const { box, holder, ask } = next.end;
   // It becomes a word of a command line, so it is a box's name and nothing else.
-  if (!/^[A-Za-z0-9-]+$/.test(box)) {
+  if (!/^[A-Za-z0-9-]+$/.test(box) || !/^[A-Za-z0-9._-]+$/.test(ask)) {
     deps.log(`refusing a box name that is not one: ${JSON.stringify(box)}`);
     return 1;
   }
   deps.log(`${box}: ${holder} was asked and did not answer; putting it back to production`);
-  const done = await putBack(box, deps);
+  const done = await putBack({ box, lease: endLease(box, ask) }, deps);
   if (mayStillRun(done)) {
     deps.log(`${box}: the play may still be running, so the box stays booked until its lease lapses: ${reasonOf(done)}`);
     return 0;

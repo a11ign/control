@@ -235,6 +235,6 @@ test("--layer-ref is refused on a playbook that pins no layer, and forwarded as 
 
 test("fleet-playbook declares the flag, and sends the pins in the command it builds", () => {
   const source = readFileSync(resolve(REPO, "packages/control/src/fleet-playbook.ts"), "utf8");
-  assert.match(source, /"--display-mode=", "--layer-ref="\]/, "an undeclared flag is IGNORED, so it must be on the list");
+  assert.match(source, /"--display-mode=", "--layer-ref=",/, "an undeclared flag is IGNORED, so it must be on the list");
   assert.match(source, /\+ layerCommitsExtraVars\(layerCommits\)/);
 });

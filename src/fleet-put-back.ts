@@ -8,7 +8,7 @@ import { chooseRuns, type ChosenRun } from "./fleet-deploy-runs/put-back-runs.ts
 import { retakeDriftRecordFor } from "./fleet-drift-refresh.ts";
 import { recapBoxes, trialOutcome } from "./fleet-jobs/trial-recap.ts";
 import { BOX_NAME, deployRunsCommand, journalCommand, playUnitName } from "./fleet-play-unit.ts";
-import { afterPutBack, deployedAndReadBack, withoutBoxes, type TrialRecord, type TrialsRead } from "./fleet-trials.ts";
+import { afterPutBack, deployedAndReadBack, withoutWorkerTrials, type TrialRecord, type TrialsRead } from "./fleet-trials.ts";
 import { ControlPlaneUnread, READ_TIMEOUT_MS, askAgain, whySshFailed, type Clock } from "./ssh-retry.ts";
 
 export const RECORD_PUT_BACK_FLAG = "--record-put-back";
@@ -76,7 +76,7 @@ function clearReadBack({ log, startedAt, boxes }: PutBackRun, remote: Remote, pa
     // Counted before the write, which may land and lose its answer.
     attempted = readBack.filter((box) => !passes.cleared.has(box));
     for (const box of readBack) passes.cleared.add(box);
-    return withoutBoxes(records, readBack);
+    return withoutWorkerTrials(records, readBack);
   }, { timeoutMs: READ_TIMEOUT_MS });
 }
 

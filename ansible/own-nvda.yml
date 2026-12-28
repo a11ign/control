@@ -1,10 +1,10 @@
 ---
 # PUT OUR NVDA ON NAMED BOXES, beside guidepup's, or take it off again (A11-814, step 7 of 13).
 #
-#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/own-nvda.yml --limit a11y-worker-2,a11y-worker-3
-#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/own-nvda.yml --limit a11y-worker-2,a11y-worker-3 -e own_nvda_state=absent
+#     pnpm run fleet:own-nvda -- --owner=<ticket> --limit=a11y-worker-2,a11y-worker-3
+#     pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=a11y-worker-2,a11y-worker-3
 #
-# Run it on the control plane, with `fleet lease list` showing nothing running or held on the boxes.
+# RUN IT THROUGH THAT COMMAND (A11-1094), never by hand: it leases the boxes, refuses one that another ticket holds, and records the build.
 #
 # It installs into `%LOCALAPPDATA%\a11ign\own-nvda` of the worker's account, the folder the worker reads when a capture asks for `"screenReaderBackend": "own"`.
 # guidepup's NVDA is not touched, so the NVDA a box reports does not change and this is not drift.

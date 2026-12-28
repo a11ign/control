@@ -8,6 +8,7 @@ import { DEPLOY_LIMIT_MS } from "./end-idle.ts";
 import { idleWords } from "../fleet-trials.ts";
 import { HOLDER, MIN, named, rig, trialOn } from "./waits.fixture.ts";
 import type { Want } from "../fleet-leases/types.ts";
+import { NO_WORKER_TRIAL, type TrialRecord } from "../fleet-trials.ts";
 
 type Rig = ReturnType<typeof rig>;
 
@@ -380,5 +381,15 @@ test("the figures say of a box that came free since the last pass that it has be
   t.wait("A11-1046");
   t.ledger.releaseAll("c");
   assert.deepEqual(trialFigures({ ...t.deps, now: t.now } as TrialDeps)!.boxes, [{ box: "w2", idleSeconds: 0, kept: false }]);
+  t.done();
+});
+
+test("A11-1094: a record of our NVDA alone, which the put-back keeps, does not say the trial still stands", () => {
+  const { t } = overdue();
+  next(t);
+  const [standing] = JSON.parse(readFileSync(t.trialsPath, "utf8")) as TrialRecord[];
+  t.setTrials([{ ...standing!, release: NO_WORKER_TRIAL, code: NO_WORKER_TRIAL, core: NO_WORKER_TRIAL, ownNvda: "a.addon (run 1)" }]);
+  done(t, "w2", "ok");
+  assert.deepEqual(t.record().asks, [], "the ask is closed, not left as a failed end");
   t.done();
 });

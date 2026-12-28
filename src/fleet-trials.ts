@@ -31,7 +31,21 @@ export type TrialRecord = {
   box: string; owner: string; release: string; code: string; core: string; startedAt: string;
   /** The NVDA version `--trial-nvda` named, `null` when the trial named none. Absent on a record from before A11-835, which cannot say. */
   nvda?: string | null;
+  /** The build of our own NVDA the box carries for this owner (A11-1094), as `ownNvdaBuild` words it. */
+  ownNvda?: string;
 };
+
+/**
+ * `release`, `code` and `core` of a box that carries our NVDA and no worker trial: it serves the manifest's worker. A word and not an empty string, because a
+ * reader on an older version reads a record with an empty field as an unreadable file.
+ */
+export const NO_WORKER_TRIAL = "manifest";
+
+/** Whether a record is only of our own NVDA: guidepup's is untouched, so such a box takes any job and a deploy has nothing to put back on it. */
+export const isOwnNvdaOnly = (record: TrialRecord): boolean => record.ownNvda !== undefined && record.release === NO_WORKER_TRIAL;
+
+/** The trials that keep a box from other tickets' jobs: every record but those of our own NVDA alone. */
+export const workerTrialsOf = (read: TrialsRead): TrialsRead => "unreadable" in read ? read : { records: read.records.filter((record) => !isOwnNvdaOnly(record)) };
 
 /** The trial file as read: its records, or why it could not be read. */
 export type TrialsRead = { records: TrialRecord[] } | { unreadable: string };
@@ -52,7 +66,8 @@ const isRecord = (value: unknown): value is TrialRecord => {
   if (typeof value !== "object" || value === null) return false;
   const r = value as Record<string, unknown>;
   const nvdaIsWhole = r.nvda === undefined || r.nvda === null || (typeof r.nvda === "string" && r.nvda !== "");
-  return nvdaIsWhole && ["box", "owner", "release", "code", "core", "startedAt"].every((key) => typeof r[key] === "string" && r[key] !== "") && !Number.isNaN(Date.parse(r.startedAt as string));
+  const ownIsWhole = r.ownNvda === undefined || (typeof r.ownNvda === "string" && r.ownNvda !== "");
+  return nvdaIsWhole && ownIsWhole && ["box", "owner", "release", "code", "core", "startedAt"].every((key) => typeof r[key] === "string" && r[key] !== "") && !Number.isNaN(Date.parse(r.startedAt as string));
 };
 
 /** The records a file holds. An absent file is none; text that is not a list of whole records is `unreadable`, never read as none. */
@@ -73,6 +88,51 @@ export function withTrials(records: TrialRecord[], added: TrialRecord[]): TrialR
 /** The records without these boxes: a put-back removes each box that reads back on the manifest, so a partial one leaves exactly the boxes still on trial. */
 export function withoutBoxes(records: TrialRecord[], boxes: string[]): TrialRecord[] {
   return records.filter((record) => !boxes.includes(record.box));
+}
+
+/** The boxes of `boxes` that another ticket than `owner` holds in a record that `held` accepts, as `<box> (<owner>)`. */
+export function heldByOthers(records: TrialRecord[], boxes: string[], owner: string, held: (record: TrialRecord) => boolean = () => true): string[] {
+  return records.filter((record) => boxes.includes(record.box) && record.owner !== owner && held(record)).map((record) => `${record.box} (${record.owner})`);
+}
+
+/** The records after our NVDA `build` is put on `boxes` for `owner`: the owner's worker trial on a box stands, and gains the build. */
+export function withOwnNvda(records: TrialRecord[], { boxes, owner, build, startedAt }: { boxes: string[]; owner: string; build: string; startedAt: string }): TrialRecord[] {
+  return withTrials(records, boxes.map((box) => {
+    const standing = records.find((record) => record.box === box && record.owner === owner);
+    return standing ? { ...standing, ownNvda: build } : { box, owner, release: NO_WORKER_TRIAL, code: NO_WORKER_TRIAL, core: NO_WORKER_TRIAL, startedAt, ownNvda: build };
+  }));
+}
+
+/** The records after our NVDA is taken off `boxes`: a box with a worker trial keeps it, any other leaves the file. */
+export function withoutOwnNvda(records: TrialRecord[], boxes: string[]): TrialRecord[] {
+  return records.flatMap((record) => {
+    if (!boxes.includes(record.box) || record.ownNvda === undefined) return [record];
+    if (isOwnNvdaOnly(record)) return [];
+    return [without(record, "ownNvda")];
+  });
+}
+
+/** A new worker trial's records over the standing ones: the same owner's NVDA stays named on its box. */
+export function withWorkerTrials(records: TrialRecord[], added: TrialRecord[]): TrialRecord[] {
+  return withTrials(records, added.map((record) => {
+    const own = records.find((standing) => standing.box === record.box && standing.owner === record.owner)?.ownNvda;
+    return own === undefined ? record : { ...record, ownNvda: own };
+  }));
+}
+
+function without(record: TrialRecord, field: "nvda" | "ownNvda"): TrialRecord {
+  const copy = { ...record };
+  delete copy[field];
+  return copy;
+}
+
+/** The records once the worker trials on `boxes` have ended: a box that still carries our NVDA keeps a record of that alone. */
+export function withoutWorkerTrials(records: TrialRecord[], boxes: string[]): TrialRecord[] {
+  return records.flatMap((record) => {
+    if (!boxes.includes(record.box)) return [record];
+    if (record.ownNvda === undefined) return [];
+    return [{ ...without(record, "nvda"), release: NO_WORKER_TRIAL, code: NO_WORKER_TRIAL, core: NO_WORKER_TRIAL }];
+  });
 }
 
 const BOX = /^[A-Za-z0-9._-]+$/;
@@ -112,7 +172,7 @@ export type TrialIdle = { idleSince: string | null; waiting: string[]; ask: stri
 export type TrialIdleRead = { boxes: (TrialIdle & { box: string; holder: string })[] } | { unread: string };
 
 /** The idle fields are absent when the box is not in the answer, or nothing answered: a control plane one version behind sends none. */
-export type TrialStatus = { box: string; owner: string; release: string; startedAt: string } & Ownership & { orphaned: boolean } & Partial<TrialIdle>;
+export type TrialStatus = { box: string; owner: string; release: string; startedAt: string; ownNvda?: string } & Ownership & { orphaned: boolean } & Partial<TrialIdle>;
 
 /** Every record with its ownership. `jobsOf` answers per owner, null when that owner's jobs could not be read. An unowned trial is ORPHANED: ownership already lapses `OWNER_GRACE_MS` after the owner's last sign, so unowned is "no fleet job for more than 2 h". */
 export function trialStatuses({ records, jobsOf, now, idle = null }: { records: TrialRecord[]; jobsOf: (owner: string) => OwnerJob[] | null; now: number; idle?: TrialIdleRead | null }): TrialStatus[] {
@@ -124,7 +184,7 @@ export function trialStatuses({ records, jobsOf, now, idle = null }: { records: 
   return records.map((record) => {
     const ownership = ownershipOf({ record, jobs: jobs(record.owner), now });
     const orphaned = ownership.owned === false; // owned lapses 2 h after the last sign of the owner, so unowned IS "no fleet job for more than 2 h"
-    return { box: record.box, owner: record.owner, release: record.release, startedAt: record.startedAt, ...ownership, orphaned, ...idleOf(record, idle) };
+    return { box: record.box, owner: record.owner, release: record.release, startedAt: record.startedAt, ...(record.ownNvda === undefined ? {} : { ownNvda: record.ownNvda }), ...ownership, orphaned, ...idleOf(record, idle) };
   });
 }
 
@@ -185,7 +245,8 @@ export function excuseTrials<T extends TrialDifference>({ differences, manifestC
   if ("unreadable" in trials) return { differences, refusals: [`no trial is excused: ${trials.unreadable}`] };
   const refusals: string[] = [];
   const excusing = new Map<string, TrialRecord>();
-  for (const record of trials.records.filter(({ box }) => differences.some((difference) => difference.box === box))) {
+  // Our own NVDA alone changes nothing a difference could be, so its record neither excuses nor is refused.
+  for (const record of trials.records.filter((entry) => !isOwnNvdaOnly(entry) && differences.some((difference) => difference.box === entry.box))) {
     const refusal = trialRefusal({ record, code: workerCodeOf(record.box, differences, manifestCode), jobsOf, now });
     if (refusal === null) excusing.set(record.box, record);
     else refusals.push(`the trial of ${record.owner} on ${record.box} excuses nothing: ${refusal}`);
@@ -234,16 +295,24 @@ export function idleWords(holder: string, { idleSince, waiting = [], ask = "none
 }
 
 /** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
+/** The commands that undo what a box's record names: the worker's trial, our own NVDA, or both. */
+function putBackAdvice({ release, ownNvda, owner, box }: TrialStatus): string {
+  const ownOff = ownNvda === undefined ? null : `pnpm run fleet:own-nvda -- --off --owner=${owner} --limit=${box}`;
+  return [release === NO_WORKER_TRIAL ? null : "pnpm run fleet:deploy", ownOff].filter(Boolean).join(" and ");
+}
+
 export function trialLines(statuses: TrialStatus[], now: number): string[] {
   return statuses.map((status) => {
     const words = idleWords(status.owner, status, now);
     const idle = words && `; ${words}`;
+    const own = status.ownNvda === undefined ? "" : `our NVDA ${status.ownNvda}`;
+    const what = [status.release === NO_WORKER_TRIAL ? "" : status.release, own].filter(Boolean).join(" and ");
     if (status.orphaned) {
-      return `TRIAL ORPHANED ${status.box}: ${status.owner} has had no fleet job for ${hours(now - Date.parse(status.lastSeen!))}; put it back with pnpm run fleet:deploy${idle}`;
+      return `TRIAL ORPHANED ${status.box}: ${status.owner} has had no fleet job for ${hours(now - Date.parse(status.lastSeen!))}; put it back with ${putBackAdvice(status)}${idle}`;
     }
     const tooOld = now - Date.parse(status.startedAt) >= TRIAL_MAX_MS ? ` (older than ${TRIAL_MAX_MS / 3_600_000} h: its box counts as off the manifest)` : "";
     const note = `${status.owned === null ? " (owner unread: the fleet job service could not be asked)" : status.owned ? "" : " (unowned)"}${tooOld}`;
-    return `TRIAL ${status.box}: ${status.release} for ${status.owner} since ${status.startedAt}${note}${idle}`;
+    return `TRIAL ${status.box}: ${what} for ${status.owner} since ${status.startedAt}${note}${idle}`;
   });
 }
 
@@ -270,8 +339,8 @@ export function deployedAndReadBack(boxes: string[], log: string): string[] {
  * Every other record stays, so a partial put-back names exactly what is still on trial.
  */
 export function afterPutBack(records: TrialRecord[], log: string): { records: TrialRecord[]; cleared: string[] } {
-  const cleared = deployedAndReadBack(records.map((record) => record.box), log);
-  return { records: withoutBoxes(records, cleared), cleared };
+  const cleared = deployedAndReadBack(records.filter((record) => !isOwnNvdaOnly(record)).map((record) => record.box), log);
+  return { records: withoutWorkerTrials(records, cleared), cleared };
 }
 
 /** The put-back from the file's text: the records left and the boxes cleared, or why the file could not be read. A file that cannot be read is never "no records" (review of #183). */

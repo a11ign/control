@@ -19,8 +19,8 @@ import type { Inputs, Job, PlayFailure, Source } from "./inputs.ts";
 /** Literals held equal to their owners' by a test: importing those modules would bring a box client or an ssh route with them. */
 export const AUTO_OFF_STATE = "runs/fleet-auto-off-state.json";
 export const SINCE_RECORD = "/var/lib/a11y-fleet-sweep/since.json";
-/** The units of the plays that change what a box runs (`a11y-fleet-<playbook>`). */
-export const UPDATE_UNITS = ["a11y-fleet-deploy.service", "a11y-fleet-patch.service", "a11y-fleet-provision-role.service"];
+/** The units of the plays that change what a box runs (`a11y-fleet-<playbook>`), and of each deploy of named boxes (A11-1094). `journalctl -u` takes a pattern. */
+export const UPDATE_UNITS = ["a11y-fleet-deploy.service", "a11y-fleet-deploy-*.service", "a11y-fleet-patch.service", "a11y-fleet-provision-role.service"];
 
 const RECAP = /^(\S+)\s*:\s+ok=\d+\s+changed=\d+\s+unreachable=(\d+)\s+failed=(\d+)/;
 const DAY_MS = 24 * 3_600_000;
