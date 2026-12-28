@@ -231,6 +231,7 @@ test("A11-1092: each idle trial box's seconds, how many idle unkept ones stand w
   };
   assert.deepEqual(sent(2), [["w2=900", "w3=60"], ["=1"], ["=2"]]);
   assert.deepEqual(sent(0)[1], ["=0"]);
+  assert.deepEqual(sent(1)[1], ["=1"]);
   assert.doesNotMatch(JSON.stringify(figures(known(), { trialIdle: () => ({ boxes, waiting: 1 }) })), /A11-/);
 });
 
@@ -240,4 +241,10 @@ test("A11-1092: trial waits that cannot be read give no figure, never a zero, an
     assert.deepEqual(samples.filter((s) => /trial|tickets_waiting/.test(s.name)), []);
     assert.ok(lines(samples, "source_read").includes("trial_waits=0"));
   }
+});
+
+test("a copy whose updater state is missing marks the copies source unread", () => {
+  const f = known();
+  rmSync(f.copyStates.jobs);
+  assert.ok(lines(figures(f), "source_read").includes("copies=0"));
 });

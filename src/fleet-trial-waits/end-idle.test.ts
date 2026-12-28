@@ -1,9 +1,14 @@
 /** THE PROGRAM THAT PUTS A BOX BACK (A11-1092), with a stand-in for the control machine and for the deploy. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { linkGate } from "../fleet-playbook.ts";
 import { playUnitName, startedMessage } from "../fleet-play-unit.ts";
-import { endIdle, reasonOf } from "./end-idle.ts";
+import { DEPLOY_LIMIT_MS, endIdle, heldBoxes, mayStillRun, outcomeOf, reasonOf } from "./end-idle.ts";
 import type { Ran } from "./end-idle.ts";
 
 const STARTED = startedMessage({ unit: playUnitName("deploy.yml"), host: "10.0.0.1" });
@@ -127,4 +132,76 @@ test("a box that does not wake is not deployed to, and is tried again later", as
   assert.equal(await endIdle(s.deps), 0);
   assert.equal(s.deploys.length, 2);
   assert.deepEqual(s.calls[1]!.slice(2), ["not-started", "fleet:deploy exit 2: REFUSING: a11y-worker-10 is off the network and fleet:wake did not bring it back"]);
+});
+
+test("a command that could not be run started nothing, whatever it says; a stopped one may be running", () => {
+  const unrun: Ran = { status: null, output: STARTED, neverRan: true };
+  assert.deepEqual([outcomeOf(unrun), mayStillRun(unrun)], ["not-started", false]);
+  assert.equal(mayStillRun({ status: null, output: "" }), true);
+});
+
+test("only a layer-2 refusal names held boxes, and only box names", () => {
+  assert.deepEqual(heldBoxes("  off the network:  w2\n"), []);
+  assert.deepEqual(heldBoxes("holds this write at layer 2\n  off the network:  w2, $(x)\n  unknown:          none\n"), ["w2"]);
+});
+
+test("a refusal that names no box, or one after the play started, is not asked again", async () => {
+  for (const ran of [{ status: 2, output: "REFUSING deploy.yml: a hold" }, { status: 4, output: `${STARTED}${hold(["a11y-worker-2"]).output}\nPLAY RECAP` }]) {
+    const s = stand({ ran });
+    assert.equal(await endIdle(s.deps), 0);
+    assert.equal(s.deploys.length, 1);
+  }
+});
+
+test("a command that said nothing still gets a reason, and the journal gets it", async () => {
+  assert.equal(reasonOf({ status: 1, output: "" }), "fleet:deploy exit 1: it printed nothing");
+  const s = stand({ ran: { status: 1, output: "" } });
+  await endIdle(s.deps);
+  assert.equal(s.lines.at(-1), "a11y-worker-10: not-started: fleet:deploy exit 1: it printed nothing");
+});
+
+test("every command of one put-back shares one limit", async () => {
+  const limits: number[] = [];
+  let now = 1000;
+  const s = inTurn(hold(["a11y-worker-10"]), { status: 0, output: "up" }, OK);
+  const answer = s.deps.pnpm;
+  await endIdle({ ...s.deps, now: () => now, pnpm: async (args: string[], timeoutMs: number) => { limits.push(timeoutMs); now += 60_000; return answer(args); } });
+  assert.deepEqual(limits, [DEPLOY_LIMIT_MS, DEPLOY_LIMIT_MS - 60_000, DEPLOY_LIMIT_MS - 120_000]);
+});
+
+/** The program as the unit runs it, with stand-ins for `ssh` and `pnpm` first on the PATH. 192.0.2.1 is nobody's address (RFC 5737). */
+function program(ssh: string, pnpm: string) {
+  const dir = mkdtempSync(join(tmpdir(), "end-idle-"));
+  for (const [name, body] of [["ssh", ssh], ["pnpm", pnpm]] as const) {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./end-idle.ts", import.meta.url))], { encoding: "utf8", timeout: 30_000,
+    env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, LOG: join(dir, "log"), A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "key") } });
+  let log = "";
+  try { log = readFileSync(join(dir, "log"), "utf8"); } catch { /* nothing was run */ }
+  rmSync(dir, { recursive: true, force: true });
+  return { ...run, log };
+}
+
+const SSH = `for last; do :; done
+echo "$last" >> "$LOG"
+case "$last" in *trial-end-next*) echo '{"end":{"box":"w2","holder":"A11-1","ask":"a"},"unread":null}';; *) echo '{}';; esac`;
+
+test("the program asks over ssh, runs pnpm in this checkout, passes its output on and reports", () => {
+  const run = program(SSH, `echo "pnpm $* in $PWD" >> "$LOG"; echo "out words"; echo "REFUSING: err words" >&2; exit 2`);
+  assert.equal(run.status, 0, run.stderr);
+  const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
+  assert.ok(run.log.includes(`pnpm run fleet:deploy -- --limit=w2 --allow-protocol-change in ${root}\n`), run.log);
+  assert.match(run.stdout, /out words\n[\s\S]*w2: not-started: fleet:deploy exit 2: REFUSING: err words/);
+  assert.match(run.stdout, /REFUSING: err words\n/);
+  assert.match(run.log, /'trial-end-done' 'w2' 'not-started'/);
+});
+
+test("the program: a control machine that answers with an error is said, and nothing is run", () => {
+  const run = program(`echo "warning" >&2; echo "no such verb" >&2; exit 2`, `echo ran >> "$LOG"`);
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /could not ask which trial may end: no such verb\n/);
+  assert.equal(run.log, "");
+  assert.match(program("exit 3", "true").stdout, /could not ask which trial may end: exit 3\n/);
 });

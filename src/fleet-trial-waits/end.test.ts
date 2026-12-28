@@ -224,3 +224,73 @@ test("the program's limit, the deploy's follow and the unit's timeout each outla
   const unit = /^TimeoutStartSec=(\d+)min$/m.exec(read("../../ansible/files/a11ign-fleet-trial-ends.service"))!;
   assert.ok(Number(unit[1]) * MIN > END_DEPLOY_MS);
 });
+
+test("only a capture waiter that names the box holds it back, not a maintenance run or one for any box", () => {
+  for (const [kind, want] of [["maintain", { named: ["w2"] }], ["capture", { count: 1 }], ["capture", { named: ["w9"] }]] as const) {
+    const { t } = overdue();
+    t.ledger.enqueue({ id: "j", holder: "j", kind, label: "A11-7", want, enqueuedAt: t.now() });
+    assert.equal(next(t).end?.box, "w2", `${kind} ${JSON.stringify(want)}`);
+    t.done();
+  }
+});
+
+test("a long reason a box could not be booked is cut to the limit, and a reason of exactly the limit is taken", () => {
+  const { t } = overdue();
+  const take = t.ledger.tryTake.bind(t.ledger);
+  t.ledger.tryTake = (spec) => { take({ ...spec, id: "c", holder: "c".repeat(300), kind: "capture" }); return take(spec); };
+  next(t);
+  assert.equal(t.record().asks[0]!.notStarted!.reason.length, 200);
+  t.done();
+  const other = overdue().t;
+  next(other);
+  done(other, "w2", "failed", "x".repeat(200));
+  other.done();
+});
+
+test("a cut-off put-back lets the next box be booked", () => {
+  const { t, refresh } = overdue(["w2", "w3"], 2);
+  const first = next(t).end!.box;
+  t.waitThrough(END_LEASE_MS + MIN, "A11-1046", "--boxes", "2");
+  refresh();
+  const after = next(t).end!.box;
+  assert.notEqual(after, first);
+  t.done();
+});
+
+test("end-done touches only the put-back of the box it names", () => {
+  const { t } = overdue(["w2", "w3"], 2);
+  const first = next(t).end!.box;
+  const other = first === "w2" ? "w3" : "w2";
+  const asks = t.record().asks;
+  done(t, other, "failed", "not the one being ended");
+  assert.deepEqual(t.record().asks, asks);
+  assert.deepEqual(maintained(t), [first]);
+  t.done();
+});
+
+test("a new trial on the box is not the one that was being ended", () => {
+  const { t } = overdue();
+  next(t);
+  t.setTrials([trialOn("w2", "A11-2000", new Date(t.now()).toISOString())]);
+  done(t, "w2", "ok");
+  assert.equal(t.record().asks.length, 0);
+  t.done();
+});
+
+test("a failed put-back is not recorded as ended although the record has gone", () => {
+  const { t } = overdue();
+  next(t);
+  t.setTrials([]);
+  done(t, "w2", "failed", "the read-back failed");
+  assert.equal(t.record().asks[0]!.failed!.reason, "the read-back failed");
+  t.done();
+});
+
+test("end-done refuses when the trial records cannot be read, and keeps the box booked", () => {
+  const { t } = overdue();
+  next(t);
+  writeFileSync(t.trialsPath, "{");
+  assert.match(t.run("trial-end-done", "w2", "ok").stderr, /not JSON/);
+  assert.deepEqual(maintained(t), ["w2"]);
+  t.done();
+});
