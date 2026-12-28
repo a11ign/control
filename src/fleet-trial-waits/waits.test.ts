@@ -576,6 +576,8 @@ test("a trial command is refused when any one record it needs is not configured;
   assert.match(unknown.stderr, /not boxes in the inventory: w9/);
   assert.equal(remote(["trial-wait", "--label", "A11-1046", "--box", "w2"], { ...t.deps, known: undefined }).code, 0);
   assert.match(t.run("trial-wait", "--boxes", "1").stderr, /: "" is not one/);
+  assert.match(t.run("trial-wait", "--label", "nonsense", "--boxes", "1").stderr, /: "nonsense" is not one/);
+  assert.equal(remote(["trial-wait", "--label", "A11-1046", "--box", "w9"], { ...t.deps, known: () => ["w9"] }).code, 0, "`known`, when given, is the check");
   assert.match(t.run("trial-wait", "--label", "A11-1046", "--boxes", "1.5").stderr, /whole number/);
   t.done();
 });
@@ -588,15 +590,16 @@ test("a job that has ended without a capture does not hold a box it named", () =
   t.done();
 });
 
-test("ties go by number: of two tickets that began together A11-9 is before A11-10, and of two boxes w2 before w10", () => {
-  const t = rig({ boxes: ["w10", "w2"] });
-  t.fleet.broken = "not yet";
-  t.wait("A11-10");
-  t.wait("A11-9");
-  t.fleet.broken = null;
-  t.wait("A11-9");
-  assert.deepEqual(t.asked(), [["w2", ["A11-9"]], ["w10", ["A11-10"]]]);
-  t.done();
+test("ties go by number: of two tickets that began together A11-9 is before A11-10, however they arrived, and of two boxes w2 before w10", () => {
+  for (const arrival of [["A11-10", "A11-9"], ["A11-9", "A11-10"]] as const) {
+    const t = rig({ boxes: ["w10", "w2"] });
+    t.fleet.broken = "not yet";
+    for (const ticket of arrival) t.wait(ticket);
+    t.fleet.broken = null;
+    t.wait("A11-9");
+    assert.deepEqual(t.asked(), [["w2", ["A11-9"]], ["w10", ["A11-10"]]], arrival.join());
+    t.done();
+  }
 });
 
 test("the job store: a submit still in flight and a damaged job the service has ended are passed over; an unreadable state or a missing store is not", () => {
