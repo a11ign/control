@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerPathIn } from "../fleet-leases/paths.ts";
+import { JobStore } from "../fleet-jobs/store.ts";
 
 const REMOTE = new URL("../fleet-jobs/remote.ts", import.meta.url).pathname;
 const INVENTORY = ["==> /etc/a11ign/inventory.yml", "all:", "  children:", "    a11y_workers:", "      hosts:", "        w2:", "          ansible_host: 192.0.2.2", ""].join("\n");
@@ -18,6 +19,9 @@ test("the program: a ticket waits, is answered about the idle box, the box is bo
     const file = (name: string, text: string): string => { writeFileSync(join(dir, name), text); return join(dir, name); };
     file("inventory", INVENTORY);
     chmodSync(file("ssh", `#!/bin/sh\ncat '${join(dir, "inventory")}'\n`), 0o755);
+    const journal = file("journal-args", "");
+    chmodSync(file("journalctl", `#!/bin/sh\necho "$@" >> '${journal}'\n`), 0o755);
+    writeFileSync(new JobStore(join(dir, "jobs")).servicePath(), JSON.stringify({ heartbeatAt: new Date().toISOString() }));
     const trials = file("trials.json", JSON.stringify([{ box: "w2", owner: "A11-1", release: "nvda-worker@1.0.0", code: "c", core: "c", startedAt: "2026-10-25T09:00:00Z" }]));
     const waits = join(dir, "waits.json");
     const env = { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "no-key"),
@@ -48,8 +52,11 @@ test("the program: a ticket waits, is answered about the idle box, the box is bo
     assert.deepEqual(ledger.ledger.leases.map((lease) => [lease.boxes, lease.label]), [[["w2"], "A11-1"]]);
     const figures = sample();
     assert.ok(figures("a11y_fleet_trial_box_idle_seconds", { box: "w2" })! >= 0);
+    assert.equal(figures("a11y_fleet_box_state", { box: "w2", state: "held" }), 1, "the figures read this ledger");
+    assert.equal(figures("a11y_fleet_service_up"), 1, "the figures are read as of now");
     for (const source of ["inventory", "ledger", "jobs", "trial_waits"]) assert.equal(figures("a11y_fleet_source_read", { source }), 1, source);
-    assert.match(run("errors", "--since", "2026-10-25T00:00:00Z"), /./);
+    run("errors", "--since", "2026-10-25T00:00:00Z");
+    for (const call of readFileSync(journal, "utf8").trim().split("\n")) assert.match(call, /--since @\d+ /, "every read of the plays' journal has a time to start from");
 
     writeFileSync(trials, "[]");
     run("trial-end-done", "w2", "ok");

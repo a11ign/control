@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linkGate } from "../fleet-playbook.ts";
 import { playUnitName, startedMessage } from "../fleet-play-unit.ts";
-import { DEPLOY_LIMIT_MS, endIdle, heldBoxes, mayStillRun, outcomeOf, reasonOf } from "./end-idle.ts";
+import { DEPLOY_LIMIT_MS, endIdle, heldBoxes, mayStillRun, outcomeOf, pnpmHere, reasonOf } from "./end-idle.ts";
 import type { Ran } from "./end-idle.ts";
 
 const STARTED = startedMessage({ unit: playUnitName("deploy.yml"), host: "10.0.0.1" });
@@ -205,4 +205,20 @@ test("the program: a control machine that answers with an error is said, and not
   assert.match(run.stdout, /could not ask which trial may end: no such verb\n/);
   assert.equal(run.log, "");
   assert.match(program("exit 3", "true").stdout, /could not ask which trial may end: exit 3\n/);
+});
+
+test("a command of this checkout is stopped at its limit, and reads as maybe still running", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "end-idle-limit-"));
+  writeFileSync(join(dir, "pnpm"), "#!/bin/sh\nexec sleep 5\n");
+  chmodSync(join(dir, "pnpm"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const ran = await pnpmHere(["run", "fleet:deploy"], 200);
+    assert.equal(ran.status, null);
+    assert.equal(mayStillRun(ran), true);
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

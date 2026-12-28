@@ -332,6 +332,7 @@ test("a box leased to a capture is passed over, and the next overdue box is book
   const { t } = overdue(["w2", "w3"], 2);
   t.ledger.tryTake({ id: "c", holder: "c", kind: "capture", label: "A11-7", boxes: ["w2"], ttlMs: 60 * MIN });
   assert.equal(next(t).end?.box, "w3");
+  assert.deepEqual(t.asked().map(([box]) => box), ["w3"], "the second reading still sees another box's lease");
   t.done();
 });
 
@@ -361,5 +362,23 @@ test("the figures count a ticket with no free box at all, and no longer count on
   assert.equal(trialFigures({ ...t.deps, now: t.now } as TrialDeps)!.waiting, 1);
   t.tick(6 * MIN);
   assert.equal(trialFigures({ ...t.deps, now: t.now } as TrialDeps)!.waiting, 0);
+  t.done();
+});
+
+test("end-done answers with the box and the outcome, and a failed one is dated", () => {
+  const { t } = overdue();
+  next(t);
+  t.tick(MIN);
+  assert.deepEqual(done(t, "w2", "failed", "the read-back failed"), { box: "w2", outcome: "failed" });
+  assert.equal(t.record().asks[0]!.failed!.at, t.now());
+  t.done();
+});
+
+test("the figures say of a box that came free since the last pass that it has been idle for no time yet", () => {
+  const t = rig({ boxes: ["w2"] });
+  t.ledger.tryTake({ id: "c", holder: "c", kind: "capture", label: "A11-7", boxes: ["w2"], ttlMs: 60 * MIN });
+  t.wait("A11-1046");
+  t.ledger.releaseAll("c");
+  assert.deepEqual(trialFigures({ ...t.deps, now: t.now } as TrialDeps)!.boxes, [{ box: "w2", idleSeconds: 0, kept: false }]);
   t.done();
 });

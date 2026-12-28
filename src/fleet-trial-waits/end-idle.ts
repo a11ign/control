@@ -142,7 +142,7 @@ function callControlPlane(args: string[]): string {
 }
 
 /** `pnpm` in this checkout, its output passed on to the journal as it comes and kept to be judged. */
-function pnpmHere(args: string[], timeoutMs: number): Promise<Ran> {
+export function pnpmHere(args: string[], timeoutMs: number): Promise<Ran> {
   return new Promise((done, failed) => {
     const child = spawn("pnpm", args, { cwd: resolve(import.meta.dirname, "../.."), stdio: ["ignore", "pipe", "pipe"], timeout: Math.max(1, timeoutMs) });
     let output = "";
