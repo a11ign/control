@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { deriveShippedUnits } from "../control-unit-drift.ts";
 import { LEDGER_DIR } from "../fleet-leases/paths.ts";
+import { CAPTURE_LIMIT_MS } from "./runner.ts";
 import { CONTROL_TSX_LOADER, SERVICE_CHECKOUT, SERVICE_UNIT, STORE_DIR } from "./paths.ts";
 
 const ROOT = new URL("../../", import.meta.url);
@@ -33,9 +34,9 @@ test("the unit's loader is the one control-host-install.yml asserts, and the pla
   assert.ok(PLAYBOOK.indexOf("The loader the service runs under must resolve") < PLAYBOOK.indexOf("Install the unit file"), "a plane without the loader fails before the unit is installed");
 });
 
-test("the stop waits longer than the worker's own capture limit, so systemd does not kill a capture it is waiting for", () => {
+test("the stop waits longer than the service's limit on one capture, so systemd does not kill a capture it is waiting for", () => {
   const stop = Number(keys(UNIT, "TimeoutStopSec")[0]);
-  assert.ok(stop > 600, `TimeoutStopSec=${stop} must exceed the worker's 600 s capture limit`);
+  assert.ok(stop * 1000 > CAPTURE_LIMIT_MS, `TimeoutStopSec=${stop} must exceed the ${CAPTURE_LIMIT_MS / 1000} s limit on one capture`);
   assert.deepEqual(keys(UNIT, "KillSignal"), ["SIGTERM"]);
 });
 

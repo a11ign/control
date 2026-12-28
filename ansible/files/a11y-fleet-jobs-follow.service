@@ -15,7 +15,7 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/r
 Environment=HOME=/root
 # The play refuses to start without this name. It is the key that reaches this machine by ssh, and a play that runs on the machine itself never opens it.
 Environment=A11Y_PVE_KEY=/root/.ssh/a11y-lab_ed25519
-# Above the program's own 30-minute limit on the play, which restarts a service that may take 660 s to stop.
+# Above the program's own 30-minute limit on the play, which restarts a service that may take 880 s to stop.
 TimeoutStartSec=45min
 # The loader is a host fact, named by absolute path, as `a11y-fleet-auto-off.service` does.
 ExecStart=/usr/bin/node --import /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs /root/control/src/checkout-follow/jobs-copy.ts

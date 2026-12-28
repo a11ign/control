@@ -72,7 +72,7 @@ One row per box, in the inventory's order, then any box only the file knows. Dis
 
 ## Limits worth knowing
 
-- **A restart during a read.** `a11y-fleet-jobs.service` waits `TimeoutStopSec=660` for work in flight, sized to a capture. A read is a wake (up to 5 minutes) and a play (up to 10), so a stop can kill one. The job resumes on the next start and reads that box again; no box is changed either way.
+- **A restart during a read.** `a11y-fleet-jobs.service` waits `TimeoutStopSec=880` for work in flight, sized to a capture. A read is a wake (up to 5 minutes) and a play (up to 10), so a stop can kill one. The job resumes on the next start and reads that box again; no box is changed either way.
 - **A waiting facts job has no estimated start for the jobs behind it**, and its own estimate says "a facts job, whose length is not estimated": a read is not a capture, so the capture mean would only be a guess.
 - **`fleet job recapture` does not apply**; it answers that the job is not a job of cases. To read a box again, submit a facts job for it.
 - **A machine with no `SystemSKUNumber`** (a non-Lenovo box that does not report one) is refused by the parser, naming the field, rather than recorded with a blank machine type.

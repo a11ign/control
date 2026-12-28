@@ -1,7 +1,7 @@
 import { buildManifest, selfAgreementField, stampOf } from "./manifest.ts";
 import type { PinsReading } from "./manifest.ts";
 import { SKIPPED, reassignGroups, skipMatchingGroups } from "./cases.ts";
-import { HANDED_ON_FAULT, causedByPage, metForeignWindow } from "./page-faults.ts";
+import { HANDED_ON_FAULT, causedByPage, mayBeThePages, metForeignWindow } from "./page-faults.ts";
 import { UNPLACED, passesRefusal, planCaptures, planCases, planEachBox, planFacts, reassign, staysOnItsBox } from "./plan.ts";
 import { hadBoxes, roomFor, shareWith, startsOnAny, unplaced, wantedAfter, wantedBy } from "./partial-start.ts";
 import type { Wanted } from "./partial-start.ts";
@@ -64,6 +64,11 @@ export type RunnerDeps = {
 
 /** Two hours: the `until` a worker declares on a fleet job, and the grace a trial's owner has, so a trial that ends normally frees its boxes inside it. */
 export const NO_BOX_WAIT_MS = 2 * 60 * 60 * 1000;
+/**
+ * How long the service gives one capture, and how long it waits for a box still busy with one. Above the 780 s a worker may take to answer: its 720 s hard
+ * timeout and 60 s of desktop preparation (A11-1071). `TimeoutStopSec` in the unit is above this.
+ */
+export const CAPTURE_LIMIT_MS = 820_000;
 export const RE_CAPTURED = "re-captured after a service restart";
 export { SKIPPED };
 
@@ -71,9 +76,10 @@ export { SKIPPED };
  * What a capture came to, as the box's own doing or the page's. `refused` (HTTP 429: the worker answers it only for "a capture is already in progress") and
  * `timed-out` (a client rejection before the hard deadline) say the box is busy or slow: the page is not lost. `box-failed` is a 5xx or no answer, but a
  * 5xx whose body says the page caused it is `page-failed` (`causedByPage`), and one that says a foreign window was in front is `foreign-window`: the box's
- * fault, and the page is given one more try, on another box when there is one.
+ * fault, and the page is given one more try, on another box when there is one. `either-failed` is a 5xx that may be the page's or the box's
+ * (`mayBeThePages`).
  */
-export type Outcome = "done" | "page-failed" | "refused" | "timed-out" | "box-failed" | "foreign-window";
+export type Outcome = "done" | "page-failed" | "either-failed" | "refused" | "timed-out" | "box-failed" | "foreign-window";
 
 const TIMEOUT_CODES: readonly string[] = ["ETIMEDOUT", "CAPTURE_LOST", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"];
 /** The capture client's own hard deadline: the one rejection that abandons a capture. */
@@ -87,15 +93,31 @@ export function outcomeOf(status: number, error?: { code?: unknown; message?: un
   }
   if (status >= 200 && status < 300) return "done";
   if (status === 429) return "refused";
-  if (status >= 500 && metForeignWindow(body)) return "foreign-window";
-  return status === 0 || (status >= 500 && !causedByPage(body)) ? "box-failed" : "page-failed";
+  if (status >= 500) return outcomeOfServerError(body);
+  return status === 0 ? "box-failed" : "page-failed";
 }
 
-/** A box's count of consecutive faults after one capture. A page's failure neither adds to it nor resets it: it says nothing about the box. */
+/** Whose a 5xx is, by what its answer body says. One that says nothing is the box's. */
+function outcomeOfServerError(body: unknown): Outcome {
+  if (metForeignWindow(body)) return "foreign-window";
+  if (mayBeThePages(body)) return "either-failed";
+  return causedByPage(body) ? "page-failed" : "box-failed";
+}
+
+/**
+ * A box's count of consecutive faults after one capture. A page's failure neither adds to it nor resets it: it says nothing about the box. An
+ * `either-failed` gets here only once it is known to be the box's.
+ */
 function streakAfter(outcome: Outcome, before: number): number {
   if (outcome === "page-failed") return before;
-  return outcome === "box-failed" || outcome === "foreign-window" ? before + 1 : 0;
+  return outcome === "done" || outcome === "refused" || outcome === "timed-out" ? 0 : before + 1;
 }
+
+/** What "the same page" is: the case of a case job, else the page. */
+const samePageKey = (entry: CaptureEntry): string => entry.case ?? entry.page;
+
+const capturedOnAnotherBox = (captures: CaptureEntry[], failed: CaptureEntry, box: string): boolean =>
+  captures.some((c) => c.status === "done" && c.box !== box && samePageKey(c) === samePageKey(failed));
 
 /** Consecutive refusals, timeouts or foreign windows after which a box leaves its job. */
 const REFUSED_LIMIT = 2;
@@ -104,6 +126,11 @@ type Run = {
   id: string; request: JobRequest; state: JobStateFile; boxes: Map<string, Box>; streak: Map<string, number>; released: Set<string>;
   /** Each box's consecutive refusals, timeouts and foreign windows. */
   refusals: Map<string, Refusal[]>;
+  /**
+   * Each box's `either-failed` captures that no other box has captured yet, so they are not counted (A11-1071). Its next success forgets them. In memory,
+   * as `streak` is.
+   */
+  unproven: Map<string, CaptureEntry[]>;
   /** Ends the loop's wait for a capture: the tick may have changed the job. */
   wake?: () => void;
 };
@@ -211,7 +238,7 @@ export class Runner {
   constructor(deps: RunnerDeps) {
     this.d = {
       now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log: () => {},
-      retryQueuedMs: 15_000, noBoxWaitMs: NO_BOX_WAIT_MS, busyWaitMs: 600_000, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), driftFields: () => ({}), trials: () => ({ records: [] }), renewEveryMs: RENEW_EVERY_MS,
+      retryQueuedMs: 15_000, noBoxWaitMs: NO_BOX_WAIT_MS, busyWaitMs: CAPTURE_LIMIT_MS, busyPollMs: 5_000, evictAfter: 3, drift: () => ({}), driftFields: () => ({}), trials: () => ({ records: [] }), renewEveryMs: RENEW_EVERY_MS,
       readFacts: async () => { throw new Error("this service has no facts reader"); }, factsFile: factsFilePath(), ...deps,
     };
   }
@@ -297,7 +324,7 @@ export class Runner {
     if (!isFactsJob(request)) for (const box of dropped) this.moveOff(request, state, box.name, names);
     for (const { box, reason } of state.dropped) this.d.log(`${id}: ${box} dropped: ${reason}`);
     this.d.store.writeState(id, state);
-    this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released: new Set() });
+    this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), unproven: new Map(), released: new Set() });
   }
 
   /** The boxes a queued job gave up on that it does not start with, forgotten as it starts. */
@@ -647,13 +674,13 @@ export class Runner {
     const stillHeld = this.d.claims.holds(id);
     const claim = needed.length ? this.d.claims.retake(request, needed) : { claimed: true as const };
     if (!claim.claimed) {
-      this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), refusals: new Map(), released }, `could not resume: ${heldByWords(claim.heldBy)}`);
+      this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), refusals: new Map(), unproven: new Map(), released }, `could not resume: ${heldByWords(claim.heldBy)}`);
       this.letGo(id);
       return;
     }
     if (!stillHeld) this.restartIdle(id, state);
     this.d.store.writeState(id, state);
-    this.launch({ id, request, state, boxes: new Map(found.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), released });
+    this.launch({ id, request, state, boxes: new Map(found.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), unproven: new Map(), released });
   }
 
   /**
@@ -1264,6 +1291,26 @@ export class Runner {
   private settleBox(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
     // A foreign window neither ends nor adds to the row here: `countSecondWindow` counts it.
     if (outcome !== "foreign-window") run.refusals.delete(name);
+    if (outcome === "either-failed" && !capturedOnAnotherBox(run.state.captures, entry, name)) {
+      run.unproven.set(name, [...(run.unproven.get(name) ?? []), entry]);
+      return;
+    }
+    this.countAgainst(run, name, outcome, entry);
+    if (outcome !== "done") return;
+    run.unproven.delete(name);
+    this.countProvenByThis(run, entry);
+  }
+
+  /** A page one box has now captured was not what failed it on the others: each fault of theirs that waited for this counts now. */
+  private countProvenByThis(run: Run, success: CaptureEntry): void {
+    for (const [box, waiting] of run.unproven) {
+      const proven = waiting.filter((failed) => samePageKey(failed) === samePageKey(success));
+      run.unproven.set(box, waiting.filter((failed) => !proven.includes(failed)));
+      for (const failed of proven) this.countAgainst(run, box, "either-failed", failed);
+    }
+  }
+
+  private countAgainst(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
     const streak = streakAfter(outcome, run.streak.get(name) ?? 0);
     run.streak.set(name, streak);
     if (streak < this.d.evictAfter || run.state.dropped.some((d) => d.box === name)) return;

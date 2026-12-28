@@ -1,7 +1,7 @@
 /** WHICH FAILED CAPTURES THE PAGE CAUSED (A11-843): each code and the evidence it needs. `scripts/page-fault-codes.test.ts` holds the codes to the worker's own. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { causedByPage } from "./page-faults.ts";
+import { causedByPage, mayBeThePages } from "./page-faults.ts";
 
 const selfCheck = (behindModal: unknown) => ({ event: "structureSelfCheck", checked: true, hasStructure: true, structureFound: 0, behindModal });
 const skipped = (...diagnostics: unknown[]) => ({ error: "the structure is empty", fault: "structure-sweeps-skipped", diagnostics });
@@ -73,4 +73,18 @@ test("an unknown code, no code, and a missing or malformed body are the box's", 
   }
   assert.equal(causedByPage({ fault: "structure-sweeps-skipped", diagnostics: "none" }), false);
   assert.equal(causedByPage(skipped(null, 7)), false);
+});
+
+test("a walk past its limit, a page not calmed, browse mode not proven and a page typed into may be the page's or the box's (A11-1071)", () => {
+  for (const fault of ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into"]) {
+    assert.equal(mayBeThePages({ fault }), true, fault);
+    assert.equal(causedByPage({ fault }), false, fault);
+  }
+});
+
+test("the page's own faults and the box's are not either's", () => {
+  for (const fault of ["page-js-dialog", "structure-sweeps-skipped", "read-only-blank", "browser-lost", "hard-timeout", "foreign-window", undefined]) {
+    assert.equal(mayBeThePages({ fault }), false, String(fault));
+  }
+  assert.equal(mayBeThePages(null), false);
 });
