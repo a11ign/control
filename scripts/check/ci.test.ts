@@ -1,10 +1,12 @@
 /**
  * CI AND `pnpm run check` CANNOT DIFFER (A11-1067). The `checks` and `suite` jobs run control's install and a part of the check, and no command of their
  * own; together they name every part once. A job this file does not name fails too, so a new check cannot arrive beside the script unseen.
+ * `suite` may be a matrix of shards (A11-1085), in one shape only: together its jobs run every file once.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "yaml";
 import { PARTS, STAGES } from "./stages.ts";
 
@@ -21,6 +23,8 @@ const OUTSIDE: Record<string, string> = {
 const SETUP_ACTIONS = /^(actions\/checkout|pnpm\/action-setup|actions\/setup-node)@/;
 const INSTALL = "pnpm install --frozen-lockfile";
 const CHECK = /^pnpm run check --part=(\S+)$/;
+/** The one way a part is shared out: every job of the matrix takes its own number of as many as there are. */
+const SHARD = " --shard=${{ matrix.shard }}/${{ strategy.job-total }}";
 
 interface Step { run?: string; uses?: string; with?: Record<string, unknown>; [key: string]: unknown }
 interface Job { steps?: Step[]; [key: string]: unknown }
@@ -28,16 +32,26 @@ interface Job { steps?: Step[]; [key: string]: unknown }
 const JOB_KEYS = ["runs-on", "steps"];
 /** The one condition a part of the check may carry: the heavy one stays off a draft, and `gate` reads a skipped job as red. */
 const NOT_ON_A_DRAFT = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
-const allowed = (job: string, key: string, value: unknown): boolean => JOB_KEYS.includes(key) || (job === "suite" && key === "if" && value === NOT_ON_A_DRAFT);
+/** Shards numbered 1 to n with no gap, none cancelled by another's failure, and nothing else in the matrix. */
+function isShardMatrix(value: unknown): boolean {
+  const count = (value as { matrix?: { shard?: unknown[] } } | null)?.matrix?.shard?.length ?? 0;
+  return count > 0 && isDeepStrictEqual(value, { "fail-fast": false, matrix: { shard: Array.from({ length: count }, (_, index) => index + 1) } });
+}
+
+const allowed = (job: string, key: string, value: unknown): boolean =>
+  JOB_KEYS.includes(key) || (job === "suite" && ((key === "if" && value === NOT_ON_A_DRAFT) || (key === "strategy" && isShardMatrix(value))));
 const STEP_KEYS = ["name", "uses", "with", "run"];
 
-function stepViolations(job: string, step: Step, parts: string[]): string[] {
+function stepViolations(job: string, step: Step, parts: string[], sharded: boolean): string[] {
   const extra = Object.keys(step).filter((key) => !STEP_KEYS.includes(key)).map((key) => `${job}: a step sets \`${key}\``);
   if (step.uses !== undefined) {
     const foreign = !SETUP_ACTIONS.test(step.uses) || step.with?.repository !== undefined;
     return foreign ? [...extra, `${job}: a step uses ${step.uses}`] : extra;
   }
-  const part = CHECK.exec(step.run ?? "")?.[1];
+  const run = step.run ?? "";
+  // A matrix without the flag would run the whole part in every job, and the flag without a matrix names no number.
+  const command = sharded && run.endsWith(SHARD) ? run.slice(0, -SHARD.length) : run;
+  const part = sharded && command === run ? undefined : CHECK.exec(command)?.[1];
   if (part !== undefined) parts.push(part);
   else if (step.run !== INSTALL) return [...extra, `${job}: runs \`${step.run}\`, which the check does not`];
   return extra;
@@ -49,7 +63,7 @@ function violations(workflow: string): string[] {
   const found = Object.entries(jobs).flatMap(([name, job]) => {
     if (!CHECK_JOBS.includes(name)) return name in OUTSIDE ? [] : [`${name}: a job that is neither a part of the check nor named as outside it`];
     const keys = Object.keys(job).filter((key) => !allowed(name, key, job[key])).map((key) => `${name}: the job sets \`${key}\``);
-    return [...keys, ...(job.steps ?? []).flatMap((step) => stepViolations(name, step, parts))];
+    return [...keys, ...(job.steps ?? []).flatMap((step) => stepViolations(name, step, parts, "strategy" in job))];
   });
   const named = [...parts].sort().join(", ");
   const wanted = [...PARTS].sort().join(", ");
@@ -72,8 +86,22 @@ test("an extra command in a check job fails", () => {
   assert.deepEqual(violations(extra), ["checks: runs `pnpm run lint:extra`, which the check does not"]);
 });
 
+const SUITE_STEP = "      - run: pnpm run check --part=suite --shard=${{ matrix.shard }}/${{ strategy.job-total }}\n";
+
+test("the shards are 1 to n, each run once and none cancelled, and only the suite has them", () => {
+  const strategy = /suite: the job sets `strategy`/;
+  assert.match(violations(altered("shard: [1, 2, 3]", "shard: [1, 3]"))[0], strategy);
+  assert.match(violations(altered("shard: [1, 2, 3]", "shard: []"))[0], strategy);
+  assert.match(violations(altered("      fail-fast: false\n", ""))[0], strategy);
+  assert.match(violations(altered("shard: [1, 2, 3]\n", "shard: [1, 2, 3]\n        node: [22, 24]\n"))[0], strategy);
+  assert.match(violations(altered("  checks:\n", "  checks:\n    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1]\n"))[0], /checks: the job sets `strategy`/);
+  assert.match(violations(altered("${{ strategy.job-total }}", "3"))[0], /suite: runs `.*--shard=.*\/3`, which the check does not/);
+  assert.match(violations(altered(SHARD, ""))[0], /suite: runs `pnpm run check --part=suite`, which the check does not/);
+  assert.match(violations(altered("--part=quick\n", `--part=quick${SHARD}\n`))[0], /checks: runs `.*`, which the check does not/);
+});
+
 test("a part no job runs, and a part run twice, fail", () => {
-  assert.match(violations(altered("      - run: pnpm run check --part=suite\n", ""))[0], /name the parts \[quick\]/);
+  assert.match(violations(altered(SUITE_STEP, ""))[0], /name the parts \[quick\]/);
   assert.match(violations(altered("--part=suite", "--part=quick"))[0], /name the parts \[quick, quick\]/);
 });
 

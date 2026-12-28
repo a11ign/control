@@ -49,6 +49,8 @@ jobs:
   # THE TWO HALVES OF `pnpm run check`, BESIDE EACH OTHER (A11-1067): the quick part is red on its own within minutes while the package's tests still run, and one run shows the
   # failures of both. Every stage runs whatever the one before it did.
   # `suite` is the heavy one and stays off a draft: `gate` then reads it as skipped and is red, never a pass for tests that did not run, and `ready_for_review` above runs it.
+  # IT RUNS IN SHARDS (A11-1085), one runner each: `scripts/check/shard.ts` says which files each takes and fails one that ran no test. The matrix is the only place the
+  # count is written, and `needs.suite.result` is `success` only when every shard's is. `fail-fast: false`, so one red shard does not cancel what the others would have said.
   checks:
     runs-on: ubuntu-latest
     steps:
@@ -69,6 +71,10 @@ jobs:
   suite:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       # pnpm/action-setup reads the version out of `packageManager`, and comes before setup-node because `cache: pnpm` shells out to it.
@@ -82,7 +88,7 @@ jobs:
             pnpm-lock.yaml
             .github/workflows/ci.yml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run check --part=suite
+      - run: pnpm run check --part=suite --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   # THE PLAYBOOKS ARE CHECKED WHERE THEY LIVE (a11ign/a11ign#4919, part of #4425). The core's own `ansible` job laid this repository over its checkout and ran these two checks on `packages/control/ansible`; the
   # core is dropping that copy, and a product job is deleted only after the same check has run green in the layer's own CI. So this is the check MOVED, not a second one: it reads `ansible/` at the

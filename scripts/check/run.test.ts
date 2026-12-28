@@ -37,6 +37,9 @@ test("the flags of the command, with pnpm's bare `--`, and an unknown one is an 
   assert.throws(() => parseArgs(["--chnaged"]), /unknown argument "--chnaged"/);
   assert.throws(() => parseArgs(["--part=all"]), /unknown argument/);
   assert.throws(() => parseArgs(["--changed", "--part=quick"]), /do not go together/);
+  assert.deepEqual(parseArgs(["--part=suite", "--shard=2/3"]), { changed: false, part: "suite", shard: { index: 2, total: 3 } });
+  for (const value of ["0/3", "4/3", "a/3", "1", "1/3/5", "1.5/3", ""]) assert.throws(() => parseArgs(["--part=suite", `--shard=${value}`]), /--shard takes <i>\/<n>/, value);
+  for (const args of [["--shard=1/3"], ["--part=quick", "--shard=1/3"], ["--changed", "--shard=1/3"]]) assert.throws(() => parseArgs(args), /--shard goes with --part=suite only/, args.join(" "));
 });
 
 test("run through a symlink the command still runs", () => {
