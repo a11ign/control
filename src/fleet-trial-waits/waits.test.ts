@@ -578,6 +578,7 @@ test("a trial command is refused when any one record it needs is not configured;
   assert.match(t.run("trial-wait", "--boxes", "1").stderr, /: "" is not one/);
   assert.match(t.run("trial-wait", "--label", "nonsense", "--boxes", "1").stderr, /: "nonsense" is not one/);
   assert.equal(remote(["trial-wait", "--label", "A11-1046", "--box", "w9"], { ...t.deps, known: () => ["w9"] }).code, 0, "`known`, when given, is the check");
+  assert.equal(remote(["trial-wait", "--label", "A11-1046", "--boxes", "1"], { ...t.deps, now: undefined }).code, 0, "the host's clock when none is handed in");
   assert.match(t.run("trial-wait", "--label", "A11-1046", "--boxes", "1.5").stderr, /whole number/);
   t.done();
 });
@@ -596,7 +597,7 @@ test("ties go by number: of two tickets that began together A11-9 is before A11-
     t.fleet.broken = "not yet";
     for (const ticket of arrival) t.wait(ticket);
     t.fleet.broken = null;
-    t.wait("A11-9");
+    t.wait(arrival[0]);
     assert.deepEqual(t.asked(), [["w2", ["A11-9"]], ["w10", ["A11-10"]]], arrival.join());
     t.done();
   }
