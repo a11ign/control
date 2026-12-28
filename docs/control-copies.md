@@ -1,11 +1,11 @@
 # The copies of control that follow `main`
 
-Control runs from checkouts on two machines, and each follows `main` by itself (A11-839). This page is the layout of the ones that keep a folder for each version (A11-1068).
+Control runs from checkouts on two machines, and each follows `main` by itself (A11-839). This page is the layout of the two that keep a folder for each version (A11-1068).
 
 | copy | path everything uses | moved by | waits for jobs |
 |---|---|---|---|
 | `fleet` command, agents host | `~/.atomaut/fleet-cli`, a link | `fleet-cli-agents-install.yml`, every 5 minutes | no |
-| job service, control machine | `/root/fleet-jobs`, a checkout | `fleet-jobs-install.yml`, every 15 minutes | yes, until none is queued or running |
+| job service, control machine | `/root/fleet-jobs`, a link | `fleet-jobs-install.yml`, every 5 minutes | no |
 | `/root/control`, control machine | a checkout | `follow.ts`, before each unit that reads it | no, only for a running play |
 
 ## The `fleet` command
@@ -42,3 +42,34 @@ A host whose `~/.atomaut/fleet-cli` is still a real checkout has it renamed to `
 ### When old versions go
 
 At the end of each firing, `src/checkout-follow/old-versions.ts` marks each folder the link does not name, and removes one marked for more than 25 hours. No command can outlive that: `fleet job wait` accepts no timeout above 24 hours. A folder that is linked again loses its mark.
+
+## The job service
+
+```
+/root/fleet-jobs                 -> fleet-jobs-versions/versions/<commit>
+/root/fleet-jobs-versions/       repo.git and versions/, as above
+```
+
+The unit, the lab's forced command and the `fleet` command's route all name `/root/fleet-jobs`. Node follows the link when the service starts, so a running service keeps its version until it is restarted.
+
+### A move
+
+1. Build the commit in its own folder, with production packages only. Nothing in use is touched.
+2. Ask that folder's `service.ts --check` whether it reads every unfinished job in the store. It writes nothing and sends nothing. A version with no `--check` is refused, and is never run to find out: it would start as a second service on the same store.
+3. Unless the running service says in its heartbeat that it drains (`drains`), go on only when no job is queued or running (`src/fleet-jobs/stop-gate.ts`). The updater asks the same before it runs the play, and waits.
+4. Write down the folder the link is moved from in `/root/fleet-jobs-versions/unproven`, then rename the link.
+5. Install the unit file, and restart the unit when the service runs another commit than the link names, the unit text changed, the unit is not running, or this was the first move. It is one restart, never a stop and then a start: the old service drains and the new one resumes the jobs ([`fleet-jobs.md`](fleet-jobs.md), "A restart").
+6. Read back `SubState=running` and a fresh heartbeat of that commit from a process started since.
+
+### When it fails
+
+- A build or a `--check` that fails leaves the link and the service as they were.
+- A service that does not come up after the restart is switched back from: the link and the unit file of the version before are put back, the service is restarted on it, and the play fails naming both commits. The version to go back to is the last one that came up, not whatever the link names: `unproven` keeps it until the new one has been read back, so a rerun after a play that was killed at any moment still has it. A record left by a run that was killed before it moved the link names the folder still in use, or one that is not there and is written over. A version writes its heartbeat before it first looks at the jobs, so one that never gave a heartbeat has written no job.
+- The updater holds a commit whose play failed for 60 minutes, so a version that does not start cannot drain the fleet every 5 minutes.
+- To go back by hand: `pnpm run fleet:jobs-install -- -e fleet_jobs_ref=<ref>`. A ref from before A11-1068 has no `--check` and is refused.
+
+### The first move, and old versions
+
+**The first move waits for a gap.** A service from before A11-1068 does not keep its boxes booked while it drains, and does not say it drains, so it is moved only when no job is queued or running, as the updater did before. Every move after it happens with jobs running.
+
+The first move is as the command's: the checkout becomes `versions/before-<commit>`, and a play started inside it runs a copy of itself from outside. Old versions go by the same 25 hours, at the end of each firing; the version the service's heartbeat names is kept whatever the link says.

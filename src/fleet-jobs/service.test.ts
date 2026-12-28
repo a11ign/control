@@ -8,95 +8,12 @@
  */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { fakeWorker } from "./fake-fleet.ts";
-import type { FakeWorker, FakeWorkerOptions } from "./fake-fleet.ts";
-import { JobStore } from "./store.ts";
-import type { JobStateFile } from "./types.ts";
-import type { JobView } from "./view.ts";
+import { JOB, cleanUp, cleanups, fleet, fleetCommand, fleetOf, pagesFile, sleep, startServiceProcess, stateOf, statusJson, store, storeDir, until } from "./service-process.fixture.ts";
 
-const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href;
-const HERE = new URL(".", import.meta.url).pathname;
-const children = new Set<ChildProcess>();
-const cleanups: (() => Promise<void> | void)[] = [];
-after(async () => {
-  for (const child of children) child.kill("SIGKILL");
-  for (const cleanup of cleanups) await cleanup();
-});
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-async function until(what: string, check: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
-  const stop = Date.now() + ms;
-  while (Date.now() < stop) { if (await check()) return; await sleep(50); }
-  throw new Error(`gave up after ${ms} ms waiting for ${what}`);
-}
-
-async function fleetOf(count: number, options: FakeWorkerOptions = {}): Promise<FakeWorker[]> {
-  const workers = await Promise.all(Array.from({ length: count }, (_, i) => fakeWorker(`a11y-worker-${i + 2}`, options)));
-  cleanups.push(() => Promise.all(workers.map((w) => w.close())).then(() => undefined));
-  return workers;
-}
-
-/** The lease ledger sits beside the jobs, in a folder the store does not read as a job. */
-const leasesIn = (dir: string): string => join(dir, "leases");
-
-function storeDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "fleet-jobs-e2e-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-type Service = { child: ChildProcess; exited: Promise<number | null>; log: () => string };
-
-async function startServiceProcess(dir: string, workers: FakeWorker[]): Promise<Service> {
-  const child = spawn(process.execPath, ["--import", TSX, join(HERE, "service.fixture.ts")], {
-    env: { ...process.env, A11Y_FLEET_JOBS_DIR: dir, A11Y_FLEET_LEASES_DIR: leasesIn(dir), FAKE_FLEET: JSON.stringify(workers.map(({ name, url }) => ({ name, url }))) },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.add(child);
-  let out = "";
-  child.stdout!.on("data", (chunk) => { out += chunk; });
-  child.stderr!.on("data", (chunk) => { out += chunk; });
-  const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
-  await until("the service's first heartbeat", () => existsSync(join(dir, "service.json")) && out.includes("started"));
-  return { child, exited, log: () => out };
-}
-
-type Ran = { code: number | null; stdout: string; stderr: string };
-
-function fleetCommand(dir: string, args: string[], { pollMs = 300 }: { pollMs?: number } = {}): { done: Promise<Ran>; child: ChildProcess } {
-  const child = spawn(process.execPath, ["--import", TSX, join(HERE, "cli.fixture.ts"), ...args], {
-    env: { ...process.env, A11Y_FLEET_JOBS_DIR: dir, A11Y_FLEET_LEASES_DIR: leasesIn(dir), FLEET_WAIT_POLL_MS: String(pollMs) }, stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.add(child);
-  let stdout = "";
-  let stderr = "";
-  child.stdout!.on("data", (chunk) => { stdout += chunk; });
-  child.stderr!.on("data", (chunk) => { stderr += chunk; });
-  return { child, done: new Promise<Ran>((resolve) => child.on("exit", (code) => resolve({ code, stdout, stderr }))) };
-}
-const fleet = (dir: string, args: string[], options?: { pollMs?: number }): Promise<Ran> => fleetCommand(dir, args, options).done;
-
-function pagesFile(dir: string, names: string[]): string {
-  const path = join(dir, "pages.json");
-  writeFileSync(path, JSON.stringify({ sample: names.map((name) => ({ url: `https://pages.test/${name}` })) }));
-  return path;
-}
-
-const store = (dir: string) => new JobStore(dir);
-const stateOf = (dir: string, id: string): JobStateFile => {
-  const read = store(dir).readState(id);
-  assert.ok(read?.ok, `no state for ${id}`);
-  return (read as { value: JobStateFile }).value;
-};
-const statusJson = async (dir: string, id: string): Promise<JobView> => JSON.parse((await fleet(dir, ["job", "status", id, "--json"])).stdout) as JobView;
-const JOB = /^fj-\d{8}T\d{6}Z-[0-9a-f]{6}$/;
+after(cleanUp);
 
 test("submit returns a job ID at once; status shows the state and progress per box; wait ends 0 when the job is done; the results are in a fixed place with a manifest", async () => {
   const workers = await fleetOf(2, { durationMs: 100 });

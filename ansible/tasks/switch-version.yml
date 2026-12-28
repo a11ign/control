@@ -1,6 +1,8 @@
 # MAKE ONE LINK NAME A VERSION FOLDER, in one rename (A11-1068, docs/control-copies.md). Imported by an install play, never run alone.
 #
 # In: `switch_link` (the path everything uses), `switch_to` (the folder it shall name), `switch_versions` (the `versions/` folder).
+#     `switch_record` (optional): a file that gets that folder BEFORE the link moves, so a run killed at any moment can still go back. One that names a folder that
+#     is there is kept; one left by a run that was killed before it moved anything names the folder in use, or none, and does no harm.
 # Out: `switch_previous`, the folder the link named before; empty when there was nothing there.
 # A `switch_link` that is still a real checkout, from before versions had folders, is renamed to `versions/before-<commit>` and becomes the previous version.
 - name: What the link is now
@@ -26,6 +28,12 @@
   ansible.builtin.shell:
     cmd: |
       set -eu
+      if [ -n "$RECORD" ] && [ -n "$PREVIOUS" ]; then
+        if [ ! -d "$(cat "$RECORD" 2>/dev/null)" ]; then
+          printf '%s\n' "$PREVIOUS" > "$RECORD.next"
+          mv -T "$RECORD.next" "$RECORD"
+        fi
+      fi
       ln -sfn "$TO" "$LINK.next"
       if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then mv -T "$LINK" "$PREVIOUS"; fi
       mv -T "$LINK.next" "$LINK"
@@ -33,4 +41,5 @@
     TO: "{{ switch_to }}"
     LINK: "{{ switch_link }}"
     PREVIOUS: "{{ switch_previous }}"
+    RECORD: "{{ switch_record | default('') }}"
   when: switch_previous != switch_to

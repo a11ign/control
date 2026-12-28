@@ -11,7 +11,8 @@ import type { Trial } from "./trial.ts";
 import { stampMismatches } from "./manifest.ts";
 import type { Awaiting, CaptureEntry, JobRequest, JobState, JobStateFile } from "./types.ts";
 
-export type ServiceBeat = { pid: number; commit: string; startedAt: string; heartbeatAt: string };
+/** `drains`: the service keeps its boxes booked while it stops, so it may be moved with jobs running. A service from before A11-1068 does not say it. */
+export type ServiceBeat = { pid: number; commit: string; startedAt: string; heartbeatAt: string; drains?: boolean };
 
 /** A beat older than this is a service that is not running. The service writes one every 5 s. */
 export const HEARTBEAT_STALE_MS = 30_000;

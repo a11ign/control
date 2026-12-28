@@ -46,6 +46,11 @@ test("the linked version is never removed, one replaced 24 h ago stays, and one 
   assert.deepEqual(removeOldVersions({ link, root }, NOW + 500 * HOUR), []);
 }));
 
+test("a folder named for the running commit stays however long ago the link left it", () => withVersions(["now", "abc", "before-abc", "was"], ({ root, link }) => {
+  removeOldVersions({ link, root, running: "abc" }, NOW);
+  assert.deepEqual(removeOldVersions({ link, root, running: "abc" }, NOW + 500 * HOUR), ["was"]);
+}));
+
 test("a version that is linked again loses its mark, and its 25 h start over when it is replaced again", () => withVersions(["a", "b"], ({ root, link, versions, use }) => {
   removeOldVersions({ link, root }, NOW);
   use("b");

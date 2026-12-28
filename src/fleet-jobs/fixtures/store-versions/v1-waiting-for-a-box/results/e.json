@@ -1,0 +1,10 @@
+{
+ "capturedAt": "2026-12-27T10:00:30.000Z",
+ "worker": "w4",
+ "status": 200,
+ "capture": {
+  "transcript": [
+   "stored https://x.test/e"
+  ]
+ }
+}

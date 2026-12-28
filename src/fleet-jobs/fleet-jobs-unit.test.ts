@@ -44,25 +44,27 @@ test("the playbook is shaped as control-unit-drift reads it: it ships the unit b
   assert.deepEqual(derived, { units: [SERVICE_UNIT] });
 });
 
-test("the playbook has the service's own checkout at the ref asked for, defaulting to main, and the paths the unit names", () => {
+test("the playbook has the service's own copy at the ref asked for, defaulting to main, and the paths the unit names", () => {
   assert.match(PLAYBOOK, /^\s*fleet_jobs_ref: main\s*$/m);
   assert.match(PLAYBOOK, new RegExp(`^\\s*fleet_jobs_checkout: ${SERVICE_CHECKOUT}\\s*$`, "m"));
   assert.match(PLAYBOOK, new RegExp(`^\\s*fleet_jobs_store: ${STORE_DIR}\\s*$`, "m"));
-  assert.match(PLAYBOOK, /version: "\{\{ fleet_jobs_ref \}\}"/);
+  assert.match(PLAYBOOK, /version_ref: "\{\{ fleet_jobs_ref \}\}"/);
   assert.ok(!/\/root\/control\b/.test(TASKS), "it never touches the checkout the auto-off timer keeps on main");
 });
 
-test("the playbook reads the service back: SubState running, then a heartbeat that names the checkout's commit and is fresh", () => {
+test("the playbook reads the service back: SubState running, then a heartbeat that names the version's commit and is fresh", () => {
   assert.match(PLAYBOOK, /--property=SubState, --value/);
   assert.match(PLAYBOOK, /until: fleet_jobs_substate\.stdout \| trim == 'running'/);
-  assert.match(PLAYBOOK, /\(fleet_jobs_beat_text\.stdout \| from_json\)\.commit == \(fleet_jobs_head\.stdout \| trim\)/);
+  assert.match(PLAYBOOK, /\(fleet_jobs_beat_text\.stdout \| from_json\)\.commit == version_commit/);
   assert.match(PLAYBOOK, /heartbeat must be fresh/);
-  assert.match(PLAYBOOK, /state: "\{\{ 'restarted' if \(fleet_jobs_checkout_state\.changed/, "restarted only when what it runs moved");
+  assert.doesNotMatch(TASKS, /\[systemctl, stop\b|state: stopped/, "one restart, never a stop and then a start");
 });
 
 test("the playbook installs the lockfile alone, with no install script, as ADR 0012 and 0045 allow", () => {
-  assert.match(PLAYBOOK, /--frozen-lockfile, --ignore-scripts, --prod/);
-  const argvs = [...TASKS.matchAll(/^\s*argv: (.*)$/gm)].map((m) => m[1]!);
+  const build = read("ansible/tasks/build-version.yml");
+  assert.match(build, /'--frozen-lockfile', '--ignore-scripts'/);
+  assert.match(PLAYBOOK, /version_install_flags: \[--prod\]/);
+  const argvs = [...`${TASKS}\n${build}`.matchAll(/^\s*argv: (.*)$/gm)].map((m) => m[1]!);
   assert.ok(argvs.length >= 8, `the scan found the playbook's commands: ${argvs.length}`);
   assert.deepEqual(argvs.filter((argv) => /\bnpm\b|\bnpx\b|pnpm, (add|dlx|update)/.test(argv)), [], "nothing installs but the lockfile");
 });

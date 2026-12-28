@@ -1,0 +1,56 @@
+{
+ "version": 1,
+ "state": "running",
+ "boxes": [
+  "w4"
+ ],
+ "readings": {
+  "w4": null
+ },
+ "dropped": [],
+ "captures": [
+  {
+   "page": "https://x.test/e",
+   "pass": 1,
+   "file": "e.json",
+   "box": "w4",
+   "status": "done",
+   "startedAt": "2026-12-27T10:00:00.000Z",
+   "finishedAt": "2026-12-27T10:00:30.000Z",
+   "httpStatus": 200
+  },
+  {
+   "page": "https://x.test/f",
+   "pass": 1,
+   "file": "f.json",
+   "box": "w4",
+   "status": "pending"
+  },
+  {
+   "page": "https://x.test/g",
+   "pass": 1,
+   "file": "g.json",
+   "box": "",
+   "status": "pending"
+  },
+  {
+   "page": "https://x.test/h",
+   "pass": 1,
+   "file": "h.json",
+   "box": "",
+   "status": "pending"
+  }
+ ],
+ "notes": [],
+ "startedAt": "2026-12-27T10:00:00.000Z",
+ "awaiting": {
+  "count": 1,
+  "boxes": [
+   "w3"
+  ],
+  "heldBy": [
+   "fleet-jobs:fj-20261227T100000Z-000001"
+  ]
+ },
+ "joinedAt": {}
+}
