@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
@@ -15,14 +15,33 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { askedOf, layRelease, OLDER_BUILD, RELEASE, RIGHT_BUILD } from "./fake-own-nvda-release.ts";
 import { WIN_POWERSHELL_STUB } from "./fake-windows-modules.ts";
 
 const ANSIBLE = resolve(import.meta.dirname, "../ansible");
 const PIN = JSON.parse(readFileSync(join(ANSIBLE, "files/own-nvda.json"), "utf8"));
 
-const runs = (command: string, args: string[]) => spawnSync(command, args, { encoding: "utf8" }).status === 0;
+/**
+ * PowerShell writes events of its own to the journal as errors and warnings, which Grafana then shows as the host's (A11-1067). Gives `home` the settings and
+ * returns the environment under which a `pwsh` writes none. Both are needed: the policy stops the script block it thinks suspicious being written down (`Add-Type`
+ * is one), and the variable stops the debugger pipe whose listener fails as `pwsh` exits. `pwsh` reads `LogLevel` from `$PSHOME`'s config only, so the one here
+ * changes nothing. `XDG_CONFIG_HOME` is set because `pwsh` takes its user's config from there before `HOME`, and GitHub's runner sets it.
+ */
+function quietPowershell(home: string) {
+  const configHome = join(home, ".config");
+  const config = join(configHome, "powershell");
+  mkdirSync(config, { recursive: true });
+  const policies = { ScriptBlockLogging: { EnableScriptBlockLogging: false }, ModuleLogging: { EnableModuleLogging: false } };
+  writeFileSync(join(config, "powershell.config.json"), JSON.stringify({ LogLevel: "Critical", PowerShellPolicies: policies }));
+  return { HOME: home, XDG_CONFIG_HOME: configHome, POWERSHELL_DIAGNOSTICS_OPTOUT: "1" };
+}
+
+const probeHome = mkdtempSync(join(tmpdir(), "own-nvda-probe-"));
+const probeEnv = { ...process.env, ...quietPowershell(probeHome) };
+const runs = (command: string, args: string[]) => spawnSync(command, args, { encoding: "utf8", env: probeEnv }).status === 0;
 const playable = runs("ansible-playbook", ["--version"]) && runs("pwsh", ["-NoProfile", "-Command", "1"]);
+rmSync(probeHome, { recursive: true, force: true });
 const SKIP = "ansible-playbook and pwsh are both needed to run the play here, and one is not on PATH. Not run, and not counted as a pass.";
 
 const WIN_COPY_STUB = `from ansible.module_utils.basic import AnsibleModule
@@ -128,6 +147,7 @@ interface Health { status?: number; busy?: boolean }
 /** Two boxes in the inventory (or `boxes`), a controller folder holding a fake build, and the play beside its pin. */
 async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "own-nvda-"));
+  const quiet = quietPowershell(root);
   // What `/health` answers, one entry a request; when they run out it answers as the fixture was made.
   const answers: Health[] = [];
   const askedAt: number[] = [];
@@ -171,7 +191,7 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
   const run = (...args: string[]) => new Promise<{ status: number; output: string }>((done) => {
     execFile("ansible-playbook", ["-i", "hosts.ini", "own-nvda.yml", "-e", `own_nvda_archive_dir=${fetched}`, ...args], {
       cwd: play, encoding: "utf8",
-      env: { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, HOME: root, LOCALAPPDATA: profile, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "False",
+      env: { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, ...quiet, LOCALAPPDATA: profile, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "False",
         ANSIBLE_COLLECTIONS_PATH: join(root, "collections"),
         ANSIBLE_HOME: join(root, ".ansible"), ANSIBLE_REMOTE_TMP: join(root, ".ansible/tmp") },
     }, (error, stdout, stderr) => done({ status: error ? Number(error.code) || 1 : 0, output: `${stdout}${stderr}` }));
@@ -200,8 +220,17 @@ async function fixture({ busy = false, boxes = 2 }: FixtureOptions = {}) {
     reboots, rebootEnds, letsGoSoon, failTheLook, healthAnswers, askedAt, close, ...releaseOnBox(root, play) };
 }
 
+/** The output with its folded lines joined, so that a message reads as one line. */
+const said = (output: string) => output.replace(/\\\n\s*/g, "").replace(/\s+/g, " ");
+
 const ONE_BOX = ["--limit", "box-a"];
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+/** A play that has to work before the test can begin, failing with what it said. */
+async function mustRun(fleet: Pick<Fixture, "run">, ...args: string[]) {
+  const play = await fleet.run(...args);
+  assert.equal(play.status, 0, play.output);
+}
 
 /** A test of the play against a fresh fixture, taken down however it ends. */
 function playTest(name: string, check: (fleet: Fixture) => Promise<void>, options: FixtureOptions = {}) {
@@ -227,17 +256,17 @@ test("the pin names one run's artifact and both hashes", () => {
 playTest("the whole fleet and a host that is no worker are refused, and nothing is installed", async (fleet) => {
   for (const args of [[], ["--limit", "a11y_workers"], ["--limit", "box-a,box-b"], ["--limit", "plane"], ["--limit", "box-a,plane"], [...ONE_BOX, "-e", "own_nvda_state=gone"]]) {
     const refused = await fleet.run(...args);
-    assert.notEqual(refused.status, 0, JSON.stringify(args));
-    assert.match(refused.output, /needs `--limit=<some workers, not all>`/, JSON.stringify(args));
+    assert.notEqual(refused.status, 0, `${JSON.stringify(args)}\n${refused.output}`);
+    assert.match(refused.output, /needs `--limit=<some workers, not all>`/, `${JSON.stringify(args)}\n${refused.output}`);
+    assert.equal(existsSync(fleet.installed), false, `${JSON.stringify(args)}\n${refused.output}`);
   }
-  assert.equal(existsSync(fleet.installed), false);
 });
 
 playTest("a box that is mid-capture is refused", async (fleet) => {
   const refused = await fleet.run(...ONE_BOX);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.output, /Refuse a worker that is mid-capture/);
-  assert.equal(existsSync(fleet.installed), false);
+  assert.notEqual(refused.status, 0, refused.output);
+  assert.match(refused.output, /Refuse a worker that is mid-capture/, refused.output);
+  assert.equal(existsSync(fleet.installed), false, refused.output);
 }, { busy: true });
 
 playTest("an archive or file list that is missing or not the pinned one is refused, with the command that fetches it", async (fleet) => {
@@ -245,13 +274,15 @@ playTest("an archive or file list that is missing or not the pinned one is refus
     const pinned = readFileSync(file);
     writeFileSync(file, "another build");
     const changed = await fleet.run(...ONE_BOX);
-    assert.notEqual(changed.status, 0, file);
-    assert.match(changed.output, new RegExp(`gh run download ${PIN.runId} --repo ${PIN.repository}`), file);
+    assert.notEqual(changed.status, 0, `${file}\n${changed.output}`);
+    assert.match(changed.output, new RegExp(`gh run download ${PIN.runId} --repo ${PIN.repository}`), `${file}\n${changed.output}`);
     rmSync(file);
-    assert.notEqual((await fleet.run(...ONE_BOX)).status, 0, `${file} absent`);
+    const absent = await fleet.run(...ONE_BOX);
+    assert.notEqual(absent.status, 0, `${file} absent\n${absent.output}`);
+    assert.match(absent.output, /does not hold the pinned build/, `${file} absent\n${absent.output}`);
+    assert.equal(existsSync(fleet.profile + "/a11ign"), false, `nothing was written to the box\n${absent.output}`);
     writeFileSync(file, pinned);
   }
-  assert.equal(existsSync(fleet.profile + "/a11ign"), false, "nothing was written to the box");
 });
 
 playTest("it installs the build whole, changes nothing the second time, repairs a damaged install, and removes all of it", async (fleet) => {
@@ -259,51 +290,79 @@ playTest("it installs the build whole, changes nothing the second time, repairs 
 
   const first = await fleet.run(...ONE_BOX);
   assert.equal(first.status, 0, first.output);
-  for (const [name, text] of Object.entries(BUILD)) assert.equal(readFileSync(join(fleet.installed, name), "utf8"), text, name);
-  assert.equal(existsSync(join(home, "own-nvda.zip")), false, "the archive is not left on the box");
+  for (const [name, text] of Object.entries(BUILD)) assert.equal(readFileSync(join(fleet.installed, name), "utf8"), text, `${name}\n${first.output}`);
+  assert.equal(existsSync(join(home, "own-nvda.zip")), false, `the archive is not left on the box\n${first.output}`);
 
   const again = await fleet.run(...ONE_BOX);
   assert.equal(again.status, 0, again.output);
-  assert.match(again.output, /box-a +: ok=\d+ +changed=0 /);
-  assert.match(again.output, /and already was/);
+  assert.match(again.output, /box-a +: ok=\d+ +changed=0 /, again.output);
+  assert.match(again.output, /and already was/, again.output);
 
   writeFileSync(join(fleet.installed, "library.zip"), "gutted");
   writeFileSync(join(fleet.installed, "stray.log"), "not ours");
   rmSync(join(fleet.installed, "nvda.exe"));
   const repaired = await fleet.run(...ONE_BOX);
   assert.equal(repaired.status, 0, repaired.output);
-  assert.equal(readFileSync(join(fleet.installed, "library.zip"), "utf8"), BUILD["library.zip"]);
-  assert.equal(existsSync(join(fleet.installed, "nvda.exe")), true);
-  assert.equal(existsSync(join(fleet.installed, "stray.log")), false);
+  assert.equal(readFileSync(join(fleet.installed, "library.zip"), "utf8"), BUILD["library.zip"], repaired.output);
+  assert.equal(existsSync(join(fleet.installed, "nvda.exe")), true, repaired.output);
+  assert.equal(existsSync(join(fleet.installed, "stray.log")), false, repaired.output);
 
   mkdirSync(join(home, "own-nvda-state"));
   const removed = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
   assert.equal(removed.status, 0, removed.output);
-  for (const name of ["own-nvda", "own-nvda.held-probe", "own-nvda-state", "own-nvda.files.sha256"]) assert.equal(existsSync(join(home, name)), false, name);
+  for (const name of ["own-nvda", "own-nvda.held-probe", "own-nvda-state", "own-nvda.files.sha256"]) assert.equal(existsSync(join(home, name)), false, `${name}\n${removed.output}`);
   const gone = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
-  assert.match(gone.output, /box-a +: ok=\d+ +changed=0 /);
+  assert.match(gone.output, /box-a +: ok=\d+ +changed=0 /, gone.output);
 });
 
 playTest("an archive that arrives on the box changed is never unpacked", async (fleet) => {
   fleet.damageCopies();
   const refused = await fleet.run(...ONE_BOX);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.output, /the archive on this box has sha256 [0-9A-F]{64}, not [0-9a-f]{64}; nothing was unpacked/);
-  assert.equal(existsSync(fleet.installed), false);
+  assert.notEqual(refused.status, 0, refused.output);
+  assert.match(refused.output, /the archive on this box has sha256 [0-9A-F]{64}, not [0-9a-f]{64}; nothing was unpacked/, refused.output);
+  assert.equal(existsSync(fleet.installed), false, refused.output);
 });
 
 playTest("an archive that does not hold what the file list says never takes the place of the install", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   const list = readFileSync(fleet.build.list, "utf8");
   fakeBuild(fleet.fetched, { ...BUILD, "library.zip": "other modules\n" });
   writeFileSync(fleet.build.list, list);
   writeFileSync(join(fleet.installed, "nvda.exe"), "damaged, so that the play unpacks again");
   fleet.pin();
   const refused = await fleet.run(...ONE_BOX);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.output, /the unpacked archive is not the build: changed: library\.zip/);
-  assert.equal(readFileSync(join(fleet.installed, "library.zip"), "utf8"), BUILD["library.zip"]);
+  assert.notEqual(refused.status, 0, refused.output);
+  assert.match(refused.output, /the unpacked archive is not the build: changed: library\.zip/, refused.output);
+  assert.equal(readFileSync(join(fleet.installed, "library.zip"), "utf8"), BUILD["library.zip"], refused.output);
 });
+
+/** A process the test started, listened to from its start so that its `exit` cannot be missed. */
+function listened<Child extends ChildProcess>(child: Child) {
+  const exited = once(child, "exit");
+  // A spawn that fails rejects this before anything awaits it; whoever does await it still sees the rejection.
+  exited.catch(() => {});
+  return Object.assign(child, { exited });
+}
+
+/** How long a process the play should have ended is waited for. */
+const END_GUARD_MS = 30_000;
+
+/**
+ * The signal that ended `child`, once Node has seen it end: `signalCode` read at once is null for a process that ended a moment ago. The guard is a last
+ * resort, since rstest's own test timeout is off here and a process that never ends would hang the run; reaching it fails with the play's `output`.
+ */
+async function endedBy(child: ReturnType<typeof listened>, output: string, guardMs = END_GUARD_MS) {
+  let guard: NodeJS.Timeout | undefined;
+  const never = new Promise<never>((_resolve, reject) => {
+    guard = globalThis.setTimeout(() => reject(new Error(`PID ${child.pid} has not ended after ${guardMs} ms. The play said:\n${output}`)), guardMs);
+  });
+  try {
+    const [, signal] = await Promise.race([child.exited, never]);
+    return signal as NodeJS.Signals | null;
+  } finally {
+    clearTimeout(guard);
+  }
+}
 
 /** A process whose executable is inside the install, as an NVDA the worker kept would be. */
 async function runFromInstall(installed: string, name = "running") {
@@ -311,13 +370,71 @@ async function runFromInstall(installed: string, name = "running") {
   const executable = join(installed, name);
   copyFileSync(process.execPath, executable);
   chmodSync(executable, 0o755);
-  const running = spawn(executable, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const running = listened(spawn(executable, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }));
   await once(running, "spawn");
   return running;
 }
 
+const idleNode = () => listened(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }));
+
+/** What the journal holds for `match`, or nothing where there is no journal to read. */
+const journal = (...match: string[]) => spawnSync("journalctl", [...match, "-o", "cat", "-q", "--no-pager", "--since", "-5min"], { encoding: "utf8" }).stdout ?? "";
+
+/** Waits until the journal holds a line written now, so that what was written before it is there too. False where it cannot be read. */
+async function journalCaughtUp() {
+  const mark = `own-nvda-${process.pid}-${Date.now()}`;
+  spawnSync("logger", ["-t", "own-nvda-test", mark]);
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (journal("-t", "own-nvda-test").includes(mark)) return true;
+    await setTimeout(100);
+  }
+  return false;
+}
+
+test("the PowerShell of a play writes no errors or warnings of its own to the journal", async (t) => {
+  if (!playable) return t.skip(SKIP);
+  const home = mkdtempSync(join(tmpdir(), "own-nvda-quiet-"));
+  try {
+    // As on GitHub's runner, which points `pwsh` at its own user's config.
+    const runners = { ...process.env, XDG_CONFIG_HOME: join(home, "the-runners-own") };
+    const shell = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.IO.Compression.FileSystem; $PID"],
+      { encoding: "utf8", env: { ...runners, ...quietPowershell(home) } });
+    assert.equal(shell.status, 0, shell.stderr);
+    if (!(await journalCaughtUp())) return t.skip("there is no journal to read here");
+    const pid = `_PID=${shell.stdout.trim()}`;
+    assert.equal(journal(pid, "-p", "warning"), "");
+    assert.doesNotMatch(journal(pid), /ScriptBlock_Compile|NamedPipeIPC/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a process that was only just ended is waited for", async () => {
+  const ended = idleNode();
+  ended.kill("SIGKILL");
+  assert.equal(ended.signalCode, null, "Node has not seen the exit yet, so reading it at once says nothing");
+  assert.equal(await endedBy(ended, "the play's output"), "SIGKILL");
+});
+
+test("a process that never ends fails with what the play said", async () => {
+  const staying = idleNode();
+  try {
+    await assert.rejects(endedBy(staying, "the play's output", 1), /has not ended after 1 ms\. The play said:\nthe play's output/);
+  } finally {
+    staying.kill("SIGKILL");
+  }
+});
+
+test("a setup play that fails says why", async () => {
+  await assert.rejects(mustRun({ run: async () => ({ status: 1, output: "why the play stopped" }) }), /why the play stopped/);
+});
+
+test("a holder that ends before it holds its file says so", { timeout: 30_000 }, async () => {
+  await assert.rejects(holdFile(join(tmpdir(), "own-nvda-no-such-file")), /ended before it held it/);
+});
+
 playTest("an NVDA the idle worker still runs from our folder is ended, and the worker restarted, before the files move", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   assert.equal(fleet.workerStarts(), 0, "nothing was running, so the worker was left alone");
   const cases = [{ args: [], staysInstalled: true }, { args: ["-e", "own_nvda_state=absent"], staysInstalled: false }];
   for (const [index, { args, staysInstalled }] of cases.entries()) {
@@ -325,9 +442,9 @@ playTest("an NVDA the idle worker still runs from our folder is ended, and the w
     try {
       const result = await fleet.run(...ONE_BOX, ...args);
       assert.equal(result.status, 0, result.output);
-      assert.equal(running.signalCode, "SIGKILL", "the play ended it");
-      assert.equal(fleet.workerStarts(), index + 1, "the worker was restarted once");
-      assert.equal(existsSync(join(fleet.installed, "nvda.exe")), staysInstalled);
+      assert.equal(await endedBy(running, result.output), "SIGKILL", `the play ended it\n${result.output}`);
+      assert.equal(fleet.workerStarts(), index + 1, `the worker was restarted once\n${result.output}`);
+      assert.equal(existsSync(join(fleet.installed, "nvda.exe")), staysInstalled, result.output);
     } finally {
       running.kill();
     }
@@ -335,17 +452,17 @@ playTest("an NVDA the idle worker still runs from our folder is ended, and the w
 });
 
 playTest("a process that exits after it was listed does not fail the removal", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   const staying = await runFromInstall(fleet.installed);
   const leaving = await runFromInstall(fleet.installed, "leaving");
   try {
     fleet.exitsBeforeStop(leaving.pid as number);
     const result = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
     assert.equal(result.status, 0, result.output);
-    assert.equal(fleet.stillToExit(), false, "the named process was ended between the listing and the stop");
-    assert.equal(staying.signalCode, "SIGKILL", "the other process was ended");
-    assert.equal(fleet.workerStarts(), 1, "the worker was restarted once");
-    assert.equal(existsSync(fleet.installed), false);
+    assert.equal(fleet.stillToExit(), false, `the named process was ended between the listing and the stop\n${result.output}`);
+    assert.equal(await endedBy(staying, result.output), "SIGKILL", `the other process was ended\n${result.output}`);
+    assert.equal(fleet.workerStarts(), 1, `the worker was restarted once\n${result.output}`);
+    assert.equal(existsSync(fleet.installed), false, result.output);
   } finally {
     staying.kill();
     leaving.kill();
@@ -364,8 +481,9 @@ async function holdFile(path: string, { listedAsModule = true } = {}) {
     "print('held', flush=True)",
     "time.sleep(300)",
   ].join("\n");
-  const holder = spawn("python3", ["-I", "-c", program, path, ...(listedAsModule ? ["mapped"] : [])], { stdio: ["ignore", "pipe", "inherit"] });
-  await once(holder.stdout, "data");
+  const holder = listened(spawn("python3", ["-I", "-c", program, path, ...(listedAsModule ? ["mapped"] : [])], { stdio: ["ignore", "pipe", "inherit"] }));
+  const ended = holder.exited.then(() => Promise.reject(new Error(`the holder of ${path} ended before it held it`)));
+  await Promise.race([once(holder.stdout, "data"), ended]);
   return holder;
 }
 
@@ -385,7 +503,7 @@ async function withHeldFile(fleet: Fixture, check: (holder: Awaited<ReturnType<t
 const ABSENT = ["-e", "own_nvda_state=absent"];
 
 playTest("a file held by a process that does not run from the install is freed with one reboot, and everything is removed", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   assert.equal(fleet.reboots().length, 0, "nothing held, no reboot");
   await withHeldFile(fleet, async (holder) => {
     fleet.rebootEnds(holder.pid as number);
@@ -394,17 +512,17 @@ playTest("a file held by a process that does not run from the install is freed w
     const before = fleet.askedAt.length;
     const removed = await fleet.run(...ONE_BOX, ...ABSENT);
     assert.equal(removed.status, 0, removed.output);
-    assert.equal(fleet.reboots().length, 1);
-    assert.deepEqual(fleet.reboots()[0].slice(2), [600, 15], "verify-code.yml's timings");
-    assert.equal(fleet.askedAt.length - before, 4, "it asked until /health answered 200");
-    assert.match(removed.output, new RegExp(`1 path\\(s\\) of \\S+ are held: \\S+library\\.zip \\(held by python[\\d.]* \\(PID ${holder.pid}\\)\\)\\.`));
-    assert.equal(fleet.workerStarts(), 0, "the reboot replaces the restart");
-    assert.equal(existsSync(fleet.installed), false);
+    assert.equal(fleet.reboots().length, 1, removed.output);
+    assert.deepEqual(fleet.reboots()[0].slice(2), [600, 15], `verify-code.yml's timings\n${removed.output}`);
+    assert.equal(fleet.askedAt.length - before, 4, `it asked until /health answered 200\n${removed.output}`);
+    assert.match(removed.output, new RegExp(`1 path\\(s\\) of \\S+ are held: \\S+library\\.zip \\(held by python[\\d.]* \\(PID ${holder.pid}\\)\\)\\.`), removed.output);
+    assert.equal(fleet.workerStarts(), 0, `the reboot replaces the restart\n${removed.output}`);
+    assert.equal(existsSync(fleet.installed), false, removed.output);
   });
 });
 
 playTest("a damaged install with a held file is replaced after a reboot, which replaces the restart of the worker", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   writeFileSync(join(fleet.installed, "nvda.exe"), "damaged");
   const running = await runFromInstall(fleet.installed);
   try {
@@ -412,10 +530,10 @@ playTest("a damaged install with a held file is replaced after a reboot, which r
       fleet.rebootEnds(holder.pid as number);
       const repaired = await fleet.run(...ONE_BOX);
       assert.equal(repaired.status, 0, repaired.output);
-      assert.equal(running.signalCode, "SIGKILL", "ours was ended");
-      assert.equal(fleet.reboots().length, 1);
-      assert.equal(fleet.workerStarts(), 0, "the reboot replaces the restart");
-      assert.deepEqual(installedFiles(fleet.installed), BUILD);
+      assert.equal(await endedBy(running, repaired.output), "SIGKILL", `ours was ended\n${repaired.output}`);
+      assert.equal(fleet.reboots().length, 1, repaired.output);
+      assert.equal(fleet.workerStarts(), 0, `the reboot replaces the restart\n${repaired.output}`);
+      assert.deepEqual(installedFiles(fleet.installed), BUILD, repaired.output);
     });
   } finally {
     running.kill();
@@ -423,79 +541,79 @@ playTest("a damaged install with a held file is replaced after a reboot, which r
 });
 
 playTest("a file still held after the reboot fails the play, names the file, and deletes nothing", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   const running = await runFromInstall(fleet.installed);
   await withHeldFile(fleet, async () => {
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
-    assert.notEqual(failed.status, 0);
-    assert.match(failed.output, /still held after a reboot: \S+library\.zip \(held by python.*Nothing was deleted/);
-    assert.equal(fleet.reboots().length, 1);
-    assert.equal(running.signalCode, "SIGKILL");
-    assert.equal(fleet.workerStarts(), 0, "the reboot restarted the worker");
-    assert.deepEqual(installedFiles(fleet.installed), BUILD);
+    assert.notEqual(failed.status, 0, failed.output);
+    assert.match(failed.output, /still held after a reboot: \S+library\.zip \(held by python.*Nothing was deleted/, failed.output);
+    assert.equal(fleet.reboots().length, 1, failed.output);
+    assert.equal(await endedBy(running, failed.output), "SIGKILL", failed.output);
+    assert.equal(fleet.workerStarts(), 0, `the reboot restarted the worker\n${failed.output}`);
+    assert.deepEqual(installedFiles(fleet.installed), BUILD, failed.output);
   }).finally(() => running.kill());
 });
 
 playTest("a holder that shows no module of the install is said to be unidentified, and changes nothing else", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   const holder = await holdFile(join(fleet.installed, "library.zip"), { listedAsModule: false });
   try {
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
-    assert.notEqual(failed.status, 0);
-    assert.match(failed.output, /1 path\(s\) are still held after a reboot: \S+library\.zip \(holder not identified\)\. Nothing was deleted/);
-    assert.equal(fleet.reboots().length, 1);
-    assert.deepEqual(installedFiles(fleet.installed), BUILD);
+    assert.notEqual(failed.status, 0, failed.output);
+    assert.match(failed.output, /1 path\(s\) are still held after a reboot: \S+library\.zip \(holder not identified\)\. Nothing was deleted/, failed.output);
+    assert.equal(fleet.reboots().length, 1, failed.output);
+    assert.deepEqual(installedFiles(fleet.installed), BUILD, failed.output);
   } finally {
     holder.kill("SIGKILL");
   }
 });
 
 playTest("a folder that cannot be moved while no file is held is freed with a reboot, and failed if it stays so", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   // Windows refuses to rename a folder a process works in; Linux does not, so the folder above is closed to renames instead.
   const above = dirname(fleet.installed);
   chmodSync(above, 0o555);
   try {
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
-    assert.notEqual(failed.status, 0);
-    assert.match(failed.output, /1 path\(s\) are still held after a reboot: \S+own-nvda \(holder not identified\)\. Nothing was deleted/);
-    assert.equal(fleet.reboots().length, 1);
-    assert.deepEqual(installedFiles(fleet.installed), BUILD);
+    assert.notEqual(failed.status, 0, failed.output);
+    assert.match(failed.output, /1 path\(s\) are still held after a reboot: \S+own-nvda \(holder not identified\)\. Nothing was deleted/, failed.output);
+    assert.equal(fleet.reboots().length, 1, failed.output);
+    assert.deepEqual(installedFiles(fleet.installed), BUILD, failed.output);
   } finally {
     chmodSync(above, 0o755);
   }
 });
 
 playTest("a failure names every held file, past the five the log lists, each with its own holder", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   const unseen = ["extra-1", "extra-2", "extra-3", "extra-4", "extra-5"];
   for (const name of unseen) writeFileSync(join(fleet.installed, name), name);
   const holders = [await holdFile(join(fleet.installed, "library.zip"))];
   try {
     for (const name of unseen) holders.push(await holdFile(join(fleet.installed, name), { listedAsModule: false }));
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
-    assert.notEqual(failed.status, 0);
+    assert.notEqual(failed.status, 0, failed.output);
     const [, named] = /6 path\(s\) are still held after a reboot: (.*)\. Nothing was deleted/.exec(failed.output) ?? [];
-    assert.match(named, new RegExp(`library\\.zip \\(held by python[\\d.]* \\(PID ${holders[0].pid}\\)\\)`));
-    for (const name of unseen) assert.ok(named.includes(`${name} (holder not identified)`), name);
+    assert.match(named, new RegExp(`library\\.zip \\(held by python[\\d.]* \\(PID ${holders[0].pid}\\)\\)`), failed.output);
+    for (const name of unseen) assert.ok(named.includes(`${name} (holder not identified)`), `${name}\n${failed.output}`);
     const [, logged] = /6 path\(s\) of \S+ are held: (.*)/.exec(failed.output) ?? [];
-    assert.equal(logged.match(/\((held by|holder not identified)/g)?.length, 5);
+    assert.equal(logged.match(/\((held by|holder not identified)/g)?.length, 5, failed.output);
   } finally {
     for (const holder of holders) holder.kill("SIGKILL");
   }
 });
 
 playTest("a worker that became busy after the first check, or that does not answer, is not rebooted", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   await withHeldFile(fleet, async () => {
     for (const second of [{ busy: true }, { status: 500 }]) {
       fleet.healthAnswers({}, second);
       const refused = await fleet.run(...ONE_BOX, ...ABSENT);
-      assert.notEqual(refused.status, 0, JSON.stringify(second));
-      assert.match(refused.output, /box-a is busy, or does not answer \/health\. It was not rebooted, and nothing was deleted/);
-      assert.equal(fleet.reboots().length, 0, JSON.stringify(second));
-      assert.equal(fleet.workerStarts(), 0, "nothing of ours was ended, so there is no worker to restart");
-      assert.deepEqual(installedFiles(fleet.installed), BUILD);
+      assert.notEqual(refused.status, 0, `${JSON.stringify(second)}\n${refused.output}`);
+      assert.match(refused.output, /box-a is busy, or does not answer \/health\. It was not rebooted, and nothing was deleted/, refused.output);
+      assert.equal(fleet.reboots().length, 0, `${JSON.stringify(second)}\n${refused.output}`);
+      assert.equal(fleet.workerStarts(), 0, `nothing of ours was ended, so there is no worker to restart\n${refused.output}`);
+      assert.deepEqual(installedFiles(fleet.installed), BUILD, refused.output);
     }
   });
 });
@@ -504,8 +622,7 @@ const TWO_BOXES = ["--limit", "box-a,box-b"];
 
 /** Both of two boxes installed, each with our NVDA running from it and another process holding one of its files. */
 async function withTwoHeldBoxes(fleet: Fixture, check: (holders: number[], running: Awaited<ReturnType<typeof runFromInstall>>[]) => Promise<void>) {
-  const installed = await fleet.run(...TWO_BOXES);
-  assert.equal(installed.status, 0, installed.output);
+  await mustRun(fleet, ...TWO_BOXES);
   const boxes = ["a", "b"].map(fleet.installedOn);
   const running = await Promise.all(boxes.map((box) => runFromInstall(box)));
   const holders = await Promise.all(boxes.map((box) => holdFile(join(box, "library.zip"))));
@@ -523,13 +640,13 @@ playTest("two boxes that hold a file are rebooted one at a time, each asked whet
     const removed = await fleet.run(...TWO_BOXES, ...ABSENT);
     assert.equal(removed.status, 0, removed.output);
     const [first, second, ...more] = fleet.reboots();
-    assert.deepEqual(more, []);
-    assert.ok(second[0] >= first[1], `the second reboot began at ${second[0]}, before the first ended at ${first[1]}`);
+    assert.deepEqual(more, [], removed.output);
+    assert.ok(second[0] >= first[1], `the second reboot began at ${second[0]}, before the first ended at ${first[1]}\n${removed.output}`);
     // Two first checks, then for each box in turn one before its reboot and one after.
     const asked = fleet.askedAt.slice(before);
-    assert.equal(asked.length, 6);
-    assert.ok(asked[4] >= first[1], "the second box was asked after the first had rebooted");
-    for (const name of ["a", "b"]) assert.equal(existsSync(fleet.installedOn(name)), false, name);
+    assert.equal(asked.length, 6, removed.output);
+    assert.ok(asked[4] >= first[1], `the second box was asked after the first had rebooted\n${removed.output}`);
+    for (const name of ["a", "b"]) assert.equal(existsSync(fleet.installedOn(name)), false, `${name}\n${removed.output}`);
   });
 }, { boxes: 3 });
 
@@ -537,24 +654,26 @@ playTest("a box that fails before its reboot stops the others, and every worker 
   await withTwoHeldBoxes(fleet, async (_holders, running) => {
     fleet.healthAnswers({}, {}, { busy: true });
     const failed = await fleet.run(...TWO_BOXES, ...ABSENT);
-    assert.notEqual(failed.status, 0);
-    assert.deepEqual(running.map((nvda) => nvda.signalCode), ["SIGKILL", "SIGKILL"]);
-    assert.equal(fleet.reboots().length, 0);
-    assert.equal(fleet.workerStarts(), 2);
+    // The reason first: a play that stopped earlier also fails, and ends nothing.
+    assert.match(said(failed.output), /box-a is busy, or does not answer \/health\. It was not rebooted, and nothing was deleted/, failed.output);
+    assert.notEqual(failed.status, 0, failed.output);
+    assert.deepEqual(await Promise.all(running.map((nvda) => endedBy(nvda, failed.output))), ["SIGKILL", "SIGKILL"], failed.output);
+    assert.equal(fleet.reboots().length, 0, failed.output);
+    assert.equal(fleet.workerStarts(), 2, failed.output);
   });
 }, { boxes: 3 });
 
 playTest("a box with nothing held, already restarted, is not restarted again when another box fails", async (fleet) => {
-  assert.equal((await fleet.run(...TWO_BOXES)).status, 0);
+  await mustRun(fleet, ...TWO_BOXES);
   const running = await Promise.all(["a", "b"].map((name) => runFromInstall(fleet.installedOn(name))));
   try {
     await withHeldFile(fleet, async () => {
       // Two first checks, the wait after box-b's restart, then box-a's check before its reboot.
       fleet.healthAnswers({}, {}, {}, { busy: true });
       const failed = await fleet.run(...TWO_BOXES, ...ABSENT);
-      assert.match(failed.output, /box-a is busy, or does not answer/);
+      assert.match(failed.output, /box-a is busy, or does not answer/, failed.output);
       // box-b once, when it was found free, and box-a once, after its refusal.
-      assert.equal(fleet.workerStarts(), 2);
+      assert.equal(fleet.workerStarts(), 2, failed.output);
     });
   } finally {
     for (const nvda of running) nvda.kill();
@@ -562,14 +681,16 @@ playTest("a box with nothing held, already restarted, is not restarted again whe
 }, { boxes: 3 });
 
 playTest("a worker that is still busy after the refusal is not restarted either", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   const running = await runFromInstall(fleet.installed);
   try {
     await withHeldFile(fleet, async () => {
       fleet.healthAnswers({}, { busy: true }, { busy: true });
-      assert.notEqual((await fleet.run(...ONE_BOX, ...ABSENT)).status, 0);
-      assert.equal(running.signalCode, "SIGKILL");
-      assert.equal(fleet.workerStarts(), 0);
+      const refused = await fleet.run(...ONE_BOX, ...ABSENT);
+      assert.match(said(refused.output), /box-a is busy, or does not answer \/health\. It was not rebooted, and nothing was deleted/, refused.output);
+      assert.notEqual(refused.status, 0, refused.output);
+      assert.equal(await endedBy(running, refused.output), "SIGKILL", refused.output);
+      assert.equal(fleet.workerStarts(), 0, refused.output);
     });
   } finally {
     running.kill();
@@ -577,54 +698,51 @@ playTest("a worker that is still busy after the refusal is not restarted either"
 });
 
 playTest("a file that is let go within the wait needs no reboot", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   await withHeldFile(fleet, async (holder) => {
     fleet.letsGoSoon(holder.pid as number);
     const removed = await fleet.run(...ONE_BOX, ...ABSENT);
     assert.equal(removed.status, 0, removed.output);
-    assert.equal(holder.signalCode, "SIGTERM", "it was held when the play looked");
-    assert.equal(fleet.reboots().length, 0);
-    assert.equal(existsSync(fleet.installed), false);
+    assert.equal(await endedBy(holder, removed.output), "SIGTERM", `it was held when the play looked\n${removed.output}`);
+    assert.equal(fleet.reboots().length, 0, removed.output);
+    assert.equal(existsSync(fleet.installed), false, removed.output);
   });
 });
 
 playTest("a read-only file is not taken for a held one", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   chmodSync(join(fleet.installed, "library.zip"), 0o444);
   const removed = await fleet.run(...ONE_BOX, ...ABSENT);
   assert.equal(removed.status, 0, removed.output);
-  assert.equal(fleet.reboots().length, 0);
-  assert.equal(existsSync(fleet.installed), false);
+  assert.equal(fleet.reboots().length, 0, removed.output);
+  assert.equal(existsSync(fleet.installed), false, removed.output);
 });
 
 playTest("a look for held files that fails deletes nothing, and the worker whose NVDA was ended is restarted", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   const running = await runFromInstall(fleet.installed);
   try {
     fleet.failTheLook();
     const failed = await fleet.run(...ONE_BOX, ...ABSENT);
-    assert.notEqual(failed.status, 0);
-    assert.match(failed.output, /the look for held files failed/);
-    assert.equal(running.signalCode, "SIGKILL");
-    assert.equal(fleet.workerStarts(), 1);
-    assert.deepEqual(installedFiles(fleet.installed), BUILD);
+    assert.notEqual(failed.status, 0, failed.output);
+    assert.match(failed.output, /the look for held files failed/, failed.output);
+    assert.equal(await endedBy(running, failed.output), "SIGKILL", failed.output);
+    assert.equal(fleet.workerStarts(), 1, failed.output);
+    assert.deepEqual(installedFiles(fleet.installed), BUILD, failed.output);
   } finally {
     running.kill();
   }
 });
 
 playTest("a file that may not be opened at all counts as held", async (fleet) => {
-  assert.equal((await fleet.run(...ONE_BOX)).status, 0);
+  await mustRun(fleet, ...ONE_BOX);
   chmodSync(join(fleet.installed, "library.zip"), 0o000);
   const failed = await fleet.run(...ONE_BOX, ...ABSENT);
   chmodSync(join(fleet.installed, "library.zip"), 0o644);
-  assert.notEqual(failed.status, 0);
-  assert.match(failed.output, /still held after a reboot: \S+library\.zip \(holder not identified\)\./);
-  assert.deepEqual(installedFiles(fleet.installed), BUILD);
+  assert.notEqual(failed.status, 0, failed.output);
+  assert.match(failed.output, /still held after a reboot: \S+library\.zip \(holder not identified\)\./, failed.output);
+  assert.deepEqual(installedFiles(fleet.installed), BUILD, failed.output);
 });
-
-/** The output with its folded lines joined, so that a message reads as one line. */
-const said = (output: string) => output.replace(/\\\n\s*/g, "").replace(/\s+/g, " ");
 
 const BOTH_NAMES = new RegExp(`box-b: the build to install is run 51221135139 \\(commit 3611bdd2\\), and worker release ${RELEASE} there needs run 51856297007 \\(commit 51651825\\)`);
 
@@ -634,25 +752,26 @@ playTest("a build the worker on a box would refuse is refused with both names, a
   const refused = await fleet.run(...TWO_BOXES);
   assert.notEqual(refused.status, 0, refused.output);
   assert.match(said(refused.output), BOTH_NAMES, refused.output);
-  assert.match(refused.output, /Nothing was changed/);
-  for (const name of ["a", "b"]) assert.equal(existsSync(join(fleet.installedOn(name), "..")), false, `box-${name}`);
+  assert.match(refused.output, /Nothing was changed/, refused.output);
+  for (const name of ["a", "b"]) assert.equal(existsSync(join(fleet.installedOn(name), "..")), false, `box-${name}\n${refused.output}`);
   const [asked] = fleet.asked("b");
-  assert.deepEqual(asked!.args, ["--list"]);
+  assert.deepEqual(asked!.args, ["--list"], refused.output);
   const lines = ([ADDON_FILE, ADDON_MANIFEST] as const).map((name) => `${sha256Of(BUILD[name]!)}  ${name}`);
-  assert.deepEqual(asked!.stdin!.trim().split(/\r?\n/), lines, "the add-on lines of the list, one a line, and no others");
+  assert.deepEqual(asked!.stdin!.trim().split(/\r?\n/), lines, `the add-on lines of the list, one a line, and no others\n${refused.output}`);
 }, { boxes: 3 });
 
 playTest("the same older build named by the override is installed, with a warning naming both", async (fleet) => {
   fleet.release("a", RIGHT_BUILD);
   fleet.release("b", OLDER_BUILD);
   const unchanged = await fleet.run(...TWO_BOXES, ...fleet.namedPin({}));
-  assert.notEqual(unchanged.status, 0, "a pin equal to the file is not the override");
-  assert.equal(existsSync(fleet.installedOn("b")), false);
+  assert.notEqual(unchanged.status, 0, `a pin equal to the file is not the override\n${unchanged.output}`);
+  assert.match(said(unchanged.output), BOTH_NAMES, unchanged.output);
+  assert.equal(existsSync(fleet.installedOn("b")), false, unchanged.output);
   const named = await fleet.run(...TWO_BOXES, ...fleet.namedPin({ runId: 1 }));
   assert.equal(named.status, 0, named.output);
   assert.match(said(named.output), new RegExp(`WARNING: ${BOTH_NAMES.source}\\. It is installed because -e own_nvda_pin names it`), named.output);
-  assert.doesNotMatch(said(named.output), /WARNING: box-a/);
-  for (const name of ["a", "b"]) assert.equal(existsSync(join(fleet.installedOn(name), "nvda.exe")), true, name);
+  assert.doesNotMatch(said(named.output), /WARNING: box-a/, named.output);
+  for (const name of ["a", "b"]) assert.equal(existsSync(join(fleet.installedOn(name), "nvda.exe")), true, `${name}\n${named.output}`);
 }, { boxes: 3 });
 
 playTest("a release with no checker installs as before, with a warning; one the release takes installs without", async (fleet) => {
@@ -663,17 +782,17 @@ playTest("a release with no checker installs as before, with a warning; one the 
   fleet.release("a", RIGHT_BUILD);
   const taken = await fleet.run(...ONE_BOX);
   assert.equal(taken.status, 0, taken.output);
-  assert.doesNotMatch(taken.output, /WARNING: box-a/);
+  assert.doesNotMatch(taken.output, /WARNING: box-a/, taken.output);
 });
 
 playTest("a checker that cannot answer stops the install, and taking ours off never asks it", async (fleet) => {
   fleet.release("a", { cannot: "the list names no file of the add-on" });
   const stopped = await fleet.run(...ONE_BOX);
-  assert.notEqual(stopped.status, 0);
+  assert.notEqual(stopped.status, 0, stopped.output);
   assert.match(said(stopped.output), /gave no answer \(exit 1\):.*the list names no file of the add-on/, stopped.output);
-  assert.equal(existsSync(join(fleet.installed, "..")), false);
+  assert.equal(existsSync(join(fleet.installed, "..")), false, stopped.output);
   const before = fleet.asked("a").length;
   const removed = await fleet.run(...ONE_BOX, "-e", "own_nvda_state=absent");
   assert.equal(removed.status, 0, removed.output);
-  assert.equal(fleet.asked("a").length, before);
+  assert.equal(fleet.asked("a").length, before, removed.output);
 });
