@@ -154,7 +154,7 @@ export function planSteps({ changed, part, shard }: Request, context: Context): 
   const stages = STAGES.filter((stage) => !part || stage.part === part);
   return stages.flatMap((stage) => {
     if (stage.part === "quick") return [quietStep(stage, context)];
-    // One part alone is CI's form: the suite in one call.
+    // One part alone is CI's form: the suite in one call, or one shard of it.
     if (shard) return [shardStep(context, stage.name, shard)];
     if (part) return [{ name: stage.name, run: () => ({ passed: packageTests(context, stage.command) }) }];
     return [changedTestsStep(context, selection), changed ? reachedTestsStep(context, selection) : otherTestsStep(context, selection)];

@@ -50,8 +50,8 @@ function stepViolations(job: string, step: Step, parts: string[], sharded: boole
   }
   const run = step.run ?? "";
   // A matrix without the flag would run the whole part in every job, and the flag without a matrix names no number.
-  const command = sharded && run.endsWith(SHARD) ? run.slice(0, -SHARD.length) : run;
-  const part = sharded && command === run ? undefined : CHECK.exec(command)?.[1];
+  const flagged = run.endsWith(SHARD);
+  const part = flagged === sharded ? CHECK.exec(flagged ? run.slice(0, -SHARD.length) : run)?.[1] : undefined;
   if (part !== undefined) parts.push(part);
   else if (step.run !== INSTALL) return [...extra, `${job}: runs \`${step.run}\`, which the check does not`];
   return extra;

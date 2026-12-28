@@ -1,5 +1,6 @@
 /**
- * OUR NVDA GOES ON NAMED BOXES, WHOLE AND HASH-CHECKED (A11-814, step 7): what is refused, what is installed, and the helpers the other files of this folder lean on. The play and its fake boxes: `fleet.fixture.ts`.
+ * OUR NVDA GOES ON NAMED BOXES, WHOLE AND HASH-CHECKED (A11-814, step 7): what is refused, what is installed, and the helpers the
+ * other files of this folder lean on. The play and its fake boxes: `fleet.fixture.ts`.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";

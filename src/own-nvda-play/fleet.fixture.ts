@@ -1,7 +1,7 @@
 /**
  * The fake fleet `ansible/own-nvda.yml` runs against, for the tests in this folder (A11-814, step 7; split over files by A11-1085, one for each share of
  * the running time). The play is run whole by ansible against fake boxes on this machine. The only edits are the pinned hashes (a fake build's), for a test
- * whose file stays held the play's own waits (`shorten`), and the Windows modules, which are stand-ins of the same names: `win_powershell` runs the task's
+ * whose file stays held the play's own waits (`shortenWaits`), and the Windows modules, which are stand-ins of the same names: `win_powershell` runs the task's
  * own script under `pwsh`, `win_copy` copies and `win_reboot` notes the call. The PowerShell that decides, unpacks, verifies and removes is therefore the
  * play's own.
  */
@@ -159,7 +159,7 @@ export const WAITS = [
 ];
 
 /** A play that no longer says what is to be replaced fails the test, rather than waiting its real time again unseen. */
-export function shorten(tasks: string) {
+export function shortenWaits(tasks: string) {
   for (const { file, from, to } of WAITS) {
     const text = readFileSync(join(tasks, file), "utf8");
     assert.ok(text.includes(from), `${file} no longer says \`${from.trim()}\`, which a test shortens`);
@@ -173,6 +173,9 @@ function layModules(into: string) {
   const stubs = { win_powershell: WIN_POWERSHELL_STUB, win_copy: WIN_COPY_STUB, win_shell: WIN_SHELL_STUB, win_reboot: WIN_REBOOT_STUB };
   for (const [name, stub] of Object.entries(stubs)) writeFileSync(join(into, `${name}.py`), stub);
 }
+
+/** The most boxes the fake inventory holds, in its order. */
+export const BOX_NAMES = ["a", "b", "c"];
 
 /** Two boxes in the inventory (or `boxes`), a controller folder holding a fake build, and the play beside its pin. */
 export async function fixture({ busy = false, boxes = 2, staysHeld = false }: FixtureOptions = {}) {
@@ -195,7 +198,7 @@ export async function fixture({ busy = false, boxes = 2, staysHeld = false }: Fi
   for (const dir of [join(play, "tasks"), join(play, "files"), fetched, profile, modules]) mkdirSync(dir, { recursive: true });
   copyFileSync(join(ANSIBLE, "own-nvda.yml"), join(play, "own-nvda.yml"));
   for (const tasks of ["ask-own-nvda.yml", "require-inventory-group.yml", "end-own-nvda.yml", "own-nvda-held-files.yml", "own-nvda-reboot.yml", "restart-worker.yml"]) copyFileSync(join(ANSIBLE, "tasks", tasks), join(play, "tasks", tasks));
-  if (staysHeld) shorten(join(play, "tasks"));
+  if (staysHeld) shortenWaits(join(play, "tasks"));
   layModules(modules);
   const port = (worker.address() as AddressInfo).port;
   const box = `ansible_connection=local ansible_host=127.0.0.1 a11y_port=${port} a11y_health_url=http://127.0.0.1:${port}/health a11y_task_name=a11ysrv`;
@@ -209,7 +212,7 @@ export async function fixture({ busy = false, boxes = 2, staysHeld = false }: Fi
     chmodSync(interpreter, 0o755);
     return `${own} ansible_python_interpreter=${interpreter}`;
   };
-  writeFileSync(join(play, "hosts.ini"), `[a11y_workers]\n${["a", "b", "c"].slice(0, boxes).map((name) => `box-${name} ${onBox(name)}\n`).join("")}[a11y_control]\nplane ansible_connection=local\n`);
+  writeFileSync(join(play, "hosts.ini"), `[a11y_workers]\n${BOX_NAMES.slice(0, boxes).map((name) => `box-${name} ${onBox(name)}\n`).join("")}[a11y_control]\nplane ansible_connection=local\n`);
 
   const build = fakeBuild(fetched, BUILD);
   const pin = () => writeFileSync(join(play, "files/own-nvda.json"),
@@ -240,7 +243,7 @@ export async function fixture({ busy = false, boxes = 2, staysHeld = false }: Fi
     return readFileSync(log, "utf8").trim().split("\n").map((line) => line.split(" ").map(Number));
   };
   /** The reboot of the first box ends the first PID, of the second box the second. */
-  const rebootEnds = (...pids: number[]) => pids.forEach((pid, box) => writeFileSync(join(profileOf(["a", "b", "c"][box]), "reboot-ends"), String(pid)));
+  const rebootEnds = (...pids: number[]) => pids.forEach((pid, box) => writeFileSync(join(profileOf(BOX_NAMES[box]), "reboot-ends"), String(pid)));
   const letsGoSoon = (pid: number) => writeFileSync(join(root, "let-go-soon"), String(pid));
   const failTheLook = () => writeFileSync(join(root, "fail-the-look"), "");
   const healthAnswers = (...next: Health[]) => answers.push(...next);
