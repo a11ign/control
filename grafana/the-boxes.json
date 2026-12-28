@@ -881,6 +881,98 @@
         }
       },
       "description": "Of the captures that ended well in the hour before each point. A gap means that no capture ended in that hour."
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "How far each copy of control is behind main (red after 30 minutes)",
+      "description": "Whole minutes each copy has lacked a commit of main, and why it has not moved. none: on main. next-check: the updater has not run on it yet. moving: a move is under way, the job service's drain included. play-running: /root/control waits for a play. jobs-running: the job service's first move waits for no queued or running job. failed-<step>: the last attempt failed there. updater-silent: no check for 30 minutes. No data: this copy has no figure, or it cannot be told.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 53,
+        "w": 24,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "(last_over_time(a11y_fleet_copy_behind_minutes{copy=\"control\"}[5m]) * on(copy) group_left(reason) (last_over_time(a11y_fleet_copy_waits{copy=\"control\"}[5m]) == 1)) or on(copy) (-1 * (last_over_time(a11y_fleet_copy_waits{copy=\"control\"}[5m]) == 1)) or on(copy) label_set(-1, \"copy\", \"control\")",
+          "legendFormat": "{{copy}} {{reason}}",
+          "instant": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "(last_over_time(a11y_fleet_copy_behind_minutes{copy=\"fleet-jobs\"}[5m]) * on(copy) group_left(reason) (last_over_time(a11y_fleet_copy_waits{copy=\"fleet-jobs\"}[5m]) == 1)) or on(copy) (-1 * (last_over_time(a11y_fleet_copy_waits{copy=\"fleet-jobs\"}[5m]) == 1)) or on(copy) label_set(-1, \"copy\", \"fleet-jobs\")",
+          "legendFormat": "{{copy}} {{reason}}",
+          "instant": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "(last_over_time(a11y_fleet_copy_behind_minutes{copy=\"fleet-cli\"}[5m]) * on(copy) group_left(reason) (last_over_time(a11y_fleet_copy_waits{copy=\"fleet-cli\"}[5m]) == 1)) or on(copy) (-1 * (last_over_time(a11y_fleet_copy_waits{copy=\"fleet-cli\"}[5m]) == 1)) or on(copy) label_set(-1, \"copy\", \"fleet-cli\")",
+          "legendFormat": "{{copy}} {{reason}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "m",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "No data",
+                  "color": "text"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
     }
   ]
 }

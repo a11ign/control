@@ -5,6 +5,8 @@
 import { booksBox } from "./leased.ts";
 import type { Inputs, Job } from "./inputs.ts";
 import { SILENT_AFTER_MS } from "./box-watch.ts";
+import { STEPS } from "../checkout-follow/failure.ts";
+import type { FollowState } from "../checkout-follow/state.ts";
 import { READERS } from "./kinds.ts";
 import type { Reader } from "./kinds.ts";
 import { isFactsJob } from "../fleet-jobs/types.ts";
@@ -130,6 +132,41 @@ function captureFigures(jobs: Job[], now: number): Sample[] {
   });
 }
 
+/** The updaters run every 5 minutes or more often, and a play may take 30: after that long with no word, one has stopped. */
+export const UPDATER_SILENT_MS = 30 * 60_000;
+export const COPY_WAITS = ["none", "next-check", "moving", "play-running", "jobs-running", "updater-silent", ...STEPS.map((step) => `failed-${step}` as const)] as const;
+export type CopyWait = (typeof COPY_WAITS)[number];
+export type CopyName = "control" | "fleet-jobs" | "fleet-cli";
+
+/** Reasons under which nothing has asked `main` lately, so a copy that was on it may no longer be. */
+const MAIN_UNSEEN: CopyWait[] = ["updater-silent", "failed-fetch", "failed-plays"];
+
+/** Why the copy is where it is now: one closed word, never a message or a commit. */
+function waitOf({ checkedAt, waiting, moving, failure, behindSince }: FollowState, now: number): CopyWait {
+  if (now - Date.parse(checkedAt) > UPDATER_SILENT_MS) return "updater-silent";
+  if (waiting) return waiting;
+  if (moving) return "moving";
+  if (failure) return `failed-${failure.step}`;
+  return behindSince === null ? "none" : "next-check";
+}
+
+/** Whole minutes behind `main`, 0 on it. Null when that cannot be told, because 0 would say the copy is up to date. */
+function minutesBehind({ head, behindSince, mainUnseen }: FollowState, wait: CopyWait, now: number): number | null {
+  if (behindSince !== null) return Math.max(0, Math.floor((now - Date.parse(behindSince)) / 60_000));
+  return head === null || mainUnseen || MAIN_UNSEEN.includes(wait) ? null : 0;
+}
+
+/** How far behind `main` one copy of control is, and why. A copy whose state could not be read has no figure. */
+export function copyFigures(copy: CopyName, state: FollowState | null, now: number): Sample[] {
+  if (!state) return [];
+  const wait = waitOf(state, now);
+  const minutes = minutesBehind(state, wait, now);
+  return [
+    ...(minutes === null ? [] : [sample("copy_behind_minutes", minutes, { copy })]),
+    ...COPY_WAITS.map((reason) => sample("copy_waits", reason === wait ? 1 : 0, { copy, reason })),
+  ];
+}
+
 export function figuresFrom(inputs: Inputs): Sample[] {
   const { jobs, beat, now } = inputs;
   const states = boxStates(inputs);
@@ -138,6 +175,8 @@ export function figuresFrom(inputs: Inputs): Sample[] {
     ...idleWhileWaiting(states, jobs),
     ...silentSeconds(inputs),
     ...(jobs ? [...jobCounts(jobs), ...captureFigures(jobs, now)] : []),
+    ...copyFigures("control", inputs.copies.control, now),
+    ...copyFigures("fleet-jobs", inputs.copies.jobs, now),
     sample("service_up", beat && now - Date.parse(beat.heartbeatAt) < SERVICE_STALE_MS ? 1 : 0),
     ...Object.entries(inputs.sources).map(([source, readable]) => sample("source_read", readable ? 1 : 0, { source })),
   ];

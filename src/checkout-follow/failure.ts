@@ -1,5 +1,6 @@
 /** The part of a follow that failed. It is written in the state file, so the names are a contract with its readers. */
-export type Step = "plays" | "fetch" | "fast-forward" | "install" | "move" | "swap" | "play";
+export const STEPS = ["plays", "fetch", "fast-forward", "install", "move", "swap", "play"] as const;
+export type Step = (typeof STEPS)[number];
 
 /** A follow that stopped, at a named step. The reason is one line, because the state file and `fleet status` show it as one. */
 export class StepFailure extends Error {

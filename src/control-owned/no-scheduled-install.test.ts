@@ -235,7 +235,9 @@ function sourcesFrom(entry: string): Map<string, string> {
 test("the figures sender (A11-1061) can start ssh or a shell to ask two read-only commands, and reaches no playbook, install or wake", () => {
   const sources = sourcesFrom("src/fleet-figures/push.ts");
   // The whole of what it can reach: a new import fails here and is classified by an argument, as a new unit is.
+  // `checkout-follow/state.ts` and `failure.ts` (A11-1068): the sender reads this host's own updater's state file. Both import Node's built-ins only and start nothing.
   assert.deepEqual([...sources.keys()].sort(), [
+    "src/checkout-follow/failure.ts", "src/checkout-follow/state.ts",
     "src/control-plane-checkout.ts", "src/control-plane-fleet.ts", "src/control-plane-host.ts", "src/fleet-figures/box-watch.ts", "src/fleet-figures/errors.ts",
     "src/fleet-figures/figures.ts", "src/fleet-figures/kinds.ts", "src/fleet-figures/leased.ts", "src/fleet-figures/outbox.ts", "src/fleet-figures/push.ts",
     "src/fleet-figures/remote-write.ts", "src/fleet-jobs/paths.ts", "src/fleet-jobs/route.ts", "src/fleet-jobs/store.ts", "src/fleet-jobs/types.ts",

@@ -12,8 +12,8 @@ import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { SERVICE_CHECKOUT } from "../fleet-jobs/paths.ts";
 import { withoutAddresses } from "../fleet-jobs/without-addresses.ts";
 import { oneLine } from "./failure.ts";
-import { controlStatePath, readState, userStatePath } from "./state.ts";
-import type { Failure, FollowState } from "./state.ts";
+import { controlStatePath, isFollowState, readState, userStatePath } from "./state.ts";
+import type { FollowState } from "./state.ts";
 
 /** How far behind `main`, how long failing, and how long unwritten a copy may be before it is listed. */
 export const COPY_OVERDUE_MS = 24 * 3_600_000;
@@ -77,16 +77,6 @@ function followFaults({ failure, head, unfinishedPlayFrom, checkedAt }: FollowSt
   if (unfinishedPlayFrom) faults.push({ since: checkedAt, reason: `the play that moves it from ${unfinishedPlayFrom} has not finished`, listed: false });
   return faults;
 }
-
-/** A state file is another process's, and maybe another version's: one that is not of the shape counts as none, and never stops the whole reading. */
-function isFollowState(state: FollowState | null): state is FollowState {
-  if (typeof state !== "object" || state === null) return false;
-  const { checkedAt, behindSince, failure, head } = state;
-  return isTime(checkedAt) && (behindSince === null || isTime(behindSince)) && (head === null || typeof head === "string") && (failure === null || isFailure(failure));
-}
-
-const isFailure = ({ since, step, reason }: Failure): boolean => isTime(since) && typeof step === "string" && typeof reason === "string";
-const isTime = (value: unknown): boolean => typeof value === "string" && Number.isFinite(Date.parse(value));
 
 const wordsOf = (faults: Fault[]): string => faults.map(({ reason }) => reason).join("; ");
 

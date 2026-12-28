@@ -114,7 +114,7 @@ function setup(metrics: string | null, logDoor: string, plane: Plane = {}) {
   const said: string[] = [];
   const clock = { now: NOW };
   const deps: PushDeps = {
-    metrics: () => metrics, logDoor, outboxPath: join(dir, "outbox.json"), recordPath: join(dir, "record.json"), now: () => clock.now,
+    metrics: () => metrics, logDoor, outboxPath: join(dir, "outbox.json"), recordPath: join(dir, "record.json"), cliStatePath: join(dir, "none.json"), now: () => clock.now,
     log: (text) => said.push(text), sendTimeoutMs: 300, readTimeoutMs: 5000,
     transport: (args) => {
       asked.push(args);
@@ -266,4 +266,15 @@ test("--print shows what would be sent, and sends and writes nothing", async () 
   assert.equal(run.said[0], "a11y_fleet_idle_boxes_while_jobs_wait{} 2");
   assert.match(run.said[1]!, /error=memory-low/);
   assert.ok(!existsSync(run.deps.outboxPath) && !existsSync(run.deps.recordPath));
+});
+
+test("this host's own `fleet` copy goes out with the figures", async () => {
+  const metrics = await door();
+  const run = setup(metrics.url, metrics.url);
+  writeFileSync(run.deps.cliStatePath, JSON.stringify({ copy: "fleet-cli", head: "x", target: "y", behindSince: new Date(NOW - 7 * 60_000).toISOString(),
+    failure: null, unfinishedPlayFrom: null, checkedAt: new Date(NOW).toISOString() }));
+  assert.equal(await push(run.deps), 0, run.said.join());
+  const sent = decode(metrics.seen.filter((s) => s.path === "/api/v1/write").at(-1)!.body);
+  assert.deepEqual(sent.filter((s) => s.labels.__name__ === "a11y_fleet_copy_behind_minutes").map((s) => [s.labels.copy, s.value]), [["fleet-cli", 7]]);
+  await metrics.close();
 });
