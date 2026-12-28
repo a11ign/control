@@ -5,7 +5,8 @@
  * A trial box is IDLE when it has no `capture` or `maintain` lease, no capture under way, no job waiting that names it, and no job of its holder waiting that
  * would be given it (`wouldBeGiven`). Free boxes are counted first, and only as many idle boxes are asked for as the waiting tickets still lack, oldest wait
  * first and longest idle first. One ask stands per box while it stays idle: once its holder is told, it stands although a box comes free for a moment, until no
- * wait it was asked for is left (`closeLapsed`). The holder has `ANSWER_MS` from when it was TOLD, and one trial ends at a time.
+ * wait it was asked for is left (`closeLapsed`). The holder has `ANSWER_MS` from when it was TOLD, and one trial ends at a time. The lease a put-back holds
+ * (`endHolder`) does not make its box used: it would close the ask it is there to serve.
  */
 import { wouldBeGiven } from "../fleet-jobs/idle-boxes.ts";
 import type { IdleFleet } from "../fleet-jobs/idle-boxes.ts";
@@ -14,7 +15,7 @@ import { holderOf } from "../fleet-jobs/claims.ts";
 import { isTerminal } from "../fleet-jobs/types.ts";
 import type { JobRequest, JobStateFile } from "../fleet-jobs/types.ts";
 import { mayUse } from "../fleet-leases/grant.ts";
-import type { Ledger } from "../fleet-leases/types.ts";
+import type { Lease, Ledger } from "../fleet-leases/types.ts";
 import { ANSWER_MS } from "../fleet-trials.ts";
 import type { TrialRecord } from "../fleet-trials.ts";
 import { closeAsks } from "./store.ts";
@@ -90,12 +91,21 @@ function claimsBox(job: Job, trial: TrialRecord, inputs: Inputs, askedAt: number
   return job.request.label === trial.owner && wouldBeGiven(job.request, box, inputs.fleet);
 }
 
+const END_HOLDER = "fleet-trial-end:";
+
+/** The holder (and id) of the lease a put-back takes on its box, one per ask. */
+export const endHolder = ({ box, id }: Pick<Ask, "box" | "id">): string => `${END_HOLDER}${box}:${id}`;
+
+/** Whether a lease is some put-back's on this box. */
+export const isEndLeaseOn = (lease: Lease, box: string): boolean => lease.holder.startsWith(`${END_HOLDER}${box}:`);
+
 const exclusivelyLeased = (ledger: Ledger): Set<string> => new Set(ledger.leases.filter((lease) => lease.kind !== "read").flatMap((lease) => lease.boxes));
 
 const capturesOn = (jobs: Job[], box: string): NonNullable<Job["state"]>["captures"] => jobs.flatMap((job) => job.state?.captures.filter((capture) => capture.box === box) ?? []);
 
 function isBusy(trial: TrialRecord, inputs: Inputs, askedAt: number | null): boolean {
-  if (exclusivelyLeased(inputs.ledger).has(trial.box)) return true;
+  const others = { ...inputs.ledger, leases: inputs.ledger.leases.filter((lease) => !isEndLeaseOn(lease, trial.box)) };
+  if (exclusivelyLeased(others).has(trial.box)) return true;
   // A capture already on a box ends and is kept, so one of a cancelled job is still under way. A job that has ended sends nothing, whatever its record says.
   if (capturesOn(inputs.jobs.filter((job) => job.state !== null && !isTerminal(job.state.state)), trial.box).some((capture) => capture.status === "dispatched")) return true;
   return inputs.jobs.some((job) => claimsBox(job, trial, inputs, askedAt));
@@ -117,9 +127,13 @@ function seenBoxes(inputs: Inputs, record: WaitRecord, now: number): Seen[] {
   });
 }
 
+export const TRIAL_ENDED = "its trial there was ended and the box put back";
+
 /** Why an ask no longer stands, or null. One that is being ended, or could not be, stands for as long as its trial does. */
 function answeredBy(ask: Ask, seen: Seen | undefined, kept: boolean): string | null {
-  if (!seen || seen.trial.owner !== ask.holder || seen.trial.startedAt !== ask.trialStartedAt) return "the trial on the box ended or was replaced";
+  if (!seen || seen.trial.owner !== ask.holder || seen.trial.startedAt !== ask.trialStartedAt) {
+    return ask.endingSince === null ? "the trial on the box ended or was replaced" : TRIAL_ENDED;
+  }
   if (ask.endingSince !== null || ask.failed !== null) return null;
   if (seen.busy || seen.idleSince > ask.openedAt) return "the box was in use";
   return kept ? "the holder keeps the box" : null;
@@ -207,11 +221,12 @@ function settleAsks(record: WaitRecord, seen: Seen[], wanted: Map<string, Wait[]
   return { ...standing, asks: [...renamed, ...opened] };
 }
 
-/** The ask that has had its time, the longest told first; none while a trial is being ended. */
+/** The ask that has had its time, the longest told first, one whose put-back did not start after those not tried; none while a trial is being ended. */
 function endableBox(asks: Ask[], wanted: Set<string>, now: number): string | null {
   if (asks.some((ask) => ask.endingSince !== null)) return null;
   const overdue = asks.filter((ask) => wanted.has(ask.box) && ask.failed === null && ask.toldAt !== null && now - ask.toldAt >= ANSWER_MS);
-  return overdue.sort((a, b) => a.toldAt! - b.toldAt!)[0]?.box ?? null;
+  const triedAt = (ask: Ask): number => ask.notStarted?.at ?? 0;
+  return overdue.sort((a, b) => triedAt(a) - triedAt(b) || a.toldAt! - b.toldAt!)[0]?.box ?? null;
 }
 
 export function decide(inputs: Inputs, before: WaitRecord, { now, newId }: { now: number; newId: () => string }): Decision {

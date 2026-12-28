@@ -132,6 +132,17 @@ function captureFigures(jobs: Job[], now: number): Sample[] {
   });
 }
 
+/** The trial boxes (A11-1092): how long each has been idle, how many idle ones are not kept while a ticket waits, and how many wait. No ticket key. */
+function trialFiguresOf(trials: Inputs["trials"]): Sample[] {
+  if (!trials) return [];
+  const idle = trials.boxes.flatMap(({ box, idleSeconds, kept }) => idleSeconds === null ? [] : [{ box, idleSeconds, kept }]);
+  return [
+    ...idle.map(({ box, idleSeconds }) => sample("trial_box_idle_seconds", idleSeconds, { box })),
+    sample("trial_boxes_idle_while_ticket_waits", trials.waiting > 0 ? idle.filter((entry) => !entry.kept).length : 0),
+    sample("tickets_waiting_for_box", trials.waiting),
+  ];
+}
+
 /** The updaters run every 5 minutes or more often, and a play may take 30: after that long with no word, one has stopped. */
 export const UPDATER_SILENT_MS = 30 * 60_000;
 export const COPY_WAITS = ["none", "next-check", "moving", "play-running", "jobs-running", "updater-silent", ...STEPS.map((step) => `failed-${step}` as const)] as const;
@@ -174,6 +185,7 @@ export function figuresFrom(inputs: Inputs): Sample[] {
     ...states,
     ...idleWhileWaiting(states, jobs),
     ...silentSeconds(inputs),
+    ...trialFiguresOf(inputs.trials),
     ...(jobs ? [...jobCounts(jobs), ...captureFigures(jobs, now)] : []),
     ...copyFigures("control", inputs.copies.control, now),
     ...copyFigures("fleet-jobs", inputs.copies.jobs, now),

@@ -49,6 +49,19 @@ test("the timer runs the sender from the fleet command's checkout once a minute,
   assert.doesNotMatch(absent!, /fleet_figures_program/, "taking it away needs no program");
 });
 
+test("the trial-ending timer (A11-1092) fires once a minute, holds no GitHub login, and its play sets origin/HEAD and can take it away", () => {
+  const unit = read("ansible/files/a11ign-fleet-trial-ends.service");
+  assert.match(unit, /^ExecStart=%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-trial-waits\/end-idle\.ts$/m);
+  assert.match(unit, /^EnvironmentFile=-%h\/\.config\/a11ign\/fleet\.env$/m);
+  assert.match(unit, /^Environment=GH_CONFIG_DIR=%h\/\.local\/state\/a11ign\/fleet-trial-ends-gh$/m);
+  assert.match(read("ansible/files/a11ign-fleet-trial-ends.timer"), /^OnCalendar=\*-\*-\* \*:\*:30$/m);
+  const [present, absent] = read("ansible/fleet-trial-ends-schedule.yml").split("- name: Take the timer away");
+  assert.ok(present!.indexOf("Refuse to install a timer whose program is not there") < present!.indexOf("Install the unit files"));
+  assert.match(present!, /symbolic-ref, refs\/remotes\/origin\/HEAD, refs\/remotes\/origin\/main\][\s\S]*rev-parse, --verify, origin\/HEAD\]/);
+  assert.match(present!, /enabled: true/);
+  assert.match(absent!, /state: stopped[\s\S]*enabled: false[\s\S]*state: absent[\s\S]*must not be listed/);
+});
+
 /** Every relative module reachable from `entry` by an import that exists at run time (`import type` is erased). */
 function reachable(entry: string): Set<string> {
   const seen = new Set<string>();

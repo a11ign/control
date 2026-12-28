@@ -1,0 +1,21 @@
+[Unit]
+# ENDS THE TRIAL ON A BOX WHOSE HOLDER WAS ASKED AND DID NOT ANSWER -- A11-1092. A USER unit of the agents host: `fleet:deploy`, the ordinary way back to
+# production, is made to be started from a host that reaches the control machine over ssh. One firing puts back at most one box, and only the one the control
+# machine booked for it. Installed by `fleet-trial-ends-schedule.yml`.
+Description=a11ign: put back a trial box its ticket no longer uses
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.atomaut/fleet-cli
+# A unit gets no login shell's PATH. `node` and `pnpm` are in ~/.local/bin.
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# V8's compile cache goes under the home, not /tmp (#2458).
+Environment=NODE_COMPILE_CACHE=%h/.cache/node-compile-cache
+# NO GITHUB LOGIN, on purpose. This host's `gh` refuses a call that names no account, and `fleet:deploy` reads the fleet holds through it. Over a folder that
+# holds no login `gh` says so, and the deploy then reads them without a credential (A11-831).
+Environment=GH_CONFIG_DIR=%h/.local/state/a11ign/fleet-trial-ends-gh
+# How this host reaches the control machine, as the `fleet` command's follow unit reads it.
+EnvironmentFile=-%h/.config/a11ign/fleet.env
+# Over the program's own limit for its deploy (45 min), with its calls to the control machine.
+TimeoutStartSec=55min
+ExecStart=%h/.local/bin/node %h/.atomaut/fleet-cli/src/fleet-trial-waits/end-idle.ts

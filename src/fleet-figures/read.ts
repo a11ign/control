@@ -94,10 +94,12 @@ export type ReadOptions = {
   plays?: (since: number) => PlayFailure[] | null;
   /** The updaters' state files of the two copies on the control machine. */
   copyStates?: { control: string; jobs: string };
+  /** The trial boxes and waits (`trialFigures`), handed in by `remote.ts`: this module imports nothing of what decides them. */
+  trialIdle: () => Inputs["trials"];
 };
 
 export function readInputs({ storeDir, ledgerPath, now, since, inventory, checkout = CONTROL_PLANE_CHECKOUT_PATH, sinceRecord = SINCE_RECORD, plays = readPlayFailures,
-  copyStates = { control: controlStatePath("control"), jobs: controlStatePath("fleet-jobs") } }: ReadOptions): Inputs {
+  copyStates = { control: controlStatePath("control"), jobs: controlStatePath("fleet-jobs") }, trialIdle }: ReadOptions): Inputs {
   const store = new JobStore(storeDir);
   const ledger = attempt(() => new LeaseLedger(ledgerPath, { now: () => now }).live());
   const read = {
@@ -115,8 +117,12 @@ export function readInputs({ storeDir, ledgerPath, now, since, inventory, checko
     beat: fileOf(store.servicePath(), (text) => { const beat = JSON.parse(text) as Partial<ServiceBeat>; return typeof beat.heartbeatAt === "string" ? (beat as ServiceBeat) : null; }),
   };
   const copies = { control: readCheckedState(copyStates.control), jobs: readCheckedState(copyStates.jobs) };
-  const keyOf: Record<Exclude<Source, "copies">, keyof typeof read> = { inventory: "inventory", ledger: "ledger", jobs: "jobs", sweep: "sweep", freeze: "freeze", plays: "plays", box_watch: "watch", power: "offBoxes", service: "beat" };
-  const readable = (source: Source): boolean => source === "copies" ? copies.control !== null && copies.jobs !== null : read[keyOf[source]] !== null;
+  const keyOf: Record<Exclude<Source, "copies" | "trial_waits">, keyof typeof read> = { inventory: "inventory", ledger: "ledger", jobs: "jobs", sweep: "sweep", freeze: "freeze", plays: "plays", box_watch: "watch", power: "offBoxes", service: "beat" };
+  const trials = attempt(trialIdle);
+  const readable = (source: Source): boolean => {
+    if (source === "copies") return copies.control !== null && copies.jobs !== null;
+    return source === "trial_waits" ? trials !== null : read[keyOf[source]] !== null;
+  };
   const sources = Object.fromEntries(SOURCES.map((source) => [source, readable(source)])) as Record<Source, boolean>;
-  return { now, ...read, copies, record: (job, file) => store.readRecord(job, file), sources };
+  return { now, ...read, copies, trials, record: (job, file) => store.readRecord(job, file), sources };
 }

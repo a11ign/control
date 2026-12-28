@@ -973,6 +973,70 @@
           ]
         }
       }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Trial boxes: seconds idle, idle while a ticket waits, and tickets waiting",
+      "description": "Idle seconds of each trial box, none while it is in use. Then how many idle trial boxes, not kept by their holder, stand while at least one ticket waits for a box, and how many tickets wait. Who waits is in `fleet trial idle`. No data: the waits or the fleet could not be read.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "a11y_fleet_trial_box_idle_seconds",
+          "legendFormat": "{{box}} idle"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "a11y_fleet_trial_boxes_idle_while_ticket_waits",
+          "legendFormat": "idle while a ticket waits"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "a11y_fleet_tickets_waiting_for_box",
+          "legendFormat": "tickets waiting"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

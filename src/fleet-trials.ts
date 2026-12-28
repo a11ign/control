@@ -221,7 +221,8 @@ function askWords(holder: string, ask: string, reason: string | null | undefined
   if (ask === "could not be ended") return `its trial here could not be ended: ${reason}`;
   if (!ask.startsWith("told ")) return null;
   const told = Date.parse(ask.slice("told ".length));
-  return `${holder} told ${clock(told)}, its trial here may be ended from ${clock(told + ANSWER_MS)} unless it submits a job or keeps the box`;
+  const refused = reason ? `; the put-back did not start: ${reason}` : "";
+  return `${holder} told ${clock(told)}, its trial here may be ended from ${clock(told + ANSWER_MS)} unless it submits a job or keeps the box${refused}`;
 }
 
 /** How long a trial box has been idle, who waits for one and how the question to its holder stands; empty for a box in use or one nothing is known of. */

@@ -1,14 +1,16 @@
 /**
  * `fleet trial wait|told|keep|idle` ON THE CONTROL PLANE (A11-1092). A ticket that waits for a box registers the wait, and the answer holds the questions that
  * nobody has been told yet; whoever delivers one says so with `told`; the holder answers by submitting a job for the box or with `keep`; `idle` only reads.
- * Nothing here ends a trial. `docs/fleet-jobs.md`, "Keeping a trial box you are not using", says it for the one who is asked.
+ * `trial-end-next` and `trial-end-done` are for the program that puts an overdue box back (`end-idle.ts`): the first books the box, the second says how the
+ * deploy went. `docs/fleet-jobs.md`, "Keeping a trial box you are not using", says it for the one who is asked.
  */
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { parseDuration } from "../fleet-jobs/duration.ts";
 import { parseOwner } from "../fleet-jobs/trial.ts";
-import { closeLapsed, decide, liveKeeps, liveWaits } from "./decide.ts";
+import { TRIAL_ENDED, closeLapsed, decide, endHolder, isEndLeaseOn, liveKeeps, liveWaits } from "./decide.ts";
 import type { Inputs, TrialBox } from "./decide.ts";
+import { deployLeaseTtlMs } from "../fleet-leases/deploy-lease.ts";
 import { readInputs, sourcesHere } from "./inputs.ts";
 import type { Sources } from "./inputs.ts";
 import { ANSWER_MS } from "../fleet-trials.ts";
@@ -21,6 +23,12 @@ import type { Ask, Keep, Wait, WaitRecord, Want } from "./store.ts";
 export const WAIT_TTL_MS = 5 * 60_000;
 export const MAX_KEEP_MS = 8 * 3_600_000;
 export const MAX_REASON = 200;
+/** How long `end-idle.ts` waits for its `fleet:deploy`: the gates, then the 30 min the deploy follows its own play. */
+export const END_DEPLOY_MS = 45 * 60_000;
+/** The put-back's lease outlasts the program that holds it, so a box is never free under a play still being watched. */
+export const END_LEASE_MS = deployLeaseTtlMs(END_DEPLOY_MS);
+export const END_OUTCOMES = ["ok", "failed", "not-started"] as const;
+export type EndOutcome = (typeof END_OUTCOMES)[number];
 
 export type TrialDeps = Sources & {
   waits: WaitStore;
@@ -35,6 +43,8 @@ export type TrialDeps = Sources & {
 export type AskOut = { id: string; holder: string; box: string; idleSince: string; waiting: string[]; openedAt: string; toldAt: string | null; text: string };
 export type WaitAnswer = { ticket: string; waiting: boolean; free: string[] | null; asks: AskOut[]; unread: string | null };
 export type ToldAnswer = { id: string; toldAt: string };
+export type EndNextAnswer = { end: { box: string; holder: string; ask: string } | null; unread: string | null };
+export type EndDoneAnswer = { box: string; outcome: EndOutcome };
 export type KeepAnswer = { box: string; holder: string; until: string; reason: string };
 
 /** A trial box as `idle` answers it. `ask` is `none`, `not told yet`, `told <time>`, `ending` or `could not be ended`. */
@@ -185,6 +195,102 @@ export function trialKeep(args: string[], deps: TrialDeps): Answer<KeepAnswer> {
   });
 }
 
+const withAsk = (record: WaitRecord, id: string, change: Partial<Ask>): WaitRecord =>
+  ({ ...record, asks: record.asks.map((ask) => ask.id === id ? { ...ask, ...change } : ask) });
+
+const CUT_OFF = "the put-back was cut off before it said how it went, and the box's trial record is still there";
+
+/** A put-back whose lease has lapsed reported nothing. One whose trial record has gone is closed as ended by the decision, before this mark is read. */
+function cutOff(record: WaitRecord, ledger: Inputs["ledger"], now: number): WaitRecord {
+  const held = new Set(ledger.leases.map((lease) => lease.id));
+  const lost = record.asks.filter((ask) => ask.endingSince !== null && !held.has(endHolder(ask)));
+  return lost.reduce((next, ask) => withAsk(next, ask.id, { endingSince: null, failed: { at: now, reason: CUT_OFF } }), record);
+}
+
+const namedInQueue = (ledger: Inputs["ledger"], box: string): boolean =>
+  ledger.queue.some((waiter) => waiter.kind === "capture" && "named" in waiter.want && waiter.want.named.includes(box));
+
+/**
+ * The box's `maintain` lease, then EVERYTHING READ AGAIN: a job that came between the decision and the lease keeps the box, and the lease is let go. The lease
+ * stays only with a record that says the box is being put back. A job in the queue that names it, whose request is not written yet, waits for the next pass.
+ */
+function bookEnding(deps: TrialDeps, record: WaitRecord, box: string, now: number): { record: WaitRecord; booked: Ask | null } {
+  const ask = record.asks.find((entry) => entry.box === box)!;
+  const id = endHolder(ask);
+  const took = deps.ledger.tryTake({ id, holder: id, kind: "maintain", label: ask.holder, boxes: [box], ttlMs: END_LEASE_MS });
+  // One that cannot be booked goes behind the other overdue boxes, and says why.
+  const passedOver = (current: WaitRecord, reason: string) => ({ record: withAsk(current, ask.id, { notStarted: { at: now, reason: reason.slice(0, MAX_REASON) } }), booked: null });
+  if (!took.taken) return passedOver(record, took.reason);
+  let booked: Ask | null = null;
+  try {
+    const read = inputsOrWhy(deps);
+    if ("unread" in read) return { record, booked: null };
+    const ledger = { ...read.inputs.ledger, leases: read.inputs.ledger.leases.filter((lease) => lease.id !== id) };
+    const second = decide({ ...read.inputs, ledger }, record, { now, newId: deps.newId ?? newAskId });
+    if (second.endable !== box) return { record: second.record, booked: null };
+    if (namedInQueue(ledger, box)) return passedOver(second.record, "a job in the queue names the box");
+    booked = second.record.asks.find((entry) => entry.box === box)!;
+    return { record: withAsk(second.record, booked.id, { endingSince: now, notStarted: undefined }), booked };
+  } finally {
+    if (booked === null) deps.ledger.releaseAll(id);
+  }
+}
+
+/** One pass of the put-back: the decision is recorded, and at most one overdue box is booked for its trial to end. */
+function endNext(deps: TrialDeps): EndNextAnswer {
+  try { deps.known(); } catch { /* said by the read below */ }
+  return deps.waits.change<EndNextAnswer>((before) => {
+    const read = inputsOrWhy(deps);
+    if ("unread" in read) return { record: null, answer: { end: null, unread: read.unread } };
+    const now = deps.now();
+    const standing = closeLapsed(cutOff(before, read.inputs.ledger, now), now);
+    const { record, endable } = decide(read.inputs, standing, { now, newId: deps.newId ?? newAskId });
+    if (endable === null) return { record, answer: { end: null, unread: null } };
+    const { record: after, booked } = bookEnding(deps, record, endable, now);
+    return { record: after, answer: { end: booked && { box: endable, holder: booked.holder, ask: booked.id }, unread: null } };
+  });
+}
+
+export function trialEndNext(args: string[], deps: TrialDeps): Answer<EndNextAnswer> {
+  parseArgs({ args, strict: true, allowPositionals: false, options: {} });
+  return { value: endNext(deps) };
+}
+
+/**
+ * The record after a put-back of `box` ended as `outcome`. A deploy that ended well over a trial record that is still there did not put the box back. One
+ * that failed is not tried again for this box; one refused before its play changed nothing, and is.
+ */
+type Report = { outcome: EndOutcome; reason: string };
+
+function ended(record: WaitRecord, ask: Ask, { outcome, reason }: Report, { trialStands, now }: { trialStands: boolean; now: number }): WaitRecord {
+  if (outcome === "not-started") return withAsk(record, ask.id, { endingSince: null, notStarted: { at: now, reason } });
+  if (outcome === "ok" && !trialStands) return closeAsks(record, new Map([[ask.id, TRIAL_ENDED]]), now);
+  const why = outcome === "ok" ? "the deploy ended without error, but the box's trial record is still there" : reason;
+  return withAsk(record, ask.id, { endingSince: null, failed: { at: now, reason: why } });
+}
+
+function releaseEndLeases(ledger: TrialDeps["ledger"], box: string): void {
+  const live = ledger.live();
+  if (live.ok) for (const lease of live.ledger.leases.filter((entry) => isEndLeaseOn(entry, box))) ledger.releaseAll(lease.id);
+}
+
+export function trialEndDone(args: string[], deps: TrialDeps): Answer<EndDoneAnswer> {
+  const { positionals } = parseArgs({ args, strict: true, allowPositionals: true, options: {} });
+  const [box, outcome, reason = ""] = positionals as [string?, EndOutcome?, string?];
+  if (!box || !outcome || !END_OUTCOMES.includes(outcome) || positionals.length > 3) return { refusal: `usage: trial-end-done <box> ${END_OUTCOMES.join("|")} [reason]` };
+  if (outcome !== "ok" && (!reason.trim() || reason.length > MAX_REASON)) return { refusal: `a ${outcome} put-back has a reason, of at most ${MAX_REASON} characters` };
+  const trials = deps.trials();
+  if ("unreadable" in trials) return { refusal: trials.unreadable };
+  return deps.waits.change<Answer<EndDoneAnswer>>((record) => {
+    // The ask may be gone: the deploy clears the trial record before it ends, and a wait refreshed then closes it.
+    const ask = record.asks.find((entry) => entry.box === box && entry.endingSince !== null);
+    const trialStands = ask !== undefined && trials.records.some((entry) => entry.box === box && entry.startedAt === ask.trialStartedAt);
+    const next = ask ? ended(record, ask, { outcome, reason: reason.trim() }, { trialStands, now: deps.now() }) : null;
+    releaseEndLeases(deps.ledger, box);
+    return { record: next, answer: { value: { box, outcome } } };
+  });
+}
+
 function askState(ask: Ask | undefined): string {
   if (!ask) return "none";
   if (ask.failed) return "could not be ended";
@@ -197,7 +303,7 @@ function idleBox({ box, holder, idleSince, waiting }: TrialBox, asks: Ask[], kee
   const keep = keeps.find((entry) => entry.box === box);
   return {
     box, holder, idleSince: idleSince === null ? null : iso(idleSince), waiting: ask ? ask.waiting : waiting,
-    ask: askState(ask), askId: ask?.id ?? null, askReason: ask?.failed?.reason ?? null,
+    ask: askState(ask), askId: ask?.id ?? null, askReason: ask?.failed?.reason ?? ask?.notStarted?.reason ?? null,
     keptUntil: keep ? iso(keep.until) : null, keptReason: keep?.reason ?? null,
   };
 }
@@ -207,6 +313,25 @@ const historyOut = (record: WaitRecord): IdleAnswer["history"] => record.history
   ...entry, idleSince: iso(entry.idleSince), waitingSince: iso(entry.waitingSince), openedAt: iso(entry.openedAt), closedAt: iso(entry.closedAt),
   toldAt: entry.toldAt === null ? null : iso(entry.toldAt), endingSince: entry.endingSince === null ? null : iso(entry.endingSince),
 }));
+
+/** What the fleet's figures say of the trials (`fleet-figures/figures.ts`): no ticket key is in it. */
+export type TrialFigures = { boxes: { box: string; idleSeconds: number | null; kept: boolean }[]; waiting: number };
+
+/** Null when the waits or the fleet could not be read, so that no figure reads as zero. */
+export function trialFigures(deps: TrialDeps): TrialFigures | null {
+  const now = deps.now();
+  const stored = deps.waits.read();
+  const read = inputsOrWhy(deps);
+  if (!stored.ok || "unread" in read) return null;
+  const record = closeLapsed(stored.record, now);
+  const { boxes, free } = decide(read.inputs, record, { now, newId: newAskId });
+  const kept = new Set(liveKeeps(record, read.inputs.fleet.trials, now).map((keep) => keep.box));
+  const waiting = liveWaits(record, now).filter(({ ticket, want }) => (free.get(ticket)?.length ?? 0) < ("count" in want ? want.count : want.boxes.length));
+  return {
+    boxes: boxes.map(({ box, idleSince }) => ({ box, idleSeconds: idleSince === null ? null : Math.max(0, Math.round((now - idleSince) / 1000)), kept: kept.has(box) })),
+    waiting: waiting.length,
+  };
+}
 
 /** `fleet trial idle`: the trial boxes, since when each is idle, who waits and how each question stands. It writes nothing. */
 export function idleAnswer(deps: TrialDeps): IdleAnswer {
