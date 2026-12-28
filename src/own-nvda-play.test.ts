@@ -25,14 +25,16 @@ const PIN = JSON.parse(readFileSync(join(ANSIBLE, "files/own-nvda.json"), "utf8"
 /**
  * PowerShell writes events of its own to the journal as errors and warnings, which Grafana then shows as the host's (A11-1067). Gives `home` the settings and
  * returns the environment under which a `pwsh` writes none. Both are needed: the policy stops the script block it thinks suspicious being written down (`Add-Type`
- * is one), and the variable stops the debugger pipe whose listener fails as `pwsh` exits. `LogLevel` alone changed nothing from a user's own config (pwsh 7.6.6).
+ * is one), and the variable stops the debugger pipe whose listener fails as `pwsh` exits. `pwsh` reads `LogLevel` from `$PSHOME`'s config only, so the one here
+ * changes nothing. `XDG_CONFIG_HOME` is set because `pwsh` takes its user's config from there before `HOME`, and GitHub's runner sets it.
  */
 function quietPowershell(home: string) {
-  const config = join(home, ".config/powershell");
+  const configHome = join(home, ".config");
+  const config = join(configHome, "powershell");
   mkdirSync(config, { recursive: true });
   const policies = { ScriptBlockLogging: { EnableScriptBlockLogging: false }, ModuleLogging: { EnableModuleLogging: false } };
   writeFileSync(join(config, "powershell.config.json"), JSON.stringify({ LogLevel: "Critical", PowerShellPolicies: policies }));
-  return { HOME: home, POWERSHELL_DIAGNOSTICS_OPTOUT: "1" };
+  return { HOME: home, XDG_CONFIG_HOME: configHome, POWERSHELL_DIAGNOSTICS_OPTOUT: "1" };
 }
 
 const probeHome = mkdtempSync(join(tmpdir(), "own-nvda-probe-"));
@@ -393,8 +395,10 @@ test("the PowerShell of a play writes no errors or warnings of its own to the jo
   if (!playable) return t.skip(SKIP);
   const home = mkdtempSync(join(tmpdir(), "own-nvda-quiet-"));
   try {
+    // As on GitHub's runner, which points `pwsh` at its own user's config.
+    const runners = { ...process.env, XDG_CONFIG_HOME: join(home, "the-runners-own") };
     const shell = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.IO.Compression.FileSystem; $PID"],
-      { encoding: "utf8", env: { ...process.env, ...quietPowershell(home) } });
+      { encoding: "utf8", env: { ...runners, ...quietPowershell(home) } });
     assert.equal(shell.status, 0, shell.stderr);
     if (!(await journalCaughtUp())) return t.skip("there is no journal to read here");
     const pid = `_PID=${shell.stdout.trim()}`;
