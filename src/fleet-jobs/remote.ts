@@ -27,6 +27,7 @@ import { leaseBoxes } from "./lease-boxes.ts";
 import type { LeaseBox } from "./lease-boxes.ts";
 import { SINCE_RECORD_PATH, readSinceFile } from "../fleet-since.ts";
 import type { SinceRead } from "../fleet-since.ts";
+import type { TrialsRead } from "../fleet-trials.ts";
 import { readTrialsHere } from "../fleet-trials-here.ts";
 import { LABEL_WORDS, validLabel } from "./label.ts";
 import { estimateFor, queueViewOf } from "./queue-view.ts";
@@ -72,6 +73,8 @@ export type RemoteDeps = {
   sweep?: () => SinceRead;
   /** Who waits for a box and what each trial's holder was asked (A11-1092). The `trial-` commands also need the ledger, `idleFleet` and `sweep`. */
   waits?: WaitStore;
+  /** The trial records, for `trial-keep`. */
+  trials?: () => TrialsRead;
 };
 
 /** What `submit` reads on stdin, from the CLI. */
@@ -450,10 +453,10 @@ function listCommand(rest: string[], deps: RemoteDeps, now: number): RemoteResul
 
 /** A `fleet trial` command (`fleet-trial-waits/commands.ts`), with what it reads; its answer as JSON, its refusal as words. */
 const trialCommand = (run: (rest: string[], deps: TrialDeps) => Answer<unknown>): Handler => (rest, deps) => {
-  const { store, ledger, idleFleet, sweep, waits } = deps;
-  if (!ledger || !idleFleet || !sweep || !waits) return refuse("no trial waits are configured");
+  const { store, ledger, idleFleet, sweep, waits, trials } = deps;
+  if (!ledger || !idleFleet || !sweep || !waits || !trials) return refuse("no trial waits are configured");
   const known = deps.known ?? (() => idleFleet().boxes.map((box) => box.name));
-  const answer = run(rest, { store, ledger, idleFleet, sweep, waits, known, now: deps.now ?? Date.now });
+  const answer = run(rest, { store, ledger, idleFleet, sweep, waits, trials, known, now: deps.now ?? Date.now });
   return "refusal" in answer ? refuse(answer.refusal) : ok(answer.value);
 };
 
@@ -543,7 +546,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   }
   const sweep = (): SinceRead => readSinceFile(process.env.A11Y_FLEET_SINCE_FILE ?? SINCE_RECORD_PATH);
   const waits = new WaitStore(waitsPathFromEnv());
-  const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, sweep, waits, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
+  const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, sweep, waits, trials: () => readTrialsHere(process.env.A11Y_FLEET_TRIALS_FILE), stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   await exitWhenFlushed(result.code);

@@ -41,8 +41,8 @@ test("an ask nobody delivered never ends a trial; a delivered one does at ten mi
   const { toldAt } = t.told(ask!);
   t.tick(MIN);
   assert.equal(t.told(ask!).toldAt, toldAt, "a second call changes nothing");
-  t.tick(9 * MIN - 1000);
   t.wait("A11-1046");
+  t.waitThrough(9 * MIN - 1000, "A11-1046");
   assert.equal(t.endable(), null, "9 min 59 s after it was told");
   t.tick(1000);
   assert.equal(t.endable(), "w2");
@@ -74,6 +74,7 @@ test("a job the holder submitted for the box after it was told, and which ended 
   t.state(id, [], { state: "failed", finishedAt: at(t.now()) });
   t.tick(10 * MIN);
   assert.equal(t.endable(), null);
+  t.tick(-9 * MIN);
   t.wait("A11-1046");
   assert.equal(t.record().history[0]!.outcome, "the box was in use");
   t.done();
@@ -113,8 +114,7 @@ test("a keep holds until its time, and then the holder is asked again with ten n
   const kept = t.answer<{ until: string }>("trial-keep", "w2", "--label", HOLDER, "--for", "1h", "--reason", "one more run after the build");
   assert.equal(kept.until, at(T0 + 60 * MIN));
   assert.equal(t.record().history[0]!.outcome, "the holder keeps the box");
-  t.tick(59 * MIN);
-  assert.deepEqual(t.wait("A11-1046").asks, []);
+  assert.deepEqual(t.waitThrough(59 * MIN, "A11-1046").asks, []);
   assert.deepEqual([t.idle().boxes![0]!.keptUntil, t.idle().boxes![0]!.keptReason, t.idle().boxes![0]!.ask], [kept.until, "one more run after the build", "none"]);
   t.tick(MIN);
   const [again] = t.wait("A11-1046").asks;
@@ -135,7 +135,7 @@ test("a keep is refused without a reason, over 8 hours, without a time, or from 
     [keep("w2", HOLDER, "--reason", "r"), /--for is required/],
     [keep("w2", "A11-1046", "--for", "1h", "--reason", "r"), /w2 is on A11-1050's trial, not A11-1046's/],
     [keep("w3", HOLDER, "--for", "1h", "--reason", "r"), /w3 is on no trial/],
-    [keep("w9", HOLDER, "--for", "1h", "--reason", "r"), /not boxes in the inventory: w9/],
+    [keep("w9", HOLDER, "--for", "1h", "--reason", "r"), /w9 is on no trial/],
     [keep("w2", "mine", "--for", "1h", "--reason", "r"), /--label is required, as the ticket key/],
   ];
   for (const [result, words] of refused) {
@@ -266,7 +266,7 @@ test("a box that stops being wanted closes its ask: a box comes free, the wait l
     t.done();
     return length;
   };
-  assert.equal(asksAfter((t) => { t.setTrials([trialOn("w2")]); t.ledger.releaseAll("busy"); t.wait("A11-1046"); }), 0, "a box came free");
+  assert.equal(asksAfter((t) => { t.setTrials([trialOn("w2")]); t.ledger.releaseAll("busy"); t.wait("A11-1046"); }), 0, "a box came free before anybody was told");
   assert.equal(asksAfter((t) => { t.tick(5 * MIN - 1000); t.wait("A11-9", "--box", "w3"); }), 1, "not lapsed yet");
   assert.equal(asksAfter((t) => { t.tick(5 * MIN); t.wait("A11-9", "--box", "w3"); }), 0, "lapsed");
   assert.equal(asksAfter((t) => { t.answer("trial-wait", "--label", "A11-1046", "--stop"); }), 0, "stopped");
@@ -322,7 +322,8 @@ function whenUnreadable(breakIt: (t: ReturnType<typeof rig>) => void, words: Reg
   const [ask] = t.wait("A11-1046").asks;
   t.told(ask!);
   breakIt(t);
-  t.tick(11 * MIN);
+  for (let i = 0; i < 2; i++) { t.tick(4 * MIN); t.wait("A11-1046", "--boxes", "2"); }
+  t.tick(3 * MIN);
   const answer = t.wait("A11-1046", "--boxes", "2");
   assert.match(answer.unread!, words);
   assert.deepEqual([answer.asks, answer.free, t.record().asks.length], [[], null, 1]);
@@ -365,8 +366,7 @@ test("while one trial is being ended no other may be, the box cannot be kept, an
   t.wait("A11-1046", "--boxes", "2");
   const second = t.record().asks.find((ask) => ask.id !== first!.id)!;
   t.told(second);
-  t.tick(11 * MIN);
-  t.wait("A11-1046", "--boxes", "2");
+  t.waitThrough(11 * MIN, "A11-1046", "--boxes", "2");
   assert.equal(t.endable(), null);
   assert.equal(t.idle().boxes!.find((box) => box.box === first!.box)!.ask, "ending");
   assert.match(t.run("trial-keep", first!.box, "--label", HOLDER, "--for", "1h", "--reason", "r").stderr, /already being put back/);
@@ -380,8 +380,8 @@ test("a put-back that failed is shown, not tried again, and another box is asked
   const [first] = t.wait("A11-1046").asks;
   t.told(first!);
   marked(t, { failed: { at: T0, reason: "the read-back failed" } });
-  t.tick(11 * MIN);
   const { asks } = t.wait("A11-1046");
+  t.tick(MIN);
   assert.deepEqual(boxesOf(asks), [first!.box === "w2" ? "w3" : "w2"]);
   assert.equal(t.endable(), null);
   const shown = t.idle().boxes!.find((box) => box.box === first!.box)!;
@@ -492,5 +492,73 @@ test("every `fleet trial` subcommand the client names is one the remote half tak
     const { err } = await fleet(t, "trial", sub);
     assert.doesNotMatch(err, /^usage: /, sub);
   }
+  t.done();
+});
+
+test("a holder once told is not told again when a box comes free for a moment, and nothing ends while one is free", () => {
+  const t = rig({ boxes: ["w2", "w3"], onTrial: ["w2"] });
+  const busy = () => assert.ok(t.ledger.tryTake({ id: "busy", holder: "h", kind: "capture", label: "x", boxes: ["w3"], ttlMs: 60 * MIN }).taken);
+  busy();
+  const [ask] = t.wait("A11-1046").asks;
+  t.told(ask!);
+  t.ledger.releaseAll("busy");
+  t.waitThrough(11 * MIN, "A11-1046");
+  assert.equal(t.endable(), null, "a box is free");
+  assert.deepEqual([t.idle().boxes![0]!.ask, t.idle().boxes![0]!.waiting], ["none", []]);
+  busy();
+  assert.deepEqual(t.wait("A11-1046").asks, []);
+  assert.deepEqual([t.record().asks[0]!.id, t.record().asks[0]!.toldAt], [ask!.id, T0]);
+  assert.equal(t.endable(), "w2");
+  t.done();
+});
+
+test("a wait that lapsed takes the holder's time with it: the same ticket or another asks afresh, and the status stops naming it", () => {
+  for (const next of ["A11-1046", "A11-1047"]) {
+    const t = rig({ boxes: ["w2"] });
+    const [first] = t.wait("A11-1046").asks;
+    t.told(first!);
+    t.tick(11 * MIN);
+    assert.deepEqual([t.idle().boxes![0]!.ask, t.idle().boxes![0]!.waiting, t.idle().waits], ["none", [], []]);
+    const [again] = t.wait(next).asks;
+    assert.notEqual(again!.id, first!.id, next);
+    assert.equal(t.endable(), null, next);
+    t.done();
+  }
+});
+
+test("a later waiter that named the box already asked for moves the earlier one to another, so two are asked", () => {
+  const t = rig({ boxes: ["w2", "w3"] });
+  t.setTrials([trialOn("w2", HOLDER, at(T0 - 10 * MIN)), trialOn("w3", HOLDER, at(T0 - 90 * MIN))]);
+  const [ask] = t.wait("A11-1046").asks;
+  assert.equal(ask!.box, "w3");
+  t.tick(MIN);
+  assert.deepEqual(boxesOf(t.wait("A11-1047", "--box", "w3").asks).sort(), ["w2", "w3"]);
+  assert.deepEqual(t.asked(), [["w3", ["A11-1047"]], ["w2", ["A11-1046"]]]);
+  t.done();
+});
+
+test("a capture left `dispatched` by a job that has ended does not hold a box", () => {
+  const t = rig({ boxes: ["w2"] });
+  const id = t.job({ kind: "count", count: 1 }, { label: "A11-9" });
+  t.state(id, [{ box: "w2", status: "dispatched" }], { state: "failed" });
+  assert.equal(t.wait("A11-1046").asks.length, 1);
+  t.done();
+});
+
+test("a holder's keep does not wait on records that say nothing about its trial", () => {
+  const t = rig({ boxes: ["w2"] });
+  t.wait("A11-1046");
+  t.fleet.broken = "the drift record is not JSON";
+  t.answer("trial-keep", "w2", "--label", HOLDER, "--for", "1h", "--reason", "r");
+  writeFileSync(t.trialsPath, "{");
+  assert.match(t.run("trial-keep", "w2", "--label", HOLDER, "--for", "1h", "--reason", "r").stderr, /trials\.json is not JSON/);
+  t.done();
+});
+
+test("a job submitted while the pass is under way is not asked about from what was read before the lock", () => {
+  const t = rig({ boxes: ["w2"] });
+  const change = t.waits.change.bind(t.waits);
+  t.waits.change = ((decideIt: Parameters<typeof change>[0]) => { t.job(named("w2")); return change(decideIt); }) as typeof change;
+  assert.deepEqual(t.wait("A11-1046").asks, []);
   t.done();
 });

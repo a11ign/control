@@ -4,7 +4,8 @@
  *
  * A trial box is IDLE when it has no `capture` or `maintain` lease, no capture under way, no job waiting that names it, and no job of its holder waiting that
  * would be given it (`wouldBeGiven`). Free boxes are counted first, and only as many idle boxes are asked for as the waiting tickets still lack, oldest wait
- * first and longest idle first. One ask stands per box while it stays idle. The holder has `ANSWER_MS` from when it was TOLD, and one trial ends at a time.
+ * first and longest idle first. One ask stands per box while it stays idle: once its holder is told, it stands although a box comes free for a moment, until no
+ * wait it was asked for is left (`closeLapsed`). The holder has `ANSWER_MS` from when it was TOLD, and one trial ends at a time.
  */
 import { wouldBeGiven } from "../fleet-jobs/idle-boxes.ts";
 import type { IdleFleet } from "../fleet-jobs/idle-boxes.ts";
@@ -40,6 +41,8 @@ export type Decision = {
   /** The box whose holder's time ran out, so its trial may end now; null when none, or while another is being ended. */
   endable: string | null;
   boxes: TrialBox[];
+  /** The boxes some wait lacks now, or that are being put back: only their asks are handed out, shown or acted on. */
+  wanted: Set<string>;
   /** The boxes each live wait can have now without asking anybody. */
   free: Map<string, string[]>;
 };
@@ -50,6 +53,18 @@ const byNumber = (a: string, b: string): number => a.localeCompare(b, "en", { nu
 /** The waits that have not lapsed, oldest first. */
 export const liveWaits = (record: WaitRecord, now: number): Wait[] =>
   record.waits.filter((wait) => wait.expiresAt > now).sort((a, b) => a.since - b.since || byNumber(a.ticket, b.ticket));
+
+const canUse = ({ want }: Wait, box: string): boolean => "count" in want || want.boxes.includes(box);
+
+/**
+ * The asks whose every wait has ended or lapsed, closed. Called BEFORE a wait is registered, so a ticket that comes back after lapsing, or another that comes
+ * later, asks afresh and does not inherit the time the holder was told. It needs no record of the fleet.
+ */
+export function closeLapsed(record: WaitRecord, now: number): WaitRecord {
+  const live = new Set(liveWaits(record, now).map((wait) => wait.ticket));
+  const lapsed = record.asks.filter((ask) => ask.endingSince === null && ask.failed === null && !ask.waiting.some((ticket) => live.has(ticket)));
+  return closeAsks(record, new Map(lapsed.map((ask) => [ask.id, "no ticket needs it"])), now);
+}
 
 /** The keeps that hold: not past, made by the box's holder, about the trial that is on it now. */
 export const liveKeeps = (record: WaitRecord, trials: TrialRecord[], now: number): Keep[] => record.keeps.filter((keep) =>
@@ -81,8 +96,8 @@ const capturesOn = (jobs: Job[], box: string): NonNullable<Job["state"]>["captur
 
 function isBusy(trial: TrialRecord, inputs: Inputs, askedAt: number | null): boolean {
   if (exclusivelyLeased(inputs.ledger).has(trial.box)) return true;
-  // A capture already on a box ends and is kept, so one of a cancelled job is still under way.
-  if (capturesOn(inputs.jobs, trial.box).some((capture) => capture.status === "dispatched")) return true;
+  // A capture already on a box ends and is kept, so one of a cancelled job is still under way. A job that has ended sends nothing, whatever its record says.
+  if (capturesOn(inputs.jobs.filter((job) => job.state !== null && !isTerminal(job.state.state)), trial.box).some((capture) => capture.status === "dispatched")) return true;
   return inputs.jobs.some((job) => claimsBox(job, trial, inputs, askedAt));
 }
 
@@ -148,29 +163,41 @@ function candidates(inputs: Inputs, seen: Seen[], record: WaitRecord, kept: Set<
     .sort((a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1] || a.idleSince - b.idleSince || byNumber(a.trial.box, b.trial.box));
 }
 
-/** Box -> the waits it is wanted for. Each lacking box is its own ask; a wait there is no other box for joins one. A holder's own wait never does. */
+/**
+ * Box -> the waits it is wanted for. Each lacking box is its own ask, served in the order of waiting; an earlier wait moves to another box it can use when that
+ * gives a later one, which named its boxes, a box of its own. A wait there is no other box for joins one. A holder's own wait never does.
+ */
 function assign(lacking: Lacking[], boxes: Seen[]): Map<string, Wait[]> {
-  const wanted = new Map<string, Wait[]>();
-  const left = lacking.map((entry) => ({ ...entry }));
-  for (const joining of [false, true]) {
-    for (const entry of left) {
-      const usable = boxes.filter(({ trial }) => wanted.has(trial.box) === joining && trial.owner !== entry.wait.ticket && entry.canUse(trial.box)
-        && !wanted.get(trial.box)?.includes(entry.wait));
-      for (const { trial } of usable.slice(0, entry.lack)) {
-        wanted.set(trial.box, [...(wanted.get(trial.box) ?? []), entry.wait]);
-        entry.lack -= 1;
-      }
-    }
+  const usable = (entry: Lacking): string[] => boxes.map(({ trial }) => trial).filter((trial) => trial.owner !== entry.wait.ticket && entry.canUse(trial.box)).map((trial) => trial.box);
+  const taken = new Map<string, Lacking>();
+  const place = (entry: Lacking, tried: Set<string>): boolean => {
+    const open = usable(entry).filter((box) => !tried.has(box) && taken.get(box)?.wait !== entry.wait);
+    const found = open.find((box) => !taken.has(box)) ?? open.find((box) => { tried.add(box); return place(taken.get(box)!, tried); });
+    if (found === undefined) return false;
+    taken.set(found, entry);
+    return true;
+  };
+  const short = lacking.map((entry) => {
+    let lack = entry.lack;
+    while (lack > 0 && place(entry, new Set())) lack -= 1;
+    return { entry, lack };
+  });
+  const wanted = new Map([...taken].map(([box, entry]) => [box, [entry.wait]]));
+  for (const { entry, lack } of short) {
+    for (const box of usable(entry).filter((name) => wanted.has(name) && !wanted.get(name)!.includes(entry.wait)).slice(0, lack)) wanted.get(box)!.push(entry.wait);
   }
   return wanted;
 }
 
 const waitingFields = (waits: Wait[]): Pick<Ask, "waiting" | "waitingSince"> => ({ waiting: waits.map((wait) => wait.ticket), waitingSince: Math.min(...waits.map((wait) => wait.since)) });
 
+/** Whether nothing keeps an ask that no wait lacks a box of now: one nobody was told, or that no wait could use. */
+const isUnneeded = (ask: Ask, wanted: Map<string, Wait[]>, waits: Wait[]): boolean => ask.endingSince === null && ask.failed === null && !wanted.has(ask.box)
+  && (ask.toldAt === null || !waits.some((wait) => wait.ticket !== ask.holder && canUse(wait, ask.box)));
+
 /** The open asks brought to what is wanted: new ones opened, standing ones naming who waits now, and those nobody needs closed. */
 function settleAsks(record: WaitRecord, seen: Seen[], wanted: Map<string, Wait[]>, { now, newId }: { now: number; newId: () => string }): WaitRecord {
-  const unneeded = new Map(record.asks.filter((ask) => ask.endingSince === null && ask.failed === null && !wanted.has(ask.box))
-    .map((ask) => [ask.id, "no ticket needs it"]));
+  const unneeded = new Map(record.asks.filter((ask) => isUnneeded(ask, wanted, record.waits)).map((ask) => [ask.id, "no ticket needs it"]));
   const standing = closeAsks(record, unneeded, now);
   const renamed = standing.asks.map((ask) => wanted.has(ask.box) ? { ...ask, ...waitingFields(wanted.get(ask.box)!) } : ask);
   const opened = [...wanted].filter(([box]) => !standing.asks.some((ask) => ask.box === box)).map(([box, waits]): Ask => {
@@ -181,9 +208,9 @@ function settleAsks(record: WaitRecord, seen: Seen[], wanted: Map<string, Wait[]
 }
 
 /** The ask that has had its time, the longest told first; none while a trial is being ended. */
-function endableBox(asks: Ask[], now: number): string | null {
+function endableBox(asks: Ask[], wanted: Set<string>, now: number): string | null {
   if (asks.some((ask) => ask.endingSince !== null)) return null;
-  const overdue = asks.filter((ask) => ask.failed === null && ask.toldAt !== null && now - ask.toldAt >= ANSWER_MS);
+  const overdue = asks.filter((ask) => wanted.has(ask.box) && ask.failed === null && ask.toldAt !== null && now - ask.toldAt >= ANSWER_MS);
   return overdue.sort((a, b) => a.toldAt! - b.toldAt!)[0]?.box ?? null;
 }
 
@@ -199,10 +226,12 @@ export function decide(inputs: Inputs, before: WaitRecord, { now, newId }: { now
   const lastBusy = Object.fromEntries(seen.flatMap(({ trial, lastBusy: at }) => at === undefined ? [] : [[trial.box, at]]));
   const current = closeAsks({ ...before, waits, keeps, lastBusy }, answered, now);
   const { free, lacking } = countFree(inputs, waits);
-  const record = settleAsks(current, seen, assign(lacking, candidates(inputs, seen, current, kept)), { now, newId });
+  const assigned = assign(lacking, candidates(inputs, seen, current, kept));
+  const record = settleAsks(current, seen, assigned, { now, newId });
+  const wanted = new Set([...assigned.keys(), ...record.asks.filter((ask) => ask.endingSince !== null).map((ask) => ask.box)]);
   const boxes = seen.map(({ trial, busy, idleSince }): TrialBox => ({
     box: trial.box, holder: trial.owner, idleSince: busy ? null : idleSince,
     waiting: busy ? [] : lacking.filter((entry) => entry.wait.ticket !== trial.owner && entry.canUse(trial.box)).map((entry) => entry.wait.ticket),
   }));
-  return { record, endable: endableBox(record.asks, now), boxes, free };
+  return { record, endable: endableBox(record.asks, wanted, now), boxes, wanted, free };
 }

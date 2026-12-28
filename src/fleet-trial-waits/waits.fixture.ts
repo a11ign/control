@@ -43,7 +43,7 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
   };
   const sweep = () => ({ record: { version: 1 as const, sweptAt: at(now), boxes: {} } });
   let asks = 0;
-  const deps: RemoteDeps = { store: t.store, ledger: t.ledger, idleFleet, sweep, waits, known: () => boxes, now: () => now };
+  const deps: RemoteDeps = { store: t.store, ledger: t.ledger, idleFleet, sweep, waits, trials: () => readTrialsHere(trialsPath), known: () => boxes, now: () => now };
   const run = (...argv: string[]) => remote(argv, deps);
   const answer = <T>(...argv: string[]): T => {
     const result = run(...argv);
@@ -71,6 +71,12 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
   return {
     ...t, waits, fleet, deps, run, answer, wait, asked, record, idle, endable, job, state, setTrials, trialsPath, idleFleet, sweep,
     tick: (ms: number): void => { now += ms; },
+    /** `ms` later, with the wait refreshed often enough on the way that it never lapsed. */
+    waitThrough: (ms: number, ticket: string, ...want: string[]): WaitAnswer => {
+      for (let left = ms; left > 4 * MIN; left -= 4 * MIN) { now += 4 * MIN; wait(ticket, ...want); }
+      now += ms % (4 * MIN) || 4 * MIN;
+      return wait(ticket, ...want);
+    },
     now: () => now,
     told: (ask: AskOut | { id: string }) => answer<{ id: string; toldAt: string }>("trial-told", ask.id),
   };

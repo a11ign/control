@@ -7,13 +7,14 @@ import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { parseDuration } from "../fleet-jobs/duration.ts";
 import { parseOwner } from "../fleet-jobs/trial.ts";
-import { decide, liveKeeps, liveWaits } from "./decide.ts";
-import type { Inputs, TrialBox } from "./decide.ts";
+import { closeLapsed, decide, liveKeeps, liveWaits } from "./decide.ts";
+import type { Decision, Inputs, TrialBox } from "./decide.ts";
 import { readInputs, sourcesHere } from "./inputs.ts";
 import type { Sources } from "./inputs.ts";
 import { ANSWER_MS } from "../fleet-trials.ts";
-import type { TrialIdleRead } from "../fleet-trials.ts";
+import type { TrialIdleRead, TrialsRead } from "../fleet-trials.ts";
 import { closeAsks, WaitStore, waitsPathFromEnv } from "./store.ts";
+import { readTrialsHere } from "../fleet-trials-here.ts";
 import type { Ask, Keep, Wait, WaitRecord, Want } from "./store.ts";
 
 /** A wait that is not refreshed for this long lapses, so a run that died takes no box from anybody. */
@@ -25,6 +26,8 @@ export type TrialDeps = Sources & {
   waits: WaitStore;
   /** The names the inventory declares, to check a named box against. */
   known: () => string[];
+  /** The trial records alone, which is all `keep` needs: a holder's answer must not wait on records that say nothing about it. */
+  trials: () => TrialsRead;
   now: () => number;
   newId?: () => string;
 };
@@ -103,18 +106,20 @@ function inputsOrWhy(deps: TrialDeps): { inputs: Inputs } | { unread: string } {
 }
 
 /**
- * One pass: the change to the waits, then the decision over what could be read. When something could not be, the wait is still recorded, no ask is opened or
- * closed, and no ask is handed out.
+ * One pass: the change to the waits, then the decision over what could be read, all under the waits' lock, so that no answer given in between is decided over.
+ * When something could not be read, the wait is still recorded, no ask is opened, and none is handed out.
  */
 function pass(deps: TrialDeps, ticket: string, want: Want | null): WaitAnswer {
-  const read = inputsOrWhy(deps);
+  // The inventory is asked over the network and kept for the process, so it is asked before the lock is taken. Its failure is met again under it.
+  try { deps.known(); } catch { /* said by the read below */ }
   return deps.waits.change<WaitAnswer>((before) => {
+    const read = inputsOrWhy(deps);
     const now = deps.now();
-    const changed = withWait(before, ticket, want, now);
+    const changed = withWait(closeLapsed(before, now), ticket, want, now);
     const answer = { ticket, waiting: want !== null };
     if ("unread" in read) return { record: changed, answer: { ...answer, free: null, asks: [], unread: read.unread } };
-    const { record, free } = decide(read.inputs, changed, { now, newId: deps.newId ?? newAskId });
-    const untold = record.asks.filter((ask) => ask.toldAt === null && ask.endingSince === null && ask.failed === null);
+    const { record, wanted, free } = decide(read.inputs, changed, { now, newId: deps.newId ?? newAskId });
+    const untold = record.asks.filter((ask) => wanted.has(ask.box) && ask.toldAt === null && ask.endingSince === null && ask.failed === null);
     return { record, answer: { ...answer, free: want === null ? null : free.get(ticket) ?? [], asks: untold.map((ask) => askOut(ask, now)), unread: null } };
   });
 }
@@ -146,7 +151,7 @@ export function trialTold(args: string[], deps: TrialDeps): Answer<ToldAnswer> {
 
 type KeepRequest = { box: string; ticket: string; ms: number; reason: string };
 
-function keepRequest(args: string[], deps: TrialDeps): KeepRequest | { refusal: string } {
+function keepRequest(args: string[]): KeepRequest | { refusal: string } {
   const { values, positionals } = parseArgs({ args, strict: true, allowPositionals: true, options: { label: { type: "string" }, for: { type: "string" }, reason: { type: "string" } } });
   if (positionals.length !== 1) return { refusal: "fleet trial keep takes one box name" };
   const ticket = ticketOf(values.label);
@@ -157,15 +162,16 @@ function keepRequest(args: string[], deps: TrialDeps): KeepRequest | { refusal: 
   if ("refusal" in duration) return { refusal: `--for is required: ${duration.refusal}` };
   if (duration.ms > MAX_KEEP_MS) return { refusal: `--for is at most ${MAX_KEEP_MS / 3_600_000}h; keep the box again when that has passed` };
   const [box] = positionals as [string];
-  const why = unknownBoxes([box], deps.known);
-  return why ? { refusal: why } : { box, ticket: ticket.ticket, ms: duration.ms, reason };
+  return { box, ticket: ticket.ticket, ms: duration.ms, reason };
 }
 
 export function trialKeep(args: string[], deps: TrialDeps): Answer<KeepAnswer> {
-  const request = keepRequest(args, deps);
+  const request = keepRequest(args);
   if ("refusal" in request) return request;
   const { box, ticket, ms, reason } = request;
-  const trial = deps.idleFleet().trials.find((entry) => entry.box === box);
+  const trials = deps.trials();
+  if ("unreadable" in trials) return { refusal: trials.unreadable };
+  const trial = trials.records.find((entry) => entry.box === box);
   if (trial?.owner !== ticket) return { refusal: trial ? `${box} is on ${trial.owner}'s trial, not ${ticket}'s` : `${box} is on no trial` };
   return deps.waits.change<Answer<KeepAnswer>>((record) => {
     const now = deps.now();
@@ -186,8 +192,9 @@ function askState(ask: Ask | undefined): string {
   return ask.toldAt === null ? "not told yet" : `told ${iso(ask.toldAt)}`;
 }
 
-function idleBox({ box, holder, idleSince, waiting }: TrialBox, record: WaitRecord, keeps: Keep[]): IdleBox {
-  const ask = idleSince === null ? undefined : record.asks.find((entry) => entry.box === box && entry.holder === holder);
+function idleBox({ box, holder, idleSince, waiting }: TrialBox, { record, wanted }: Decision, keeps: Keep[]): IdleBox {
+  // An ask that stands while no wait lacks its box is not shown: nothing comes of it until one does.
+  const ask = idleSince === null ? undefined : record.asks.find((entry) => entry.box === box && entry.holder === holder && (wanted.has(box) || entry.failed !== null));
   const keep = keeps.find((entry) => entry.box === box);
   return {
     box, holder, idleSince: idleSince === null ? null : iso(idleSince), waiting: ask ? ask.waiting : waiting,
@@ -207,17 +214,18 @@ export function idleAnswer(deps: TrialDeps): IdleAnswer {
   const now = deps.now();
   const stored = deps.waits.read();
   if (!stored.ok) return { at: iso(now), unread: stored.reason, boxes: null, waits: [], history: [] };
-  const { record } = stored;
+  const record = closeLapsed(stored.record, now);
   const answer = {
     at: iso(now),
     waits: liveWaits(record, now).map(({ ticket, want, since }) => ({ ticket, want, since: iso(since) })),
-    history: historyOut(record),
+    history: historyOut(stored.record),
   };
   const read = inputsOrWhy(deps);
   if ("unread" in read) return { ...answer, unread: read.unread, boxes: null };
-  const { boxes } = decide(read.inputs, record, { now, newId: () => "unrecorded" });
+  const decision = decide(read.inputs, record, { now, newId: () => "unrecorded" });
   const keeps = liveKeeps(record, read.inputs.fleet.trials, now);
-  return { ...answer, unread: null, boxes: boxes.map((box) => idleBox(box, record, keeps)) };
+  const onRecord = { ...decision, record: { ...decision.record, asks: decision.record.asks.filter((ask) => ask.id !== "unrecorded") } };
+  return { ...answer, unread: null, boxes: decision.boxes.map((box) => idleBox(box, onRecord, keeps)) };
 }
 
 export function trialIdle(args: string[], deps: TrialDeps): Answer<IdleAnswer> {
@@ -228,6 +236,7 @@ export function trialIdle(args: string[], deps: TrialDeps): Answer<IdleAnswer> {
 /** The same reading for a status that runs on the control plane itself (`fleet status`). */
 export function idleReadHere(env: NodeJS.ProcessEnv = process.env): TrialIdleRead {
   const sources = sourcesHere(env);
-  const answer = idleAnswer({ ...sources, waits: new WaitStore(waitsPathFromEnv(env)), known: () => sources.idleFleet().boxes.map((box) => box.name), now: Date.now });
+  const answer = idleAnswer({ ...sources, waits: new WaitStore(waitsPathFromEnv(env)), known: () => sources.idleFleet().boxes.map((box) => box.name),
+    trials: () => readTrialsHere(env.A11Y_FLEET_TRIALS_FILE), now: Date.now });
   return answer.boxes === null ? { unread: answer.unread! } : { boxes: answer.boxes };
 }
