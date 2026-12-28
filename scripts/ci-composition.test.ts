@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+// What `checks` and `suite` run is held by `check/ci.test.ts`, and the lay by `check/core.test.ts` (A11-1067).
 import { codeOf, workflowCode } from "./workflow-code.ts";
 
 const ci = workflowCode("ci.yml");
@@ -15,30 +16,6 @@ test("the core is laid at a full commit sha, never a branch", () => {
   const pin = /^ {2}CORE_REF: ([^\s]+)$/m.exec(ci);
   assert.ok(pin, "positive control: the pin is found");
   assert.match(pin[1], /^[0-9a-f]{40}$/);
-  assert.match(ci, /ref: "\$\{\{ env\.CORE_REF \}\}"/, "the checkout uses the pin");
-});
-
-test("this repository's package replaces the core's own after the core's install and before anything checks it, as the files the core knows it by", () => {
-  const install = /- run: pnpm install --frozen-lockfile\n\s+working-directory: core/.exec(ci)?.index ?? -1;
-  const lay = ci.indexOf("rm -rf core/packages/control");
-  assert.ok(install > 0, "positive control: the core's install step is found");
-  assert.ok(lay > 0, "positive control: the laying step is found");
-  // a11ign/a11ign#4516: the core's `prepare` (run by that install) lays the core's own control, so laying first would be replaced by it.
-  assert.ok(install < lay, "laid after the install");
-  assert.ok(lay < ci.indexOf("pnpm exec rstest run"), "laid before the tests");
-  assert.match(ci, /pnpm exec eslint --no-ignore packages\/control/);
-  assert.match(ci, /tsc --noEmit -p tsconfig\.control\.json/);
-  assert.match(ci, /cp -R control\/src control\/ansible control\/layers\.json control\/deploy-pins\.json control\/pnpm-lock\.yaml control\/CLAUDE\.md control\/README\.md control\/grafana core\/packages\/control\//, "the package is the root's files, not a directory of it");
-  assert.match(ci, /control\/package\.json > core\/packages\/control\/package\.json/, "the laid manifest is cut from the root's");
-  assert.match(ci, /> core\/tsconfig\.control\.json/, "the laid typecheck config is written, not tracked: this repository holds one tsconfig");
-  assert.doesNotMatch(ci, /control\/packages\/control/, "nothing reads a `packages/control` of THIS repository");
-});
-
-test("the layout check is a step of the job `gate` waits for (ADR 0043, Decision 7; a11ign/a11ign#4217)", () => {
-  assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts["layout-check"], "layout-check", "positive control: the script is found");
-  const step = ci.indexOf("run: pnpm run layout-check");
-  assert.ok(step > ci.indexOf("  checks:"), "in the `checks` job");
-  assert.ok(step < ci.indexOf("run: pnpm test"), "before the tests, so a layout failure reads red without waiting for them");
 });
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { scripts: Record<string, string>; devDependencies: Record<string, string> };
@@ -50,20 +27,12 @@ test("the tests run on rstest through @a11ign/toolchain's config, and no `tsx --
   for (const [where, text] of [["package.json", JSON.stringify(manifest.scripts)], ["ci.yml", ci]] as const) assert.doesNotMatch(text, /tsx --test/, where);
 });
 
-test("`tsc --noEmit` is a step of the job the ruleset requires, and runs before this repository's tests", () => {
-  assert.equal(manifest.scripts.typecheck, "tsc --noEmit", "positive control: the script is found");
-  const typecheck = ci.indexOf("run: pnpm run typecheck");
-  assert.ok(typecheck > 0, "gate runs the typecheck");
-  assert.ok(typecheck < ci.indexOf("run: pnpm test"), "typecheck first, so a type error reads red without waiting for the suite");
-  assert.ok(ci.indexOf("  checks:") < typecheck, "in the `checks` job, which `gate` waits for");
-});
-
-test("`gate` waits for `changeset`, `checks`, `ansible` and `release-dry-run` and accepts success only, so a red or skipped need cannot read as a pass (a11ign/a11ign#4127, #4135, #4919, #5066)", () => {
+test("`gate` waits for `changeset`, `checks`, `suite`, `ansible` and `release-dry-run` and accepts success only, so a red or skipped need cannot read as a pass (a11ign/a11ign#4127, #4135, #4919, #5066)", () => {
   const gate = ci.slice(ci.indexOf("  gate:"));
   assert.ok(gate.startsWith("  gate:"), "positive control: the gate job is found");
-  assert.match(gate, /needs: \[changeset, checks, ansible, release-dry-run\]/);
+  assert.match(gate, /needs: \[changeset, checks, suite, ansible, release-dry-run\]/);
   assert.match(gate, /if: always\(\) && !cancelled\(\)/, "a skipped required check counts as passed, so gate must run when a need fails");
-  for (const need of ["changeset", "checks", "ansible", "release-dry-run"]) assert.ok(gate.includes(`needs.${need}.result`), `${need}'s result is read`);
+  for (const need of ["changeset", "checks", "suite", "ansible", "release-dry-run"]) assert.ok(gate.includes(`needs.${need}.result`), `${need}'s result is read`);
   assert.doesNotMatch(gate, /skipped/, "no skipped allowance");
 });
 
@@ -99,7 +68,7 @@ test("the changeset check is the shared workflow at a full sha, with this reposi
   assert.match(call, /uses: hey-proxie\/toolchain\/\.github\/workflows\/changeset-required\.yml@[0-9a-f]{40}$/m);
   assert.match(call, /releasable-paths: src\/ ansible\/ layers\.json deploy-pins\.json$/m, "this repository's releasable paths, `deploy-pins.json` among them: a pin move is a change to that file alone and lands on a host only through a release (ceo, control#69); the core's dora entry follows in the row after a11ign/a11ign#4217");
   assert.match(call, /pull-requests: read/, "without it the whole run is a startup_failure");
-  assert.match(ci, /^ {4}types: \[opened, synchronize, reopened, edited\]$/m, "`edited`: the no-release line is added by editing the body");
+  assert.match(ci, /^ {4}types: \[opened, synchronize, reopened, edited, ready_for_review\]$/m, "`edited`: the no-release line is added by editing the body");
 });
 
 test("the playbooks are checked in this repository's own CI, on every pull request, and a mistyped `hosts:` is not skipped (a11ign/a11ign#4919, #4425)", () => {
@@ -152,4 +121,11 @@ test("the `ansible` job runs the collection's Pester tests, and a failing one fa
   assert.match(job, /\$configuration\.Run\.Path = 'ansible\/collections\/ansible_collections\/a11y\/worker\/tests'/);
   assert.match(job, /\$configuration\.Run\.Exit = \$true/, "without it Invoke-Pester reports failures and exits 0");
   assert.match(job, /Invoke-Pester -Configuration \$configuration/);
+});
+
+test("the package's tests, the heavy job, do not run on a draft, run when it is marked ready, and always run in the merge queue", () => {
+  const suite = /^ {2}suite:\n([\s\S]*?)\n\n/m.exec(ci)?.[1];
+  assert.ok(suite, "positive control: the suite job is found");
+  assert.match(suite, /^ {4}if: github\.event_name != 'pull_request' \|\| !github\.event\.pull_request\.draft$/m);
+  assert.match(ci, /^ {4}types: \[[^\]]*\bready_for_review\b[^\]]*\]$/m, "without it, marking a draft ready starts no run and the skipped suite stays skipped");
 });

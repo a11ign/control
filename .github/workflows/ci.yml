@@ -1,17 +1,10 @@
-# The merge gate. Every pull request and every merge-queue entry runs lint, the typecheck and the tests (`checks`), the changeset check (`changeset`), the playbook checks (`ansible`) and the release's
-# version step on a scratch clone (`release-dry-run`, which works only when the change touches what the release installs from), and the last job below, `gate`, waits for all four. It is named `gate` because that is the check `main`'s protection and the `merge-queue-main` ruleset require (`docs/code-repository-protection.json` in
+# The merge gate. Every pull request and every merge-queue entry runs lint, the typechecks and this repository's own tests (`checks`), the package's tests beside them (`suite`), the changeset check (`changeset`), the playbook checks (`ansible`) and the release's
+# version step on a scratch clone (`release-dry-run`, which works only when the change touches what the release installs from), and the last job below, `gate`, waits for them all. It is named `gate` because that is the check `main`'s protection and the `merge-queue-main` ruleset require (`docs/code-repository-protection.json` in
 # a11ign/a11ign names it). `merge_group` is what lets the queue's temporary branches run it: a required check that never runs on one blocks the queue for ever.
 #
-# THIS REPOSITORY IS NOT SELF-CONTAINED, AND CI SAYS SO BY CONSTRUCTION (a11ign/a11ign#2704). `control` has no dependency of any kind (ADR 0012), so it reaches the code beside it by
-# relative path: the fleet's `packages/worker-fleet` (22 imports), the lab's `packages/lab`, and the core's `scripts/` and `guards`. The job therefore LAYS this package OVER a
-# checkout of a11ign/a11ign at the commit pinned in `CORE_REF`, and runs the core's own eslint, tsc and rstest config over it: the one toolchain, not a copy of it.
-#
-# THE PACKAGE IS THIS REPOSITORY'S ROOT (a11ign/a11ign#4217), AND THE CORE STILL KNOWS IT AS `packages/control`. Every `packages/control/...` the code and the tests name is that LAID path, in the
-# core's checkout and on the control plane (`/root/a11y-witness/packages/control/...`), and it does not move when this repository's layout does. What the lay step below decides is which of the
-# root's files make up the package there: `src/`, `ansible/`, `layers.json` (the playbooks' own list, until the host row), `deploy-pins.json` (control's declaration, a11ign/a11ign#5085), `pnpm-lock.yaml` (`control-has-no-dependencies.test.ts` reads the layers' production closure from it, a11ign/a11ign#5312), `CLAUDE.md`, `README.md` and `grafana/` (the dashboard a test reads, A11-1061), with a `package.json` cut down to what the core's `pnpm install --frozen-lockfile` can
-# hold (its lockfile has `packages/control` with no dependencies, so the root's `devDependencies` must not arrive). The same list is the next row's, where the core lays the package on a host.
-# `packages/worker-fleet` is the one the pinned core carries. Laying screenreader-fleet's own repository over it was tried and does not work: its manifest pins `@a11ign/judge` and
-# `@a11ign/evidence` at 0.1.0, so the core's `pnpm install --frozen-lockfile` refuses ("2 dependencies are mismatched"), and its `dist` is not built.
+# WHAT `checks` AND `suite` RUN IS `pnpm run check` (A11-1067), the command a worker runs before a push: `scripts/check/stages.ts` is the one place a check command is written, and
+# `scripts/check/ci.test.ts` fails when a job here runs anything else. THIS REPOSITORY IS NOT SELF-CONTAINED (a11ign/a11ign#2704): the script lays the package over a checkout of a11ign/a11ign at the
+# commit pinned in `CORE_REF` below and runs the core's eslint, tsc and rstest config over it; `scripts/check/core.ts` says how and why.
 #
 # BUMPING `CORE_REF` IS A PULL REQUEST, and the only way the core's changes reach this repository's CI: Dependabot cannot read a commit pin, so `scripts/ci-composition.test.ts`
 # holds it to a full commit sha and nothing else. Ubuntu only, on purpose: the tests here drive nothing real. The fleet's own work runs on the fleet, from the lab.
@@ -22,7 +15,7 @@ on:
   # that is now right. The cost is the whole gate once per body edit, which is deliberate: the concurrency group below cancels the run an edit interrupts, so an edit must run
   # everything or it would cancel a full run for a partial one.
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   merge_group:
 
 permissions:
@@ -53,65 +46,43 @@ jobs:
     with:
       releasable-paths: src/ ansible/ layers.json deploy-pins.json
 
+  # THE TWO HALVES OF `pnpm run check`, BESIDE EACH OTHER (A11-1067): the quick part is red on its own within minutes while the package's tests still run, and one run shows the
+  # failures of both. Every stage runs whatever the one before it did.
+  # `suite` is the heavy one and stays off a draft: `gate` then reads it as skipped and is red, never a pass for tests that did not run, and `ready_for_review` above runs it.
   checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with: { path: control }
-      - uses: actions/checkout@v7
-        with: { repository: a11ign/a11ign, ref: "${{ env.CORE_REF }}", path: core }
       # pnpm/action-setup reads the version out of `packageManager`, and comes before setup-node because `cache: pnpm` shells out to it.
       - uses: pnpm/action-setup@v6
-        with: { package_json_file: core/package.json }
+      # The cache holds the core's packages too, and `ci.yml` holds the core's pin, so it is part of the key.
       - uses: actions/setup-node@v7
-        with: { node-version: 22, cache: pnpm, cache-dependency-path: core/pnpm-lock.yaml }
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            .github/workflows/ci.yml
       - run: pnpm install --frozen-lockfile
-        working-directory: core
-      # The package is the root here and `packages/control` there. `jq` keeps what the core's workspace resolves by (`name`, `exports`) and what the dependency-free test reads (`dependencies`), and drops
-      # what only this repository's own tooling uses. `tsconfig.control.json` is written rather than tracked: this repository holds ONE tsconfig, and this one means nothing outside the lay.
-      # The core's tests list files with `git ls-files` (`walkTree`), and the core at `CORE_REF` still TRACKS `packages/control`, so a file this repository renames (a11ign/a11ign#4268) would be listed under its old
-      # name and read from a disk that no longer has it. `git add -Af` makes the index say what the lay put on disk; nothing is committed. `-f` because a core that lays this package (a11ign/a11ign#3506) gitignores `/packages/control`, and a plain `add` refuses an ignored path (exit 1, run 37986489972).
-      # AFTER the install, not before (a11ign/a11ign#3506): the core's `prepare` lays `a11ign/control` itself, at the tag its `layers.json` declares, so a lay made first is overwritten by that tag's source
-      # (run 37987050034 typechecked the OLD `.mjs` imports). That `prepare` laid the fleet layer as well, until a11ign/a11ign#5312: the step after the lay below does it from this repository's `deploy-pins.json`.
-      - name: Lay this repository's package over the core's own
-        run: |
-          rm -rf core/packages/control
-          mkdir core/packages/control
-          cp -R control/src control/ansible control/layers.json control/deploy-pins.json control/pnpm-lock.yaml control/CLAUDE.md control/README.md control/grafana core/packages/control/
-          jq 'del(.version, .scripts, .devDependencies, .packageManager, .engines)' control/package.json > core/packages/control/package.json
-          printf '{ "extends": "./tsconfig.json", "include": ["packages/control/src/**/*.ts"], "exclude": ["packages/guards/src/fixtures"] }\n' > core/tsconfig.control.json
-          git -C core add -Af packages/control
-      # THE LAYERS THE TESTS READ ARE LAID FROM THIS REPOSITORY'S OWN PINS (a11ign/a11ign#5312). The core's `prepare` used to lay `packages/nvda-worker`, `packages/worker-fleet` and `packages/lab`; the core at
-      # `CORE_REF` lays none of them (no `layers.json`), and the tests under `src/control-owned/` read the layers' sources by path. `deploy-pins.json` is where control declares which release of each it deploys,
-      # so the lay reads it: a release tag named there, cloned at the path it names. A pin moved there moves what is read here, and no second list can drift from it.
-      - name: Lay the layers deploy-pins.json names, beside the core's own
-        run: |
-          set -o pipefail
-          jq -r '(.layers[] | [.remote, "v" + .version, .path]), (.lab | [.remote, .tag, .path]) | @tsv' control/deploy-pins.json |
-            while IFS=$'\t' read -r remote tag path; do
-              git clone --quiet --depth 1 --branch "$tag" "$remote" "core/${path:?}"
-            done
-      # Lint and typecheck run before the tests so a style or type failure reads red without waiting for the suite.
-      # `--no-ignore`: a core that lays this package lints it nowhere (`packages/control/**` is in its `ignores`, a11ign/a11ign#3506), because the package is linted HERE. Without the flag eslint exits 2 on "all files ignored".
-      - run: pnpm exec eslint --no-ignore packages/control
-        working-directory: core
-      - run: pnpm exec tsc --noEmit -p tsconfig.control.json
-        working-directory: core
-      - run: pnpm exec rstest run --config scripts/rstest/rstest.config.ts --include "packages/control/**/*.test.ts"
-        working-directory: core
-      # This repository's own checks: the workflows, the arming filter, the composition above, the manifest. The typecheck (`tsc --noEmit`, `package.json`'s `typecheck`) is a step of the `gate` job
-      # the ruleset requires, so a type error here blocks the merge; it runs before the tests so it reads red without waiting for them. The tests are rstest on `@a11ign/toolchain`'s config
-      # (`scripts/rstest/rstest.config.ts`, ADR 0043), the same runner the core's step above uses.
+      - run: pnpm run check --part=quick
+
+  suite:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm/action-setup reads the version out of `packageManager`, and comes before setup-node because `cache: pnpm` shells out to it.
+      - uses: pnpm/action-setup@v6
+      # The cache holds the core's packages too, and `ci.yml` holds the core's pin, so it is part of the key.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            .github/workflows/ci.yml
       - run: pnpm install --frozen-lockfile
-        working-directory: control
-      # THE LAYOUT CHECK (ADR 0043, Decision 7; `@a11ign/toolchain`'s `layout-check`, a11ign/a11ign#4210): the package is at the root, with one README, one manifest and no workspace file. It
-      # is a step of the job `gate` waits for, so a monorepo layout that comes back by habit blocks the merge. It reads the files, so it runs beside the typecheck and before the tests.
-      - run: pnpm run layout-check
-        working-directory: control
-      - run: pnpm run typecheck
-        working-directory: control
-      - run: pnpm test
-        working-directory: control
+      - run: pnpm run check --part=suite
 
   # THE PLAYBOOKS ARE CHECKED WHERE THEY LIVE (a11ign/a11ign#4919, part of #4425). The core's own `ansible` job laid this repository over its checkout and ran these two checks on `packages/control/ansible`; the
   # core is dropping that copy, and a product job is deleted only after the same check has run green in the layer's own CI. So this is the check MOVED, not a second one: it reads `ansible/` at the
@@ -230,17 +201,17 @@ jobs:
             pnpm dlx "@changesets/cli@$CHANGESETS_VERSION" version
           fi
 
-  # THE REQUIRED CHECK. `main`'s protection and the `merge-queue-main` ruleset name `gate`, so it stays the one check that answers for the run. It waits for the four jobs above and
+  # THE REQUIRED CHECK. `main`'s protection and the `merge-queue-main` ruleset name `gate`, so it stays the one check that answers for the run. It waits for the five jobs above and
   # accepts `success` ONLY: `always()` because a job whose need failed is SKIPPED, and a skipped required check counts as passed; and no `skipped` allowance, because the changeset
   # job succeeds on a merge-group entry rather than skipping, so a skip here means it did not run.
   gate:
-    needs: [changeset, checks, ansible, release-dry-run]
+    needs: [changeset, checks, suite, ansible, release-dry-run]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
       - name: Every job ran, and ran clean
         run: |
-          for result in "${{ needs.changeset.result }}" "${{ needs.checks.result }}" "${{ needs.ansible.result }}" "${{ needs.release-dry-run.result }}"; do
+          for result in "${{ needs.changeset.result }}" "${{ needs.checks.result }}" "${{ needs.suite.result }}" "${{ needs.ansible.result }}" "${{ needs.release-dry-run.result }}"; do
             if [ "$result" != "success" ]; then
               echo "::error::a job reported '$result', not success"
               exit 1
