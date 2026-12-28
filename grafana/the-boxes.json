@@ -78,7 +78,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "victorialogs"
           },
-          "expr": "unit:=\"a11y-box\" | extract \"error=<kind> box=<box> job=<job> reader=<reader>\" from _msg | fields _time, box, kind, reader, job | sort by (_time desc) | limit 200",
+          "expr": "unit:=\"a11y-box\" | extract_regexp \"error=(?P<kind>\\\\S+) box=(?P<box>\\\\S+) job=(?P<job>\\\\S+) reader=(?P<reader>\\\\S+)(?: process=(?P<process>\\\\S+) process_mb=(?P<process_mb>\\\\d+))?\" from _msg | fields _time, box, kind, reader, job, process, process_mb | sort by (_time desc) | limit 200",
           "queryType": "instant"
         },
         {
@@ -132,7 +132,9 @@
               "box": 1,
               "kind": 2,
               "reader": 3,
-              "job": 4
+              "job": 4,
+              "process": 5,
+              "process_mb": 6
             }
           }
         },
@@ -1036,6 +1038,67 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Free memory by box",
+      "description": "Memory each box had free at its last answer. A box stops taking work under the line, at 1.5 GiB. A gap: the box is off, parked or silent.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "a11y_fleet_box_memory_free_bytes",
+          "legendFormat": "{{box}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "noValue": "No figures received",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1610612736
+              }
+            ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "auto",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
       }
     }
   ]

@@ -85,9 +85,10 @@ async function send(url: string, body: Buffer | string, headers: Record<string, 
 }
 
 /** One error as the log door takes it. */
-export const logLine = ({ at, box, kind, job, reader }: ErrorLine): string => JSON.stringify({
-  timestamp: new Date(at).toISOString(), message: `error=${kind} box=${box} job=${job} reader=${reader}`, host: box, unit: "a11y-box", level: "error",
-});
+export const logLine = ({ at, box, kind, job, reader, process: program, processMb }: ErrorLine): string => {
+  const largest = program === undefined || processMb === undefined ? "" : ` process=${program} process_mb=${processMb}`;
+  return JSON.stringify({ timestamp: new Date(at).toISOString(), message: `error=${kind} box=${box} job=${job} reader=${reader}${largest}`, host: box, unit: "a11y-box", level: "error" });
+};
 
 const reason = (error: unknown): string => ((error as Error).cause as Error | undefined)?.message ?? (error as Error).message;
 
