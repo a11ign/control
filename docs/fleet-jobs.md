@@ -221,7 +221,7 @@ pnpm run fleet:deploy -- --limit=a11y-worker-7 --lease=<id> --allow-protocol-cha
 - **`--lease=<id>`** (with `--limit`) runs under the caller's own live `maintain` lease, which must cover every box. The deploy renews it and never releases it.
 - **The one checkout.** It is not moved, and nothing is installed into it, while a play runs. A deploy from another commit starts beside a running play when no file a play reads differs (the checkout stays where it is, and the command says so). Otherwise it waits (`--wait`) or is refused, naming the files.
 
-**Read on the real fleet, 2026-12-28 (A11-1097).** Two trial deploys of `a11y-worker-6` and `a11y-worker-7` (`nvda-worker@0.30.7`, core `2a283506`, the pins of that day), both commands started at `23:48:12.719Z` from a checkout at `55c4b043`. **The two runs overlapped** (for 103 s), and **both waits were under 60 s** (24 s and 25 s).
+**Read on the real fleet, 2026-12-28 (A11-1097).** Two trial deploys of `a11y-worker-6` and `a11y-worker-7` (`nvda-worker@0.30.7`, core `2a283506`, the pins of that day), both commands started at `23:48:12.719Z` from a checkout at `55c4b043`. **The two runs overlapped** (the two units ran together for 103 s), and **both waits were under 60 s** (24 s and 25 s).
 
 | Box | Unit on the control machine | Unit started | Unit ended |
 | --- | --- | --- | --- |
@@ -233,7 +233,7 @@ a11y-worker-6:   box given 2026-12-28T23:48:54.562Z, deploy started 2026-12-28T2
 a11y-worker-7:   box given 2026-12-28T23:48:54.683Z, deploy started 2026-12-28T23:49:20.000Z (25 s)
 ```
 
-The wait is counted from "box given", so the checks before the lease (about 42 s from the command's start here) are not in it. A first pair, without `--allow-offline`, was refused before any unit started (the parked boxes 2 to 5 did not answer), so it is no reading. Both boxes were then put back with one deploy without `--trial`, which read each back on the manifest.
+The wait is counted from "box given", so the checks before the lease (about 42 s from the command's start here, read on two machines' clocks) are not in it. A first pair, without `--allow-offline`, was refused before any unit started (the parked boxes 2 to 5 did not answer), so it is no reading. Both boxes were then put back with one deploy without `--trial`, which read each back on the manifest.
 
 ### Our NVDA on named boxes (A11-814, A11-1094)
 
