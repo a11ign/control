@@ -274,7 +274,7 @@ test("this host's own `fleet` copy goes out with the figures", async () => {
   writeFileSync(run.deps.cliStatePath, JSON.stringify({ copy: "fleet-cli", head: "x", target: "y", behindSince: new Date(NOW - 7 * 60_000).toISOString(),
     failure: null, unfinishedPlayFrom: null, checkedAt: new Date(NOW).toISOString() }));
   assert.equal(await push(run.deps), 0, run.said.join());
-  const sent = decode(metrics.seen.findLast((s) => s.path === "/api/v1/write")!.body);
+  const sent = decode(metrics.seen.filter((s) => s.path === "/api/v1/write").at(-1)!.body);
   assert.deepEqual(sent.filter((s) => s.labels.__name__ === "a11y_fleet_copy_behind_minutes").map((s) => [s.labels.copy, s.value]), [["fleet-cli", 7]]);
   await metrics.close();
 });
