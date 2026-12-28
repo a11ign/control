@@ -102,6 +102,13 @@ worker_edge_policy:
   # are driving the browser". Component downloads do both and were simply not on the list.
   - { name: ComponentUpdatesEnabled, value: 0 }
 
+  # Edge takes its "Send feedback" button off the toolbar on a new profile and SAYS SO, and every capture
+  # starts on a new profile (A11-1046). Measured 2026-12-28 on a11y-worker-6 with worker 0.36.4, 10 pages a
+  # reader: without this value our reader recorded that notice in 10 of 10 captures; with it, in 0 of 10, and
+  # guidepup's reader in 0 of 10 too (guidepup records no speech between keys, so only our reader's 0 counts
+  # against a 10). The seed profile's own settings did not stop it.
+  - { name: UserFeedbackAllowed, value: 0 }
+
 # THE EDGE BUILD THE WHOLE FLEET RUNS, declared once, in git — the same rule as the inventory being the
 # single source of truth for which boxes exist.
 #
