@@ -9,10 +9,24 @@
  * same operation: the chairman's "runs 2 onward: UNREACHABLE". The lock has to outlive the unit.
  *
  * ```
- * take        -> { operation, holder, takenAt, expiresAt = takenAt + the operation's longest run }
- * unit ends   -> { ..., expiresAt = now + LOCK_GRACE_MS, endedAt = now }       (shortened, NOT cleared)
- * expiresAt   -> `stale`: ignored by auto-off, and replaced by the next take
+ * take        -> a claim { operation, holder, takenAt, expiresAt = takenAt + the operation's longest run }
+ * unit ends   -> that claim: { ..., expiresAt = now + LOCK_GRACE_MS, endedAt = now }       (shortened, NOT cleared)
+ * expiresAt   -> `stale`: ignored by auto-off, and dropped by the next take
  * ```
+ *
+ * ONE CLAIM PER RUN (A11-1094). The file holds `claims`, so two runs that walk different boxes each end only their own. Its top-level fields stay, filled
+ * from one of the claims, because a checkout on an older version reads and writes the same file; a file in that older form reads as one fleet claim.
+ *
+ * WHICH CLAIM REFUSES WHICH (a claim without `boxes` is the whole fleet's):
+ *
+ * ```
+ * a take for boxes       is refused by an unended fleet claim, never by another claim for boxes (their leases have decided)
+ * a take for the fleet   is refused by an unended claim for boxes, and by an unended fleet claim of a DIFFERENT operation
+ * a waiting fleet claim  is not refused by claims for boxes, and keeps new ones out
+ * ```
+ *
+ * A claim that names its unit counts as ENDED once systemd reports that unit's new run as over, so a command that was killed does not block a fleet run
+ * until its claim expires. A unit that has not started is not judged.
  *
  * A LOCK NOBODY ENDED stops counting at `expiresAt`, so a crashed run cannot keep the fleet awake for ever (ceo).
  * `unreadable` is its own answer and reads as held, as `play-unreadable` does: a file nobody can read is not
@@ -56,7 +70,15 @@ export const LOCK_GRACE_MINUTES = 30;
 const MS_PER_MINUTE = 60_000;
 export const LOCK_GRACE_MS = LOCK_GRACE_MINUTES * MS_PER_MINUTE;
 
-export type FleetLock = { operation: string; holder: string; takenAt: number; expiresAt: number; endedAt?: number };
+export type FleetLock = {
+  operation: string; holder: string; takenAt: number; expiresAt: number; endedAt?: number;
+  /** The boxes this run walks. Absent: the whole fleet. */
+  boxes?: string[];
+  /** The unit the run starts, and that unit's invocation from before it did, so that an earlier run of the name is never read as this one's end. */
+  unit?: string; earlierInvocation?: string;
+  /** A fleet run that waits for the claims for boxes to end. */
+  waiting?: boolean;
+};
 export type FleetLockReading =
   | { state: "none" }
   | { state: "held" | "stale"; lock: FleetLock }
@@ -82,40 +104,94 @@ function shellPath(path: string): string {
 /** A MISSING file prints nothing and succeeds, so it reads as no lock; a transport that fails throws. The two must not share a value. */
 export const lockReadCommand = (path: string): string => `if [ -f ${shellPath(path)} ]; then cat ${shellPath(path)}; fi`;
 
-/** What the remote steps share: the file read as a valid lock, or null for none, or `unreadable` -- as `parseFleetLock` reads it. */
+/**
+ * The claim the file's top-level fields are filled from: of those not expired, an unended one before an ended one, then the latest to expire. So an older
+ * checkout reads the lock as held, and as not ended, whenever some claim is. `REMOTE_REPRESENTATIVE` is the same rule for the remote step, written out:
+ * a loader (tsx) writes helpers into a function's `toString()` that the remote `node -e` does not have.
+ */
+function representative<T extends { expiresAt: number; endedAt?: number }>(claims: T[], now: number): T {
+  const rank = (claim: T) => (claim.expiresAt > now ? 2 : 0) + (claim.endedAt === undefined ? 1 : 0);
+  return claims.reduce((best, claim) => (rank(claim) > rank(best) || (rank(claim) === rank(best) && claim.expiresAt > best.expiresAt) ? claim : best));
+}
+
+const REMOTE_REPRESENTATIVE = [
+  'const rank = (c, now) => (c.expiresAt > now ? 2 : 0) + (c.endedAt === undefined ? 1 : 0);',
+  'const representative = (claims, now) => claims.reduce((best, c) =>',
+  '  rank(c, now) > rank(best, now) || (rank(c, now) === rank(best, now) && c.expiresAt > best.expiresAt) ? c : best);',
+].join(" ");
+
+/**
+ * An older checkout's end shortens the top-level fields and carries `claims` through untouched, so the claim they were filled from takes that end here.
+ */
+function withOlderEnd(claims: FleetLock[], top: FleetLock): FleetLock[] {
+  if (top.endedAt === undefined) return claims;
+  return claims.map((claim) => claim.endedAt === undefined && claim.operation === top.operation && claim.holder === top.holder && claim.takenAt === top.takenAt
+    ? { ...claim, endedAt: top.endedAt, expiresAt: top.expiresAt } : claim);
+}
+
+/** What the remote steps share: the file read as valid claims, or none, or `unreadable` -- as `parseFleetLock` reads it. */
 const REMOTE_READ = [
   'const fs = require("fs");',
   'const [path, encoded] = process.argv.slice(1);',
   'const want = JSON.parse(Buffer.from(encoded, "base64").toString());',
-  'let held = null; let unreadable = false;',
-  'try { held = JSON.parse(fs.readFileSync(path, "utf8"));',
-  '  const ok = held && typeof held.operation === "string" && typeof held.holder === "string"',
-  '    && Number.isFinite(held.takenAt) && Number.isFinite(held.expiresAt);',
-  '  if (!ok) { held = null; unreadable = true; }',
-  '} catch (e) { held = null; unreadable = e.code !== "ENOENT"; }',
-  'const write = (lock) => { fs.writeFileSync(path + ".tmp", JSON.stringify(lock, null, 2) + "\\n"); fs.renameSync(path + ".tmp", path); };',
+  'let claims = []; let unreadable = false;',
+  'const whole = (c) => c && typeof c.operation === "string" && typeof c.holder === "string"',
+  '  && Number.isFinite(c.takenAt) && Number.isFinite(c.expiresAt) && (c.boxes === undefined || Array.isArray(c.boxes));',
+  'try { const file = JSON.parse(fs.readFileSync(path, "utf8"));',
+  '  const listed = file && file.claims !== undefined ? file.claims : [file];',
+  '  if (whole(file) && Array.isArray(listed) && listed.every(whole)) claims = listed; else unreadable = true;',
+  // `withOlderEnd`, over there.
+  '  if (!unreadable && file.endedAt !== undefined) for (const c of claims) {',
+  '    if (c.endedAt === undefined && c.operation === file.operation && c.holder === file.holder && c.takenAt === file.takenAt) {',
+  '      c.endedAt = file.endedAt; c.expiresAt = file.expiresAt; } }',
+  '} catch (e) { unreadable = e.code !== "ENOENT"; }',
+  'const write = () => { const lock = { ...representative(claims, want.now), claims };',
+  '  fs.writeFileSync(path + ".tmp", JSON.stringify(lock, null, 2) + "\\n"); fs.renameSync(path + ".tmp", path); };',
+].join(" ");
+
+/** `show(unit)`, null when systemd does not answer; then every claim whose unit's new run is over is ended, as that run's own command would have. */
+const REMOTE_END_DEAD_CLAIMS = [
+  ' const show = (unit) => { try {',
+  '  const text = require("child_process").execFileSync("systemctl", ["show", "-p", "InvocationID", "-p", "ActiveState", "-p", "SubState", unit], { encoding: "utf8" });',
+  '  const of = Object.fromEntries(text.split("\\n").map((line) => line.split("=")));',
+  '  return of.ActiveState ? of : null; } catch (e) { return null; } };',
+  'const over = (c) => { const unit = show(c.unit); return unit !== null && !!unit.InvocationID && unit.InvocationID !== c.earlierInvocation',
+  '  && !["activating", "deactivating", "reloading"].includes(unit.ActiveState) && unit.SubState !== "running"; };',
+  'const open = (c) => c.expiresAt > want.now && c.endedAt === undefined;',
+  'for (const c of claims) { if (open(c) && c.unit && c.earlierInvocation !== undefined && over(c)) {',
+  '  c.endedAt = want.now; c.expiresAt = Math.min(c.expiresAt, want.now + want.graceMs); } }',
 ].join(" ");
 
 /**
- * Take: refused only by a lock that is FRESH, NOT ENDED, and a DIFFERENT operation's. The same operation always takes
- * (a sequence's next attempt, or a re-run from another session after a crash that never ended its lock). A file that
- * cannot be read is REPLACED and says so: it names no operation to protect, and a refusal only an operator with a
- * shell could lift is worse than the overwrite.
+ * Take: refused as the header's table says, by a claim that is FRESH and NOT ENDED. A new fleet claim replaces an earlier one of the same operation (a
+ * sequence's next attempt, or a re-run after a crash that never ended it), and a run's own earlier claim; ended and expired claims are dropped. A file that cannot
+ * be read is REPLACED and says so: it names no operation to protect, and a refusal only an operator with a shell could lift is worse than the overwrite.
  */
-const REMOTE_TAKE = REMOTE_READ + [
-  ' if (held && held.expiresAt > want.now && held.endedAt === undefined && held.operation !== want.operation) {',
-  '  console.log(JSON.stringify({ taken: false, held })); process.exit(0); }',
+const REMOTE_TAKE = REMOTE_READ + REMOTE_END_DEAD_CLAIMS + [
+  ' const mine = (c) => c.operation === want.operation && c.holder === want.holder;',
+  'const blocks = (c) => open(c) && !mine(c) && (c.boxes ? !want.boxes && !want.waiting',
+  '  : !!want.boxes || c.operation !== want.operation);',
+  'const held = claims.filter(blocks);',
+  'if (held.length) { console.log(JSON.stringify({ taken: false, held: representative(held, want.now) })); process.exit(0); }',
   'const lock = { operation: want.operation, holder: want.holder, takenAt: want.now, expiresAt: want.now + want.longestRunMs };',
-  'write(lock);',
+  'if (want.boxes) lock.boxes = want.boxes;',
+  'if (want.waiting) lock.waiting = true;',
+  'const before = claims.find((c) => mine(c) && c.unit === want.unit);',
+  'const earlier = before && before.earlierInvocation !== undefined ? before.earlierInvocation : want.unit ? (show(want.unit) || {}).InvocationID : undefined;',
+  'if (want.unit) { lock.unit = want.unit; if (earlier !== undefined) lock.earlierInvocation = earlier; }',
+  // An ENDED claim goes too: its grace is inside the new claim's own run, except beside a waiting claim, which lapses in seconds.
+  'const replaced = (c) => mine(c) || (!want.waiting && (c.endedAt !== undefined || (!want.boxes && !c.boxes && c.operation === want.operation)));',
+  'claims = claims.filter((c) => c.expiresAt > want.now && !replaced(c)).concat(lock);',
+  'write();',
   'console.log(JSON.stringify({ taken: true, lock, replacedUnreadable: unreadable }));',
 ].join(" ");
 
-/** End: only the holder that took it shortens it, so a wrapper that outlived its lock never shortens a successor's. */
+/** End: only the run that made a claim shortens it, and only that claim, so no run ever shortens another's. */
 const REMOTE_END = REMOTE_READ + [
-  ' if (!held || held.operation !== want.operation || held.holder !== want.holder) {',
-  '  console.log(JSON.stringify({ ended: false })); process.exit(0); }',
-  'const lock = { ...held, expiresAt: want.now + want.graceMs, endedAt: want.now };',
-  'write(lock);',
+  ' const lock = claims.find((c) => c.operation === want.operation && c.holder === want.holder);',
+  'if (!lock) { console.log(JSON.stringify({ ended: false })); process.exit(0); }',
+  'lock.expiresAt = want.now + want.graceMs; lock.endedAt = want.now;',
+  'write();',
   'console.log(JSON.stringify({ ended: true, lock }));',
 ].join(" ");
 
@@ -123,15 +199,24 @@ const REMOTE_END = REMOTE_READ + [
 export function lockWriteCommand(path: string, script: string, request: object): string {
   const encoded = Buffer.from(JSON.stringify(request)).toString("base64");
   const file = shellPath(path);
-  return `mkdir -p "$(dirname ${file})" && flock ${shellPath(`${path}.lock`)} node -e '${script}' ${file} ${encoded}`;
+  return `mkdir -p "$(dirname ${file})" && flock ${shellPath(`${path}.lock`)} node -e '${REMOTE_REPRESENTATIVE} ${script}' ${file} ${encoded}`;
 }
 
 const isLock = (value: unknown): value is FleetLock => {
   const lock = value as Partial<FleetLock> | null;
   return typeof lock?.operation === "string" && typeof lock.holder === "string"
     && Number.isFinite(lock.takenAt) && Number.isFinite(lock.expiresAt)
-    && (lock.endedAt === undefined || Number.isFinite(lock.endedAt));
+    && (lock.endedAt === undefined || Number.isFinite(lock.endedAt))
+    && (lock.boxes === undefined || (Array.isArray(lock.boxes) && lock.boxes.every((box) => typeof box === "string")));
 };
+
+/** The claims a file's JSON holds -- one, itself, in the older form -- or null when it is not a lock. */
+function claimsOf(parsed: unknown): FleetLock[] | null {
+  if (!isLock(parsed)) return null;
+  const { claims, ...own } = parsed as FleetLock & { claims?: unknown };
+  if (claims === undefined) return [own];
+  return Array.isArray(claims) && claims.length > 0 && claims.every(isLock) ? claims : null;
+}
 
 /** The file's text as a reading at `now`. Empty is `none`; anything that is not a whole lock is `unreadable`, never `none`. */
 export function parseFleetLock(text: string, now: number): FleetLockReading {
@@ -142,8 +227,12 @@ export function parseFleetLock(text: string, now: number): FleetLockReading {
   } catch (cause) {
     return { state: "unreadable", detail: `not JSON (${(cause as Error).message})` };
   }
-  if (!isLock(parsed)) return { state: "unreadable", detail: "JSON without operation, holder, takenAt and expiresAt" };
-  return { state: parsed.expiresAt > now ? "held" : "stale", lock: parsed };
+  const listed = claimsOf(parsed);
+  const claims = listed && withOlderEnd(listed, parsed as FleetLock);
+  if (claims === null) return { state: "unreadable", detail: "JSON without operation, holder, takenAt and expiresAt, in itself and in each of its claims" };
+  // Held while ANY claim is unexpired: the representative is one of those whenever there is one.
+  const lock = representative(claims, now);
+  return { state: lock.expiresAt > now ? "held" : "stale", lock };
 }
 
 /**
@@ -179,9 +268,10 @@ function answer(text: string, what: string): Record<string, unknown> {
  * (`PLAYBOOK_TIMEOUT_MS`), so this file copies no run length. THROWS when the control plane cannot be asked, because
  * a lock that was not written must never read as one that was.
  */
-export function takeFleetLock({ operation, longestRunMs, now, holder = lockHolder(), path = FLEET_LOCK_PATH, transport = sshToControlPlane }:
-  { operation: string; longestRunMs: number; now: number; holder?: string } & LockFiles): TakeOutcome {
-  const request = { operation, holder, now, longestRunMs };
+export function takeFleetLock({ operation, longestRunMs, now, holder = lockHolder(), boxes, unit, waiting, path = FLEET_LOCK_PATH, transport = sshToControlPlane }:
+  { operation: string; longestRunMs: number; now: number; holder?: string; boxes?: string[]; unit?: string; waiting?: boolean } & LockFiles): TakeOutcome {
+  if (unit !== undefined && !/^[\w.-]+$/.test(unit)) throw new Error(`not a unit name: ${unit}`);
+  const request = { operation, holder, now, longestRunMs, boxes, unit, waiting, graceMs: LOCK_GRACE_MS };
   const said = answer(transport(lockWriteCommand(path, REMOTE_TAKE, request), { capture: true }), "take");
   if (said.taken === true && isLock(said.lock)) return { taken: true, lock: said.lock, replacedUnreadable: said.replacedUnreadable === true };
   if (said.taken === false && isLock(said.held)) return { taken: false, held: said.held };
@@ -191,7 +281,7 @@ export function takeFleetLock({ operation, longestRunMs, now, holder = lockHolde
 /**
  * THE OPERATION'S UNIT ENDED (any exit): shorten the lock to `now + graceMs` and mark it ended, never clear it, so the
  * next attempt of a sequence meets awake boxes and a finished sequence lets go on its own. Only the holder that took
- * it can; `ended: false` is a lock that is gone or another run's.
+ * it can; `ended: false` is a claim that is gone or another run's.
  */
 export function expireFleetLock({ operation, now, holder = lockHolder(), graceMs = LOCK_GRACE_MS, path = FLEET_LOCK_PATH, transport = sshToControlPlane }:
   { operation: string; now: number; holder?: string; graceMs?: number } & LockFiles): { ended: boolean; lock?: FleetLock } {

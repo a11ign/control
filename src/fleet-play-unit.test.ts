@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finishRun, followUnit, refuseRunningPlay, runBehindTheGates, startPlaybookUnit, type FollowOutcome } from "./fleet-playbook.ts";
-import { deployDescription, followVerdict, isInProgress, parseDeployDescription, parseUnitState } from "./fleet-play-unit.ts";
+import { deployDescription, followVerdict, isInProgress, parseDeployDescription, parseUnitState, boxDeployUnit, isDeployUnit } from "./fleet-play-unit.ts";
 import { driftFrom } from "./fleet-jobs/drift.ts";
 
 const UNIT = "a11y-fleet-deploy";
@@ -641,4 +641,22 @@ test("A11-1072: the run's own wait reaches the put-back's retries", async () => 
   }));
   assert.equal(trialReads, 2, result.out);
   assert.equal(waits, 2, "one before the last journal read, one before the trial file is asked again");
+});
+
+test("A11-1094: a deploy's description carries its boxes, one without them is still read, and a name that is no box is refused", () => {
+  const mark = { trial: true, startedAt: "2026-12-28T12:00:00.000Z", boxes: ["a11y-worker-7", "a11y-worker-9"] };
+  const text = deployDescription(mark);
+  assert.equal(text, "a11y-deploy:trial:2026-12-28T12:00:00.000Z:a11y-worker-7,a11y-worker-9");
+  assert.deepEqual(parseDeployDescription(text), mark);
+  assert.deepEqual(parseDeployDescription("a11y-deploy:put-back:2026-12-28T12:00:00.000Z"), { trial: false, startedAt: mark.startedAt });
+  assert.throws(() => deployDescription({ ...mark, boxes: ["w 1"] }), /not a box name/);
+});
+
+test("A11-1094: a box deploy's unit has a name of its own, and is told from every other play's", () => {
+  assert.equal(boxDeployUnit("lz3k-41"), "a11y-fleet-deploy-lz3k-41");
+  assert.throws(() => boxDeployUnit("x; reboot"), /not a run id/);
+  for (const unit of ["a11y-fleet-deploy", "a11y-fleet-deploy.service", "a11y-fleet-deploy-lz3k-41.service"]) assert.equal(isDeployUnit(unit), true, unit);
+  for (const unit of ["a11y-fleet-patch.service", "a11y-fleet-deployment.service", "x-a11y-fleet-deploy.service", "a11y-fleet-deploy.timer"]) {
+    assert.equal(isDeployUnit(unit), false, unit);
+  }
 });

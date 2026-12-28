@@ -171,7 +171,7 @@ test("A11-1072: each refusal of --record-put-back exits 2 and writes nothing", a
 });
 
 test("A11-1072: --record-put-back stands alone", async () => {
-  for (const extra of ["--limit=a11y-worker-7", "--ref=main", "--playbook=sleep.yml", "--apply"]) {
+  for (const extra of ["--limit=", "--limit=a11y-worker-7;reboot", "--ref=main", "--playbook=sleep.yml", "--apply"]) {
     const control = plane();
     const { result, out } = await flag(control, ["--playbook=deploy.yml", "--record-put-back", extra]);
     assert.equal(result, 2, extra);
@@ -252,7 +252,7 @@ test("A11-1072: the command itself handles --record-put-back: beside another fla
   const run = spawnSync(process.execPath, [command, "--playbook=deploy.yml", "--record-put-back", "--apply"],
     { encoding: "utf8", timeout: 60_000, env: { ...process.env, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: command } });
   assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stderr, /REFUSING --record-put-back: it stands alone, and was given --apply/);
+  assert.match(run.stderr, /REFUSING --record-put-back: it stands alone or beside --limit=, and was given --apply/);
 });
 
 test("A11-1072: a box that failed is not read back even when its report line is in the log", async () => {
@@ -260,4 +260,130 @@ test("A11-1072: a box that failed is not read back even when its report line is 
   const { result, out } = await flag(control);
   assert.equal(result, 1);
   assert.match(out, /NOT read back: a11y-worker-9: the deploy failed there/);
+});
+
+// A11-1094 -- several deploys held at once.
+
+const OLDER = "2026-12-25T01:30:00.000Z";
+type Block = { startedAt?: string; trial?: boolean; invocation?: string; sub?: string };
+const block = (boxes: string[] | undefined, { startedAt = STARTED, trial = false, invocation = INVOCATION, ...rest }: Block = {}) =>
+  unit({ invocation, description: deployDescription({ trial, startedAt, boxes }), ...rest });
+const journalOf = (boxes: string[]) => logOf({ read: boxes });
+
+/** A control plane that holds several runs, each with its own journal. */
+function several(runs: { state: string; invocation: string; log: string }[], records = BOTH.map((box) => record(box))) {
+  const control = plane({ records, state: runs.map((run) => run.state).join("\n") });
+  const ssh = (command: string) => (command.startsWith("journalctl") ? runs.find((run) => command.includes(run.invocation))!.log : control.ssh(command));
+  return { ...control, ssh };
+}
+
+const held = (boxes: string[], invocation: string, extra: Block = {}) =>
+  ({ state: block(boxes, { ...extra, invocation }), invocation, log: journalOf(boxes) });
+const [SEVEN, NINE] = BOTH as [string, string];
+const A = "a".repeat(32), B = "b".repeat(32), C = "c".repeat(32);
+const limited = (control: { ssh: (command: string) => string }, ...limit: string[]) => flag(control as ReturnType<typeof plane>, ["--record-put-back", ...limit]);
+
+test("A11-1094 --limit finds its own run among two put-backs and a trial, and clears only its boxes", async () => {
+  const runs = [held([SEVEN], A, { startedAt: OLDER }), held([NINE], B), held(["a11y-worker-11"], C, { trial: true })];
+  const one = several(runs);
+  assert.equal((await limited(one, `--limit=${SEVEN}`)).result, 0);
+  assert.deepEqual(one.records(), [NINE]);
+  const other = several(runs);
+  assert.equal((await limited(other, `--limit=${NINE}`)).result, 0);
+  assert.deepEqual(other.records(), [SEVEN]);
+  const both = several(runs);
+  assert.equal((await limited(both, `--limit=${SEVEN},${NINE}`)).result, 0, "boxes with different runs: each is recorded");
+  assert.deepEqual(both.records(), []);
+});
+
+test("A11-1094 --limit takes the box's LATEST run, a whole-fleet one included, and refuses a trial or a run still going", async () => {
+  const cases: [string, { state: string; invocation: string; log: string }[], RegExp][] = [
+    ["a later trial", [held([SEVEN], A, { startedAt: OLDER }), held([SEVEN], B, { trial: true })], /for a11y-worker-7, the last run was a trial/],
+    ["a later run still going", [held([SEVEN], A, { startedAt: OLDER }), held([SEVEN], B, { sub: "running" })], /still running/],
+    ["a later whole-fleet trial", [held([SEVEN], A, { startedAt: OLDER }), { state: block(undefined, { trial: true, invocation: B }), invocation: B, log: "" }], /was a trial/],
+    ["a run of an older command still going", [held([SEVEN], A), { state: unit({ invocation: B, description: "x", sub: "running" }), invocation: B, log: "" }], /still running/],
+    ["no run that names it", [held([NINE], A)], /no run of the deploy that the control plane holds names a11y-worker-7/],
+    ["only a run of an older command", [{ state: unit({ description: "x" }), invocation: A, log: "" }], /started by an older command/],
+  ];
+  for (const [what, runs, why] of cases) {
+    const control = several(runs);
+    const { result, out } = await limited(control, `--limit=${SEVEN}`);
+    assert.equal(result, 2, what);
+    assert.match(out, why, what);
+    assert.deepEqual(control.records(), BOTH, what);
+  }
+});
+
+test("A11-1094 one refused box refuses the whole command before anything is written", async () => {
+  const control = several([held([SEVEN], A), held([NINE], B, { trial: true })]);
+  assert.equal((await limited(control, `--limit=${SEVEN},${NINE}`)).result, 2);
+  assert.deepEqual(control.records(), BOTH);
+});
+
+test("A11-1094 --limit names a box its run never reported: not read back, exit 1", async () => {
+  const control = several([{ state: block(undefined), invocation: A, log: journalOf([NINE]) }]);
+  const { result, out } = await limited(control, `--limit=${SEVEN}`);
+  assert.equal(result, 1);
+  assert.match(out, /NOT read back: a11y-worker-7/);
+  assert.deepEqual(control.records(), BOTH, "and the box the run did read back is outside the limit");
+});
+
+test("A11-1094 --limit=a11y_workers is the whole fleet", async () => {
+  const control = plane();
+  assert.equal((await limited(control, "--limit=a11y_workers")).result, 0);
+  assert.deepEqual(control.records(), []);
+});
+
+test("A11-1094 without --limit: the one finished put-back beside a trial is recorded", async () => {
+  const control = several([held([SEVEN], A, { startedAt: OLDER }), held([NINE], B, { trial: true, sub: "running" })]);
+  assert.equal((await limited(control)).result, 0);
+  assert.deepEqual(control.records(), [NINE]);
+});
+
+test("A11-1094 without --limit: several put-backs, or one beside a put-back still going, refuse with the command for each", async () => {
+  const two = several([held([SEVEN], A, { startedAt: OLDER }), held([NINE], B)]);
+  const { result, out } = await limited(two);
+  assert.equal(result, 2);
+  assert.ok(out.includes(`${RECORD_PUT_BACK_COMMAND} --limit=${SEVEN}`) && out.includes(`${RECORD_PUT_BACK_COMMAND} --limit=${NINE}`), out);
+  assert.deepEqual(two.records(), BOTH);
+  const going = several([held([SEVEN], A), held([NINE], B, { sub: "running" })]);
+  const refusedOne = await limited(going);
+  assert.equal(refusedOne.result, 2);
+  assert.ok(refusedOne.out.includes(`--limit=${SEVEN}`), refusedOne.out);
+});
+
+test("A11-1094 a run without boxes in its description is offered with the boxes of its journal", async () => {
+  const control = several([{ state: block(undefined, { startedAt: OLDER }), invocation: A, log: journalOf([SEVEN]) }, held([NINE], B)]);
+  const { out } = await limited(control);
+  assert.ok(out.includes(`--limit=${SEVEN}    (started ${OLDER})`), out);
+});
+
+test("A11-1094 the unit record of every deploy is asked for, named and by pattern", async () => {
+  const control = plane();
+  await limited(control);
+  assert.match(control.commands[0]!, /^systemctl show .*-p Description a11y-fleet-deploy 'a11y-fleet-deploy-\*\.service'/);
+});
+
+test("A11-1094 records that keep changing are said as NOT written, with the command for the same boxes", async () => {
+  const control = plane();
+  const ssh = (command: string) => (command.includes("trials.json") && !command.startsWith("if ") ? "changed\n" : control.ssh(command));
+  const { result, out } = await limited({ ssh }, `--limit=${SEVEN}`);
+  assert.equal(result, 1);
+  assert.match(out, /NOT written: .*changed under this command.*--record-put-back --limit=a11y-worker-7/);
+});
+
+test("A11-1094: a write refused because the box was booked again does not say that box was cleared", async () => {
+  const control = plane();
+  let booked = false;
+  const ssh = (command: string) => {
+    if (kindOf(command) !== "write" || booked) return control.ssh(command);
+    booked = true;
+    // Another command books a new trial on the box between this command's read and its write.
+    control.ssh(`echo ${Buffer.from(JSON.stringify([record(SEVEN, "2026-12-26T00:00:00.000Z"), record(NINE)])).toString("base64")} | base64 -d trials.json`);
+    return "changed\n";
+  };
+  const { out } = await flag({ ...control, ssh } as ReturnType<typeof plane>);
+  assert.deepEqual(control.records(), [SEVEN]);
+  assert.match(out, /trial record kept: a11y-worker-7/);
+  assert.match(out, /trial put back: a11y-worker-9 read back/);
 });
