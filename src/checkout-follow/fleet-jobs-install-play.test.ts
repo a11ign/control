@@ -328,6 +328,25 @@ for (const [from, start] of FROM) {
   }
 }
 
+test("a newer commit after a play that was cut short still goes back to the last version that came up, not to the unproven one", { skip }, () => onHost((host) => {
+  playsThrough(host);
+  const before = host.beat().commit;
+  host.commit({ "other.txt": "x" });
+  host.cut("after");
+  assert.notEqual(host.play().status, 0);
+  host.dies(host.commit({ "other.txt": "y" }));
+  const run = host.play();
+  assert.notEqual(run.status, 0);
+  assert.equal(host.git(host.link, "rev-parse", "HEAD"), before, run.output);
+}));
+
+test("a service that is not running is moved whatever the store holds: there is nothing to stop", { skip }, () => onHost((host) => {
+  host.oldCheckout();
+  host.runningJob();
+  writeFileSync(host.at("substate"), "dead\n");
+  playsThrough(host);
+}));
+
 test("a record whose link never moved does no harm: it is written over", { skip }, () => onHost((host) => {
   playsThrough(host);
   const [old, before] = [readlinkSync(host.link), host.beat().commit];
