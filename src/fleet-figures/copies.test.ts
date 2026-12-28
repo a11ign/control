@@ -41,7 +41,9 @@ test("each reason comes from the state that gives it, and every other one is sen
   assert.deepEqual(told({ ...behind, waiting: "jobs-running", failure: failure("play") }), [42, ["jobs-running"]], "what holds now, not the earlier failure");
   assert.deepEqual(told({ ...behind, failure: failure("play") }), [42, ["failed-play"]]);
   assert.deepEqual(told({ ...behind, moving: true, checkedAt: ago(UPDATER_SILENT_MS + 1) }), [42, ["updater-silent"]]);
-  assert.deepEqual(told({ checkedAt: ago(UPDATER_SILENT_MS) }), [0, ["none"]], "30 minutes without a check is not yet silent");
+  assert.deepEqual(told({ checkedAt: ago(30 * MINUTE) }), [0, ["none"]], "30 minutes without a check is not yet silent");
+  assert.deepEqual(told({ checkedAt: ago(30 * MINUTE + 1) }), [undefined, ["updater-silent"]]);
+  assert.equal(UPDATER_SILENT_MS, 30 * MINUTE);
   const waits = figuresOf({}).filter((s) => s.name === "a11y_fleet_copy_waits");
   assert.deepEqual(waits.map((s) => s.labels.reason), [...COPY_WAITS]);
   assert.deepEqual(COPY_WAITS.filter((w) => w.startsWith("failed-")), ["failed-plays", "failed-fetch", "failed-fast-forward", "failed-install", "failed-move", "failed-swap", "failed-play"]);
@@ -66,7 +68,9 @@ test("a state file from before this has no `waiting` and reads as null; one that
   const { waiting: _waiting, moving: _moving, ...old } = state(behind);
   f.json(f.copyStates.jobs, old);
   assert.deepEqual(reasonOf(copyFigures("fleet-jobs", readCheckedState(f.copyStates.jobs), NOW)), ["next-check"]);
-  for (const text of ["{", "null", "{}", JSON.stringify({ ...old, checkedAt: "yesterday" }), JSON.stringify({ ...old, failure: undefined })]) {
+  for (const text of ["{", "null", "{}", JSON.stringify({ ...old, checkedAt: "yesterday" }), JSON.stringify({ ...old, failure: undefined }),
+    JSON.stringify({ ...old, checkedAt: 2026 }), JSON.stringify({ ...old, failure: { ...failure("play"), step: 7 } }),
+    JSON.stringify({ ...old, failure: { ...failure("play"), since: "once" } })]) {
     writeFileSync(f.copyStates.jobs, text);
     assert.equal(readCheckedState(f.copyStates.jobs), null, text);
   }
@@ -82,6 +86,10 @@ test("`figures` on the control machine gives both its copies, and one that canno
   const copies = (samples: Sample[]) => samples.filter((s) => s.name === "a11y_fleet_copy_behind_minutes").map((s) => `${s.labels.copy}=${s.value}`);
   const read = (samples: Sample[]) => samples.find((s) => s.name === "a11y_fleet_source_read" && s.labels.source === "copies")?.value;
   assert.deepEqual([copies(figures()), read(figures())], [["control=0", "fleet-jobs=0"], 1]);
+  f.json(f.copyStates.control, state({ copy: "control", ...behind }));
+  f.json(f.copyStates.jobs, state(behind));
+  assert.deepEqual(copies(figures()), ["control=42", "fleet-jobs=42"], "counted to the time of the reading");
+  f.json(f.copyStates.jobs, state());
   rmSync(f.copyStates.control);
   assert.deepEqual([copies(figures()), read(figures())], [["fleet-jobs=0"], 0]);
   rmSync(f.copyStates.jobs);
