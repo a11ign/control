@@ -116,8 +116,8 @@ function streakAfter(outcome: Outcome, before: number): number {
 /** What "the same page" is: the case of a case job, else the page. */
 const samePageKey = (entry: CaptureEntry): string => entry.case ?? entry.page;
 
-const capturedOnAnotherBox = (captures: CaptureEntry[], failed: CaptureEntry, box: string): boolean =>
-  captures.some((c) => c.status === "done" && c.box !== box && samePageKey(c) === samePageKey(failed));
+const capturedOnAnotherBox = (captures: CaptureEntry[], failed: CaptureEntry): boolean =>
+  captures.some((c) => c.status === "done" && c.box !== failed.box && samePageKey(c) === samePageKey(failed));
 
 /** Consecutive refusals, timeouts or foreign windows after which a box leaves its job. */
 const REFUSED_LIMIT = 2;
@@ -1287,11 +1287,11 @@ export class Runner {
     this.d.store.writeRecord(id, entry.file, { readAt: entry.finishedAt, worker: entry.box, status: "failed", changed: null, error } satisfies FactsRecord);
   }
 
-  /** Three box faults in a row take the box out of its job. */
+  /** What a recorded capture says of its box, and of the boxes that failed the same page before it. */
   private settleBox(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
     // A foreign window neither ends nor adds to the row here: `countSecondWindow` counts it.
     if (outcome !== "foreign-window") run.refusals.delete(name);
-    if (outcome === "either-failed" && !capturedOnAnotherBox(run.state.captures, entry, name)) {
+    if (outcome === "either-failed" && !capturedOnAnotherBox(run.state.captures, entry)) {
       run.unproven.set(name, [...(run.unproven.get(name) ?? []), entry]);
       return;
     }
@@ -1310,6 +1310,7 @@ export class Runner {
     }
   }
 
+  /** Three box faults in a row take the box out of its job. */
   private countAgainst(run: Run, name: string, outcome: Outcome, entry: CaptureEntry): void {
     const streak = streakAfter(outcome, run.streak.get(name) ?? 0);
     run.streak.set(name, streak);
