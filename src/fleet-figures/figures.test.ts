@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, utimesSync } from "node:fs";
+import { rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { remote } from "../fleet-jobs/remote.ts";
 import { HEARTBEAT_STALE_MS } from "../fleet-jobs/view.ts";
@@ -320,6 +320,8 @@ test("A11-1095: a box the power-off switched off has no free-memory figure, howe
   assert.deepEqual(boxes(), ["held", "idle"], "a leased box is on");
   rmSync(join(f.dir, "control", "runs", "fleet-auto-off-state.json"));
   assert.deepEqual(boxes(), ["held"], "with the power-off's state unread, only a lease says a box is on");
+  writeFileSync(join(f.dir, "broken.json"), "{");
+  assert.deepEqual(lines(figures(f, { ledgerPath: join(f.dir, "broken.json") }), "box_memory_free_bytes"), [], "nor with the ledger unread");
 });
 
 test("A11-1095: free memory is sent in bytes for a box that answered in the last 2 minutes and is not parked", () => {
