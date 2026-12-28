@@ -5,5 +5,5 @@ The block runs the runner's page-fault tests, the codes against the pinned worke
 Acceptance:
 
 ```bash
-node --import tsx --test src/fleet-jobs/runner-page-fault.test.ts src/fleet-jobs/page-faults.test.ts src/fleet-jobs/fleet-jobs-unit.test.ts scripts/page-fault-codes.test.ts scripts/capture-ceiling.test.ts
+node --test src/fleet-jobs/runner-page-fault.test.ts src/fleet-jobs/page-faults.test.ts src/fleet-jobs/fleet-jobs-unit.test.ts scripts/page-fault-codes.test.ts scripts/capture-ceiling.test.ts
 ```
