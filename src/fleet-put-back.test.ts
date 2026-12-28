@@ -137,6 +137,8 @@ test("A11-1072: --record-put-back reads the finished run's own journal, clears i
   assert.match(control.commands[4]!, /systemctl start a11y-fleet-drift\.service/);
   const again = await flag(control);
   assert.equal(again.result, 0, again.out);
+  assert.doesNotMatch(first.out, /trial record kept/);
+  assert.doesNotMatch(again.out, /trial record kept|trial put back/, "nothing was left to clear, so nothing is said to be cleared");
   assert.equal(control.asks.filter((kind) => kind === "write").length, 1);
 });
 
