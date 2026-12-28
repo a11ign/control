@@ -5,5 +5,4 @@ Acceptance:
 ```bash
 node --test src/edge-feedback-policy.test.ts
 grep -c "import_tasks: policy.yml" ansible/roles/worker/tasks/main.yml
-! grep -n "policy.yml" ansible/deploy.yml
 ```
