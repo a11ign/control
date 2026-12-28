@@ -477,21 +477,23 @@ const isJournal = (command: string) => command.startsWith("journalctl");
 async function droppedFollow(drop: (kind: "state" | "journal", ask: number) => boolean) {
   const queue = [RUNNING, RUNNING, ENDED];
   const asks = { state: 0, journal: 0 };
-  const timeouts: (number | undefined)[] = [];
+  const options: unknown[] = [];
+  const commands: string[] = [];
   let outcome: FollowOutcome | undefined;
   let clock = 0;
   const result = await observed(async () => {
     outcome = await followUnit(UNIT, 60 * 60_000, { exit, now: () => clock, wait: async (ms) => { clock += ms; },
       advice: "  record it\n",
-      ssh: (command, options) => {
+      ssh: (command, given) => {
         const kind = isJournal(command) ? "journal" : "state";
-        timeouts.push(options?.timeoutMs);
+        options.push(given);
+        commands.push(command);
         if (drop(kind, ++asks[kind])) throw dropped();
         if (kind === "journal") return RECAP;
         return queue.length > 1 ? queue.shift()! : queue[0]!;
       } });
   });
-  return { ...result, outcome, asks, timeouts, clock };
+  return { ...result, outcome, asks, options, commands, clock };
 }
 
 test("A11-1072: a dropped first read, middle read, journal read or final journal read is asked again, and the play's status is reported", async () => {
@@ -504,9 +506,10 @@ test("A11-1072: a dropped first read, middle read, journal read or final journal
   }
 });
 
-test("A11-1072: every follow read has a 60 s limit of its own", async () => {
-  const { timeouts } = await droppedFollow(() => false);
-  assert.deepEqual([...new Set(timeouts)], [60_000]);
+test("A11-1072: every follow read is captured, has a 60 s limit of its own, and asks the unit for its invocation", async () => {
+  const { options, commands } = await droppedFollow(() => false);
+  assert.deepEqual(options, Array(options.length).fill({ capture: true, timeoutMs: 60_000 }));
+  assert.match(commands[0]!, /^systemctl show -p InvocationID -p ActiveState -p SubState -p ExecMainStatus /);
 });
 
 test("A11-1072: a follow that cannot read the control plane for its whole budget exits 4, and never says the play is STILL RUNNING", async () => {
@@ -615,4 +618,27 @@ test("A11-1072: records left unwritten exit 1 after 2 minutes on the run's clock
   const played = await unrecorded(0);
   assert.equal(played.status, 1);
   assert.doesNotMatch(played.out, /FAILED \(ansible|completed/);
+});
+
+test("A11-1072: the run's own wait reaches the put-back's retries", async () => {
+  let waits = 0;
+  let trialReads = 0;
+  const result = await observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: undefined, serialFlag: undefined,
+    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: null }, {
+    exit, wait: async () => { waits += 1; },
+    ssh: (command) => {
+      if (isJournal(command)) return RECAP;
+      if (command.startsWith("if ")) {
+        if (++trialReads === 1) throw dropped();
+        return "";
+      }
+      return command.startsWith("systemctl show") ? ENDED : "";
+    },
+    writeIdentity: async () => ({ addresses: {}, workers: [] }),
+    putPlaneOnRef: async () => true,
+    startUnit: () => UNIT,
+    endLock: () => {},
+  }));
+  assert.equal(trialReads, 2, result.out);
+  assert.equal(waits, 2, "one before the last journal read, one before the trial file is asked again");
 });

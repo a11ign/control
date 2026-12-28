@@ -56,7 +56,7 @@ test("A11-1072: it gives up at the later of the caller's deadline and the grace 
 test("A11-1072: a stretch of failures prints one line when it starts and one when it ends, without the key's path", async () => {
   const { said } = await ask({ fail: (n) => (n < 5 ? DROPPED : null) });
   assert.equal(said.length, 2, said.join(""));
-  assert.match(said[0]!, /did not answer \(Connection closed by 192\.0\.2\.1 port 22\)/);
+  assert.match(said[0]!, /did not answer \(Connection closed by 192\.0\.2\.1 port 22\); asking again every 5 s\n/);
   assert.match(said[1]!, /answers again/);
   assert.doesNotMatch(said.join(""), new RegExp(KEY_PATH));
   assert.deepEqual((await ask({ fail: () => null })).said, [], "nothing to say when nothing dropped");
