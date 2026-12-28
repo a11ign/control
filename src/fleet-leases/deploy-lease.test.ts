@@ -88,7 +88,7 @@ type Plane = ReturnType<typeof plane>;
 /** `startPlaybookUnit` for real, for a trial on `boxes`. */
 async function deploy(control: Plane, boxes = "w3", leaseId = "fleet-deploy:A11-932:1") {
   return observed(() => startPlaybookUnit({ chosen: "deploy.yml", limitFlag: boxes, serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
-    displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 60_000, trial: { ...TRIAL, leaseId } },
+    displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 60_000, startedAt: new Date().toISOString(), trial: { ...TRIAL, leaseId } },
   { ssh: control.ssh, takeLock: () => { control.steps.push("lock"); }, declaredCore: () => "1".repeat(40), endLock: () => { control.steps.push("end lock"); }, exit }));
 }
 
@@ -301,11 +301,11 @@ test("A11-983: a partly failed trial still exits 6, the dropped box keeps its re
     await deploy(control, "w3,w4");
     const log = `ok: [w3] => { "msg": "w3 at abc serving ${TRIAL.code} (expected ${TRIAL.code})" }\n${RECAP}w4 : ok=2 changed=0 unreachable=0 failed=1\n`;
     const trial = { staged: TRIAL, owner: TRIAL.owner };
-    const partial = await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: 2, replaced: false, log }, limitFlag: "w3,w4", trial }, { exit, ssh: control.ssh }));
+    const partial = await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: 2, replaced: false, log }, limitFlag: "w3,w4", trial, startedAt: new Date().toISOString() }, { exit, ssh: control.ssh }));
     assert.equal(partial.status, 6, partial.out);
     assert.deepEqual(control.records().map((record) => record.box), ["w3", "w4"]);
     const back = `ok: [w4] => { "msg": "w4 at abc serving aaaa (expected aaaa)" }\nPLAY RECAP *********\nw4 : ok=12 changed=3 unreachable=0 failed=0\n`;
-    await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: 0, replaced: false, log: back }, limitFlag: "w4", trial: null }, { exit, ssh: control.ssh }));
+    await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: 0, replaced: false, log: back }, limitFlag: "w4", trial: null, startedAt: new Date().toISOString() }, { exit, ssh: control.ssh }));
     assert.deepEqual(control.records().map((record) => record.box), ["w3"]);
   } finally { control.dispose(); }
 });
