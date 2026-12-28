@@ -1,11 +1,10 @@
-The job service moves to a new version of control while jobs run (A11-1068, step 2 of 3). `ansible/fleet-jobs-install.yml` builds each commit in `/root/fleet-jobs-versions/versions/<commit>`, asks it with `service.ts --check` whether it reads every unfinished job, renames a link over `/root/fleet-jobs`, restarts the service and goes back if it does not come up. The stopping service keeps every unfinished job's lease while its captures end. `src/checkout-follow/jobs-copy.ts` waits for no job. See `docs/control-copies.md` and `docs/fleet-jobs.md`, "A restart".
+The agents host's `fleet` command moves by version folders and a switched link, with no wait for jobs (A11-1068, step 1 of 3). `ansible/fleet-cli-agents-install.yml` builds each commit in `~/.atomaut/fleet-cli-versions/versions/<commit>`, proves it, renames a link over `~/.atomaut/fleet-cli`, and switches back if the command then fails. `src/checkout-follow/cli-copy.ts` runs it every 5 minutes and removes versions replaced more than 25 hours ago. See `docs/control-copies.md`.
 
-The first block runs the real service as processes over fake workers (about 1 minute). The second runs the real play with `ansible-playbook` over a local connection in temporary folders (about 5 minutes). The third covers the drain's renewals, the stored jobs, the updater and the units.
+The first block runs the real play with `ansible-playbook` over a local connection in a temporary home (about 4 minutes). The second covers the updater and old-version removal.
 
 Acceptance:
 
 ```bash
-node --test src/fleet-jobs/move-version.test.ts
-node --test src/checkout-follow/fleet-jobs-install-play.test.ts
-node --test src/fleet-jobs/drain.test.ts src/fleet-jobs/store-versions.test.ts src/fleet-jobs/fleet-jobs-unit.test.ts 'src/checkout-follow/[!f]*.test.ts' src/checkout-follow/follow.test.ts src/control-owned/no-scheduled-install.test.ts
+node --test src/fleet-cli-agents-install-play.test.ts src/fleet-cli-agents-install.test.ts
+node --test 'src/checkout-follow/*.test.ts' src/control-owned/no-scheduled-install.test.ts
 ```
