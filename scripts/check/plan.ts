@@ -1,7 +1,7 @@
 /** What each form of `pnpm run check` runs, as a list of steps made from `stages.ts`. */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { LAID_AT } from "./core.ts";
 import type { Exec } from "./exec.ts";
@@ -128,16 +128,20 @@ function notRun(file: string, context: Context): string {
   return `NOT RUN (slow, ${context.slow[file]} s): ${file}. To run it: cd ${context.core} && ${[...PACKAGE_TEST_COMMAND, ...includes([file])].join(" ")}`;
 }
 
-/** The other tests the change reaches. A slow one that is only reached is named and not run, so a pass is not mistaken for the whole. */
+/**
+ * The other tests the change reaches. A slow one that is only reached is named and not run, so a pass is not mistaken for the whole; one whose fixture,
+ * in its own folder, the change edits is run, as it was when the fixture was part of the test file.
+ */
 function reachedTestsStep(context: Context, selection: () => Selection): Step {
   return {
     name: "reached package tests",
     run: () => {
-      const { changedTests, related } = selection();
+      const { changedTests, related, changedFixtures } = selection();
       const reached = reachedTests(context, related).filter((file) => !changedTests.includes(file));
-      const slow = reached.filter((file) => file in context.slow);
-      const fast = reached.filter((file) => !(file in context.slow));
-      const notes = slow.map((file) => notRun(file, context));
+      const harnessed = new Set(changedFixtures.map((fixture) => dirname(fixture)));
+      const left = (file: string): boolean => file in context.slow && !harnessed.has(dirname(file));
+      const notes = reached.filter(left).map((file) => notRun(file, context));
+      const fast = reached.filter((file) => !left(file));
       if (fast.length === 0) return { passed: true, notes: notes.length > 0 ? notes : ["no other package test is reached"] };
       return { passed: packageTests(context, [...PACKAGE_TEST_COMMAND, ...includes(fast)]), notes };
     },

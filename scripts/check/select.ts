@@ -51,6 +51,8 @@ export interface Selection {
   changedTests: string[];
   /** What `rstest run --related` is given, to find the other tests the change reaches. */
   related: string[];
+  /** Changed `*.fixture.ts` files: the harness of the tests beside them, so a slow one of those is run and not only named (A11-1085). */
+  changedFixtures: string[];
 }
 
 export function selectTests(checkout: string, changes: readonly Change[]): Selection {
@@ -65,5 +67,5 @@ export function selectTests(checkout: string, changes: readonly Change[]): Selec
     return names.some((name) => namedBy(source, name)) || (listingsReached && LISTS_A_DIRECTORY.test(source));
   });
   const modules = changed.filter((path) => path.startsWith("src/") && path.endsWith(".ts"));
-  return { changedTests: changed.filter(isTest), related: [...new Set([...modules, ...readers])].sort() };
+  return { changedTests: changed.filter(isTest), related: [...new Set([...modules, ...readers])].sort(), changedFixtures: modules.filter((path) => path.endsWith(".fixture.ts")) };
 }
