@@ -151,10 +151,10 @@ test("such a fault neither adds to a box's row of faults nor resets it", async (
  * One job on w2 and w3, its captures ended one at a time and in the order given, each with its own answer. With one pass `w2` gets the 1st, 3rd and 5th
  * page and `w3` the others; with two each box gets every page, in order.
  */
-async function inTurn(turns: [box: string, page: string, answer: CaptureResult][], { passes = 1, names = ["a", "b", "c", "d", "e", "f"] } = {}) {
+async function inTurn(turns: [box: string, page: string, answer: CaptureResult][], { passes = 1, names = ["a", "b", "c", "d", "e", "f"], boxes = 2 } = {}) {
   const open = new Map<string, { page: string; end: (answer: CaptureResult) => void }>();
   const t = harness({ capture: (box, body) => new Promise((resolve) => open.set(box.name, { page: body.url as string, end: resolve })) });
-  const id = t.submit({ kind: "count", count: 2 }, { pages: names.map(url), passes });
+  const id = t.submit({ kind: "count", count: boxes }, { pages: names.map(url), passes });
   await t.runner.tick();
   await flush();
   for (const [box, page, answer] of turns) {
@@ -238,4 +238,32 @@ test("a case job's case is its own page: another case of the same URL proves not
   assert.equal(new Set(state.captures.filter((c) => c.status === "failed").map((c) => c.box)).size, 1, "positive control: one box failed all three");
   assert.deepEqual(state.dropped, []);
   t.done();
+});
+
+test("pages another box captured prove nothing of a different page's fault", async () => {
+  const state = await inTurn([
+    ["w3", "b", ok], ["w3", "d", ok], ["w3", "f", ok],
+    ["w2", "a", either()], ["w2", "c", either()], ["w2", "e", either()],
+  ]);
+  assert.deepEqual(droppedOf(state), []);
+});
+
+test("a box's own capture of a page proves nothing of its fault on it", async () => {
+  // The same page four times on one box, as when two passes of a page come to share one.
+  const answers = [ok, either(), either(), either()];
+  let sent = 0;
+  const t = harness({ capture: async () => answers[sent++]! });
+  const id = t.submit({ kind: "count", count: 1 }, { pages: ["a", "a", "a", "a"].map(url) });
+  await t.drain();
+  assert.equal(sent, 4);
+  assert.deepEqual(t.state(id).dropped, []);
+  t.done();
+});
+
+test("a waiting fault is counted once, however many boxes capture its page afterwards", async () => {
+  const state = await inTurn([
+    ["w2", "a", either()], ["w3", "a", ok], ["w4", "a", ok],
+    ["w2", "b", either()], ["w3", "b", ok],
+  ], { passes: 3, names: ["a", "b", "c", "d"], boxes: 3 });
+  assert.deepEqual(droppedOf(state), []);
 });
