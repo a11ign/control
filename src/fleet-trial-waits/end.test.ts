@@ -7,6 +7,7 @@ import type { EndNextAnswer } from "./commands.ts";
 import { DEPLOY_LIMIT_MS } from "./end-idle.ts";
 import { idleWords } from "../fleet-trials.ts";
 import { HOLDER, MIN, named, rig, trialOn } from "./waits.fixture.ts";
+import type { Want } from "../fleet-leases/types.ts";
 
 type Rig = ReturnType<typeof rig>;
 
@@ -226,7 +227,7 @@ test("the program's limit, the deploy's follow and the unit's timeout each outla
 });
 
 test("only a capture waiter that names the box holds it back, not a maintenance run or one for any box", () => {
-  for (const [kind, want] of [["maintain", { named: ["w2"] }], ["capture", { count: 1 }], ["capture", { named: ["w9"] }]] as const) {
+  for (const [kind, want] of [["maintain", { named: ["w2"] }], ["capture", { count: 1 }], ["capture", { named: ["w9"] }]] satisfies ["maintain" | "capture", Want][]) {
     const { t } = overdue();
     t.ledger.enqueue({ id: "j", holder: "j", kind, label: "A11-7", want, enqueuedAt: t.now() });
     assert.equal(next(t).end?.box, "w2", `${kind} ${JSON.stringify(want)}`);
