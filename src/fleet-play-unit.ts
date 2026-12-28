@@ -20,23 +20,66 @@ const IN_PROGRESS_ACTIVE_STATES = ["activating", "deactivating", "reloading"];
 
 export type UnitState = { invocation: string; active: string; sub: string; status: string; since: string };
 
+/** What a `deploy.yml` run was, written on its unit (A11-1072): a trial's boxes are read back as a put-back's are, so the journal cannot say. */
+export type DeployMark = { trial: boolean; startedAt: string };
+
+const DEPLOY_DESCRIPTION = /^a11y-deploy:(put-back|trial):(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/;
+
+/** No spaces or quotes, so it is safe in the shell command that starts the unit. */
+export function deployDescription({ trial, startedAt }: DeployMark): string {
+  return `a11y-deploy:${trial ? "trial" : "put-back"}:${startedAt}`;
+}
+
+export function parseDeployDescription(text: string): DeployMark | null {
+  const match = DEPLOY_DESCRIPTION.exec(text);
+  return match && !Number.isNaN(Date.parse(match[2]!)) ? { trial: match[1] === "trial", startedAt: match[2]! } : null;
+}
+
 export function playUnitName(chosen: string): string {
   return `a11y-fleet-${chosen.replace(/\.yml$/, "")}`;
 }
 
 /** ONE `systemctl show`, so the values come from one reading. A unit that does not exist still answers: `inactive`, with no invocation. */
-export function unitStateCommand(unit: string): string {
-  return `systemctl show ${UNIT_PROPERTIES.map((name) => `-p ${name}`).join(" ")} ${unit} 2>/dev/null || true`;
+export function unitStateCommand(unit: string, also: string[] = []): string {
+  return `systemctl show ${[...UNIT_PROPERTIES, ...also].map((name) => `-p ${name}`).join(" ")} ${unit} 2>/dev/null || true`;
 }
 
-export function parseUnitState(text: string): UnitState {
+/** The state and the description, from one reading. */
+export function unitRecordCommand(unit: string): string {
+  return unitStateCommand(unit, ["Description"]);
+}
+
+function propertiesOf(text: string): (name: string) => string {
   const values = new Map(text.split("\n").map((line) => {
     const equals = line.indexOf("=");
     return [line.slice(0, equals), line.slice(equals + 1).trim()] as const;
   }));
-  const value = (name: string) => values.get(name) ?? "";
+  return (name) => values.get(name) ?? "";
+}
+
+export function parseUnitRecord(text: string): UnitState & { description: string } {
+  return { ...parseUnitState(text), description: propertiesOf(text)("Description") };
+}
+
+export function parseUnitState(text: string): UnitState {
+  const value = propertiesOf(text);
   return { invocation: value("InvocationID"), active: value("ActiveState"), sub: value("SubState"),
     status: value("ExecMainStatus"), since: value("ExecMainStartTimestamp") };
+}
+
+/**
+ * Which journal to read: THIS invocation when systemd knows one, the whole unit otherwise.
+ *
+ * A pure function so the choice can be tested without a control plane. The id is 32 hex characters from
+ * `systemctl show`; anything else is refused rather than interpolated into a remote shell command, on the
+ * machine that holds the fleet SSH key — the same rule `validRef` follows and for the same reason.
+ */
+export function journalScope(unit: string, invocation: string): string {
+  return /^[0-9a-f]{32}$/.test(invocation) ? `_SYSTEMD_INVOCATION_ID=${invocation}` : `-u ${unit}`;
+}
+
+export function journalCommand(unit: string, invocation: string): string {
+  return `journalctl ${journalScope(unit, invocation)} --no-pager -o cat 2>/dev/null || true`;
 }
 
 /** A stopping unit is still in progress: ansible is running until it has gone. `active (exited)`, `failed` and `inactive` are ended. */
@@ -103,4 +146,10 @@ export function interruptedMessage({ chosen, unit, limitFlag, why }: { chosen: s
   const boxes = limitFlag ? ` Boxes in --limit: ${limitFlag}.` : "";
   return `\n  ${chosen} INTERRUPTED: ${why}. A box may have been left mid-reboot.${boxes}\n`
     + `  Run the same command again (it is refused while ${unit} is still running).\n`;
+}
+
+/** The follow could not read the unit for its whole budget. It says nothing about whether the play still runs, because nobody read that. */
+export function unreadFollowMessage({ unit, host, since, advice }: { unit: string; host: string; since: number; advice: string }): string {
+  return `\n  gave up watching ${unit}: the control plane could not be read since ${new Date(since).toISOString()}. The play was not stopped `
+    + `and may have finished. Check it with: ssh root@${host} 'systemctl status ${unit}'\n${advice}`;
 }

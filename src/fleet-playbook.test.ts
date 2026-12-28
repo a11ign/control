@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { playUnitName, unitRecordCommand } from "./fleet-play-unit.ts";
 import { createRequire } from "node:module";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -2001,7 +2002,7 @@ test("#5515: a missing core pin refuses BEFORE the control plane is written to (
 function startUnitObserved({ chosen, pin, apply = false }: { chosen: string; pin: string; apply?: boolean }) {
   const calls: string[] = [];
   const unit = startPlaybookUnit({ chosen, limitFlag: undefined, serialFlag: undefined, allowEdgeDowngrade: false,
-    apply, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000 },
+    apply, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z" },
   { ssh: (command) => { calls.push(`ssh ${command}`); return ""; },
     takeLock: ({ chosen: held }) => { calls.push(`lock ${held}`); },
     declaredCore: () => { calls.push("pin"); return pin; } });
@@ -2328,7 +2329,7 @@ test("A11-673: the trial's extra vars reach the play, its core commit stands in 
   const run = (withTrial: typeof trial | null) => {
     const calls: string[] = [];
     startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-6,a11y-worker-13", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
-      displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, trial: withTrial },
+      displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z", trial: withTrial },
     { ssh: (command) => { calls.push(command); return command.includes("deploy-lease.ts take") ? '{"taken":true}' : ""; }, takeLock: () => {}, declaredCore: () => declared });
     return calls.find((call) => call.includes("ansible-playbook")) ?? "";
   };
@@ -2490,4 +2491,40 @@ test("A11-846: a deploy names the boxes it reached and did not read back, and sa
   assert.equal(notReadBackMessage({ log: ["PLAY RECAP *****", line("a11y-worker-9", 1)].join("\n"), records: [] }),
     "NOT read back: a11y-worker-9: the deploy failed there, so it may still run the code it had. Fix a11y-worker-9, then deploy again.");
   assert.equal(notReadBackMessage({ log: [report, "PLAY RECAP *****", line("a11y-worker-3")].join("\n"), records: [] }), null);
+});
+
+test("A11-1072: deploy.yml's unit is started with a description of its own, a trial's another, and another play's with none", () => {
+  const pin = "7e751f5682c1ad35280e24ca424bab3023fc3a40";
+  assert.match(startUnitObserved({ chosen: "deploy.yml", pin }).command, / --description=a11y-deploy:put-back:2026-12-28T00:00:00\.000Z --setenv=ANSIBLE_CONFIG/);
+  assert.doesNotMatch(startUnitObserved({ chosen: "provision-role.yml", pin }).command, /--description/);
+});
+
+test("A11-1072: run as the entry point, --record-put-back asks the control plane for the unit and does nothing a deploy does", () => {
+  const dir = mkdtempSync(join(tmpdir(), "a11-1072-entry-"));
+  try {
+    const ran = join(dir, "ran.log");
+    // Stand-ins first on PATH: nothing leaves this machine, and every command the run starts is written down. ssh answers nothing.
+    for (const [tool, status] of [["ssh", 0], ["gh", 1], ["git", 1], ["pnpm", 1], ["npm", 1]] as const) {
+      writeFileSync(join(dir, tool), `#!/bin/sh\nfor last; do :; done\nprintf '%s: %s\\n' ${tool} "$last" >> '${ran}'\nexit ${status}\n`, { mode: 0o755 });
+    }
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url)), "--playbook=deploy.yml", "--record-put-back"], {
+      encoding: "utf8", timeout: 60_000,
+      // 192.0.2.1 is a documentation address, so this machine is never taken for the control plane.
+      env: { PATH: `${dir}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "key") },
+    });
+    assert.match(result.stderr, /REFUSING --record-put-back: the unit's state could not be read/);
+    assert.equal(result.status, 2);
+    assert.equal(readFileSync(ran, "utf8"), `ssh: ${unitRecordCommand(playUnitName("deploy.yml"))}\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("A11-1072: a trial's unit is marked as a trial", () => {
+  const calls: string[] = [];
+  startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-6", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
+    displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z",
+    trial: { package: "@a11ign/nvda-worker", version: "0.19.0", code: "d1c98aa032198754", core: "7".repeat(40), owner: "A11-732", leaseId: "x" } },
+  { ssh: (command) => { calls.push(command); return command.includes("deploy-lease.ts take") ? '{"taken":true}' : ""; }, takeLock: () => {}, declaredCore: () => "1".repeat(40) });
+  assert.match(calls.find((call) => call.includes("ansible-playbook")) ?? "", / --description=a11y-deploy:trial:2026-12-28T00:00:00\.000Z /);
 });

@@ -80,11 +80,11 @@ import { fleetToProbe, probeWorker, fleetStatus, stateOf } from "./fleet-status.
 import { readFleetPins } from "./fleet-pins.ts";
 import { parseOwner, parseTrialNvda, parseTrialSpec, trialTargets } from "./fleet-jobs/trial.ts";
 import { trialCoreRefusal } from "./checkout-converge.ts";
-import { putBackFromText, parseTrials, readTrialsCommand, recordsForDeploy, writeTrialsCommand } from "./fleet-trials.ts";
+import { recordsForDeploy } from "./fleet-trials.ts";
 import type { TrialRecord } from "./fleet-trials.ts";
-import { recapBoxes, trialEnding, trialOutcome } from "./fleet-jobs/trial-recap.ts";
-import { lastRunOf, readBackBoxes } from "./deploy-read-back.ts";
-import { retakeDriftRecord } from "./fleet-drift-refresh.ts";
+import { trialEnding } from "./fleet-jobs/trial-recap.ts";
+import { RECORD_PUT_BACK_COMMAND, RECORD_PUT_BACK_FLAG, notReadBackMessage, putBackRecords, recordPutBack } from "./fleet-put-back.ts";
+import { ControlPlaneUnread, READ_TIMEOUT_MS, askAgain, type Clock } from "./ssh-retry.ts";
 import { bookTrialBoxes, deployLeaseId, deployLeaseTtlMs, leasedBoxes, releaseDeployLease } from "./fleet-leases/deploy-lease.ts";
 import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
@@ -107,8 +107,8 @@ import { CONTROL_PLANE_CHECKOUT } from "./control-plane-checkout.ts";
 import { FLEET_LOCK_PLAYBOOKS, LOCK_GRACE_MINUTES, takeFleetLock, expireFleetLock, fleetLockRefusal } from "./fleet-lock.ts";
 import { WAKE_LOCK_OPERATION } from "./fleet-wake.ts";
 // A11-901: one run of a play at a time, and what counts as a finished one.
-import { INTERRUPTED_EXIT_CODE, PLAY_RUNNING_EXIT_CODE, PLAY_UNREADABLE_EXIT_CODE, followVerdict, guardedStart, interruptedMessage, isInProgress, parseUnitState,
-  playUnitName, runningRefusal, startedMessage, unitStateCommand, unreadableRefusal, type FollowVerdict, type UnitState } from "./fleet-play-unit.ts";
+import { INTERRUPTED_EXIT_CODE, PLAY_RUNNING_EXIT_CODE, PLAY_UNREADABLE_EXIT_CODE, deployDescription, followVerdict, guardedStart, interruptedMessage, isInProgress, journalCommand, journalScope, parseUnitState,
+  playUnitName, runningRefusal, startedMessage, unitStateCommand, unreadFollowMessage, unreadableRefusal, type FollowVerdict, type UnitState } from "./fleet-play-unit.ts";
 // #2832: WHAT PROVES A MOVED WORKER'S IDENTITY BEFORE A WRITE LANDS. A sibling and builtin-only, so ADR 0012's
 // no-`npm install` property is unchanged.
 import { overrideInventory, overridePath, installOverrideCommand, inventoryEnvironment, knownHostsReadScript,
@@ -138,7 +138,7 @@ export { inventorySources, inventoryReadScript, parseInventoryReads };
  */
 refuseUnknownFlags(
   ["--playbook=", "--ref=", "--limit=", "--serial=", "--allow-protocol-change", "--allow-edge-downgrade", "--apply", "--preflight",
-    "--allow-offline=", "--allow-hold=", "--trial=", "--trial-core=", "--trial-nvda=", "--owner=",
+    "--allow-offline=", "--allow-hold=", "--record-put-back", "--trial=", "--trial-core=", "--trial-nvda=", "--owner=",
     "--display-mode=", "--layer-ref="],
   { entry: import.meta.url, command: "npm run fleet:deploy" });
 
@@ -1147,12 +1147,12 @@ function installLayersAndReread(deps: Pick<StartPlaybookDeps, "ssh"> & Pick<Plan
  * @returns {string} the unit name
  */
 export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply,
-  displayMode, layerCommits, aim, followBudgetMs, trial = null }: {
+  displayMode, layerCommits, aim, followBudgetMs, startedAt, trial = null }: {
         chosen: string; limitFlag: string | undefined;
         serialFlag: string | undefined; allowEdgeDowngrade: boolean; apply: boolean;
         displayMode: string | undefined; layerCommits: Record<string, string>;
         aim: { addresses: Record<string, string>; workers: string[]; };
-        followBudgetMs: number;
+        followBudgetMs: number; startedAt: string; // `deploy.yml`'s unit carries the start, for `--record-put-back` (A11-1072)
         /**
          * A candidate worker release for the boxes in `limitFlag` (A11-673): its core commit stands in for `deploy-pins.json`'s, and the release and its code
          * are what the boxes are judged against. `owner` and `leaseId` are what the boxes are booked under before the unit starts (A11-983).
@@ -1191,6 +1191,7 @@ const override = overrideUnitParts({ unit, aim,
 try {
   deps.ssh(guardedStart({ unit, then: `${override.install} || exit 1; systemctl stop ${unit} 2>/dev/null; systemctl reset-failed ${unit} 2>/dev/null; `
     + planeUnitStart(unit)
+    + (chosen === "deploy.yml" ? `--description=${deployDescription({ trial: trial !== null, startedAt })} ` : "")
     + `--setenv=ANSIBLE_CONFIG=ansible.cfg${override.setenv} `
     // NO `-i` HERE. `ansible.cfg` sets `inventory = /etc/a11ign/inventory.yml,inventory.yml` so the
     // durable copy is read FIRST -- and an explicit `-i` on the command line OVERRIDES that config
@@ -2441,63 +2442,12 @@ function effectiveTarget(parsed: ReturnType<typeof parseArgs>, staged: Awaited<R
   };
 }
 
-/** Why those boxes were not read back: stopped by the play ending, failed themselves, or both. */
-function whyNotReadBack({ stopped, failed }: { stopped: string[]; failed: string[] }): string {
-  const count = stopped.length + failed.length;
-  const [they, their] = count === 1 ? ["it", "it serves"] : ["they", "they serve"];
-  const soThey = `so ${they} may still run the code ${they} had.`;
-  if (stopped.length === 0) return `the deploy failed there, ${soThey}`;
-  if (failed.length === 0) return `the play ended before it reported what ${their}, ${soThey}`;
-  const others = stopped.length === 1 ? "the other serves" : "the others serve";
-  return `the deploy failed on ${failed.join(", ")} and the play ended before it reported what ${others}, ${soThey}`;
-}
-
-/**
- * What to say about the boxes in the last run's recap that the deploy did not read back (A11-846), or null when it read back every one. A box named
- * here that `records` (the trial records on the control plane) holds keeps its record, and the message says so.
- */
-export function notReadBackMessage({ log, records }: { log: string; records: Pick<TrialRecord, "box">[] }): string | null {
-  const run = lastRunOf(log);
-  const served = new Set(readBackBoxes(log));
-  const boxes = recapBoxes(run);
-  const failed = trialOutcome({ boxes, log: run }).dropped.map(({ box }) => box);
-  const unread = boxes.filter((box) => failed.includes(box) || !served.has(box));
-  if (unread.length === 0) return null;
-  const why = whyNotReadBack({ stopped: unread.filter((box) => !failed.includes(box)), failed });
-  const kept = records.map(({ box }) => box).filter((box) => unread.includes(box));
-  const keptNote = kept.length ? ` Trial records kept: ${kept.join(", ")}.` : "";
-  const next = failed.length ? `Fix ${failed.join(", ")}, then deploy again.` : "Deploy again.";
-  return `NOT read back: ${unread.join(", ")}: ${why}${keptNote} ${next}`;
-}
-
-/**
- * A DEPLOY WITHOUT --trial IS THE PUT-BACK (A11-732): each box read back (`afterPutBack`) is on the manifest's core and its worker code, so its trial
- * record goes. A box that failed, was stopped before it reported, or was outside `--limit` keeps its record, and the first two are named.
- * Then the drift record is re-taken (A11-951), after the trial records are written because the check reads them.
- */
-function putBackRecords(log: string, remote: Transport, exit: (status: number) => never): void {
-  const text = String(remote(readTrialsCommand(), { capture: true }));
-  const read = parseTrials(text);
-  const records = "unreadable" in read ? [] : read.records;
-  const notReadBack = notReadBackMessage({ log, records });
-  if (notReadBack) process.stderr.write(`\n  ${notReadBack}\n`);
-  const after = putBackFromText(text, log);
-  if ("unreadable" in after) {
-    retakeDriftRecord(log, remote);
-    process.stderr.write(`\n  NOT clearing trial records after the put-back: ${after.unreadable}. Fix the file, then re-run.\n`);
-    return exit(1);
-  }
-  if (after.cleared.length > 0) {
-    remote(writeTrialsCommand(after.records));
-    process.stdout.write(`  trial put back: ${after.cleared.join(", ")} read back on the manifest; their trial records are cleared\n`);
-  }
-  retakeDriftRecord(log, remote);
-}
-
 async function main() {
   // Throws before anything else if neither A11Y_CONTROL_HOST nor its installed file exist -- see #83, #285.
   CONTROL_PLANE = requireControlPlaneHost();
   requireControlPlaneKey(); // same, for A11Y_PVE_KEY -- see #85
+  // A11-1072: before `parseArgs`, which fetches releases. It passes no gate, takes no lock and moves no checkout.
+  if (process.argv.includes(RECORD_PUT_BACK_FLAG)) process.exit(await recordPutBack(process.argv.slice(2), ssh));
   const parsed = parseArgs();
   const { chosen, serialFlag, ref, allowEdgeDowngrade, apply, preflight, displayMode } = parsed;
   const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, parsed.limitFlag) : null;
@@ -2552,11 +2502,13 @@ export async function runBehindTheGates(run: GatedRun, {
   // lines of module loader — and the wrapper around it then reported success. Ansible has already printed
   // its own PLAY RECAP by this point; the job here is to exit with its status and say so in one line.
   const booking = trial ? { ...trial.staged, owner: trial.owner, leaseId: deployLeaseId(trial.owner) } : null;
+  const startedAt = new Date().toISOString();
   const unit = startUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: booking,
-    displayMode, layerCommits, followBudgetMs, aim });
+    displayMode, layerCommits, followBudgetMs, aim, startedAt });
 
   process.stdout.write(startedMessage({ unit, host: CONTROL_PLANE }));
-  const outcome = await followUnit(unit, followBudgetMs, { ssh: remote, wait });
+  const advice = chosen === "deploy.yml" && !trial ? `  Once it has ended, record the put-back: ${RECORD_PUT_BACK_COMMAND}\n` : "";
+  const outcome = await followUnit(unit, followBudgetMs, { ssh: remote, wait, exit, advice });
   // #5014: the unit is done whatever it said, so the lock is shortened BEFORE any exit below; a failed run is the case it is for.
   // Not when another run holds the unit (A11-901): that play walks the fleet under this lock.
   if (!outcome.replaced) {
@@ -2564,7 +2516,7 @@ export async function runBehindTheGates(run: GatedRun, {
     if (booking) releaseDeployLease(booking.leaseId, remote); // A11-983: the records keep other jobs off from here
   }
 
-  finishRun({ chosen, outcome, limitFlag, trial }, { ssh: remote, exit });
+  await finishRun({ chosen, outcome, limitFlag, trial, startedAt }, { ssh: remote, exit, wait });
 }
 
 /** The control plane, put on the commit this run is for and read back. False when the playbook is a bootstrap, which runs from here. */
@@ -2610,33 +2562,43 @@ async function putPlaneOnRef({ chosen, ref, layerCommits }: GatedRun): Promise<b
   return true;
 }
 
-/** How a finished run is recorded and ended: what was followed, and what it was asked to do. */
+/** How a finished run is recorded and ended: what was followed, what it was asked to do, and when it was started. */
 interface FinishedRun {
   chosen: string; outcome: FollowOutcome; limitFlag: string | undefined; trial: { staged: DeployedTrial; owner: string } | null;
+  startedAt: string;
 }
 
-/** The trial's report, or the put-back's records. Returns the exit status a partial trial asks for, else null. */
-function recordTrialBoxes({ chosen, outcome, limitFlag, trial }: FinishedRun, remote: Transport, exit: (status: number) => never): number | null {
-  if (trial) return reportTrialDeploy({ trial: trial.staged, limitFlag, log: outcome.log });
-  if (chosen === "deploy.yml") putBackRecords(outcome.log, remote, exit); // also after a failed run: the log says which boxes did reach the manifest
-  return null;
+/** The trial's report, or the put-back's records: the status a partial trial asks for, and whether a put-back's records were left unwritten. */
+async function recordTrialBoxes({ chosen, outcome, limitFlag, trial, startedAt }: FinishedRun, remote: Transport,
+  clock: Clock): Promise<{ partialTrial: number | null; unrecorded: boolean }> {
+  if (trial) return { partialTrial: reportTrialDeploy({ trial: trial.staged, limitFlag, log: outcome.log }), unrecorded: false };
+  // Also after a failed run: the log says which boxes did reach the manifest.
+  const unrecorded = chosen === "deploy.yml" && !await putBackRecords({ log: outcome.log, startedAt }, remote, clock);
+  return { partialTrial: null, unrecorded };
 }
 
 /**
  * HOW A FINISHED RUN ENDS: the trial report (or the put-back's records), then whether it was interrupted (A11-901), then Ansible's own
  * status, the no-hosts refusal and the missing recap. Exits non-zero on any of them: `completed` is printed only over a `PLAY RECAP`.
+ * Records left unwritten exit 1, after a failed play has still been named as failed.
  */
-export function finishRun(run: FinishedRun, { ssh: remote = ssh, exit = process.exit }: Partial<Pick<StartPlaybookDeps, "ssh" | "exit">> = {}): void {
+export async function finishRun(run: FinishedRun,
+  { ssh: remote = ssh, exit = process.exit, ...clock }: Partial<Pick<StartPlaybookDeps, "ssh" | "exit">> & Clock = {}): Promise<void> {
   const { chosen, outcome, limitFlag } = run;
   const sayInterrupted = (why: string) => process.stderr.write(interruptedMessage({ chosen, unit: playUnitName(chosen), limitFlag, why }));
+  const sayFailed = (status: number) => process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${status}). The PLAY RECAP above `
+    + "names which hosts; nothing was rolled back, so re-running is safe.\n");
   // Said before the bookkeeping: that asks the control plane, which may be what stopped answering.
   if (outcome.status === null) sayInterrupted("the play was stopped or replaced before its result could be read");
-  const partialTrial = recordTrialBoxes(run, remote, exit);
+  const { partialTrial, unrecorded } = await recordTrialBoxes(run, remote, clock);
+  if (unrecorded) {
+    if (outcome.status) sayFailed(outcome.status);
+    return exit(1);
+  }
   if (outcome.status === null) return exit(INTERRUPTED_EXIT_CODE);
   if (partialTrial !== null) return exit(partialTrial);
   if (outcome.status !== 0) {
-    process.stderr.write(`\n  ${chosen} FAILED (ansible exit ${outcome.status}). The PLAY RECAP above `
-      + "names which hosts; nothing was rolled back, so re-running is safe.\n");
+    sayFailed(outcome.status);
     return exit(outcome.status);
   }
   const nothing = deployedToNothing(outcome.log);
@@ -2651,17 +2613,6 @@ export function finishRun(run: FinishedRun, { ssh: remote = ssh, exit = process.
     return exit(INTERRUPTED_EXIT_CODE);
   }
   process.stdout.write(`\n  ${chosen} completed; the PLAY RECAP above is the per-host result.\n`);
-}
-
-/**
- * Which journal to read: THIS invocation when systemd knows one, the whole unit otherwise.
- *
- * A pure function so the choice can be tested without a control plane. The id is 32 hex characters from
- * `systemctl show`; anything else is refused rather than interpolated into a remote shell command, on the
- * machine that holds the fleet SSH key — the same rule `validRef` follows and for the same reason.
- */
-function journalScope(unit: string, invocation: string): string {
-  return /^[0-9a-f]{32}$/.test(invocation) ? `_SYSTEMD_INVOCATION_ID=${invocation}` : `-u ${unit}`;
 }
 
 /**
@@ -2720,6 +2671,26 @@ function recapHostRan(text: string): boolean {
   return /^\S+\s*:\s*ok=[1-9]\d*\b/m.test(recap);
 }
 
+/** What a follow reaches outside the process for, and the advice it gives when it gives up. */
+type FollowDeps = Required<Clock> & { ssh: Transport; exit: (status: number) => never; advice: string };
+
+/**
+ * One read for the follow. A dropped connection is asked again (A11-1072), since the play goes on without it; a control plane unread for the
+ * whole budget ends the command with exit 4.
+ */
+function followReader({ unit, until, ssh: remote, wait, now, exit, advice }: FollowDeps & { unit: string; until: number }):
+  (command: string) => Promise<string> {
+  return async (command) => {
+    try {
+      return await askAgain(() => String(remote(command, { capture: true, timeoutMs: READ_TIMEOUT_MS })), { until, wait, now });
+    } catch (error) {
+      if (!(error instanceof ControlPlaneUnread)) throw error;
+      process.stderr.write(unreadFollowMessage({ unit, host: CONTROL_PLANE, since: error.since, advice }));
+      return exit(4);
+    }
+  };
+}
+
 /**
  * Wait for a control-plane unit to finish, streaming what it says, and return ITS status.
  *
@@ -2749,17 +2720,19 @@ function recapHostRan(text: string): boolean {
  * SAYS SO, because showing nothing where there is plenty is worse than showing too much.
  */
 export async function followUnit(unit: string, budgetMs: number,
-  { ssh: remote = ssh, wait = sleep }: { ssh?: Transport; wait?: (ms: number) => Promise<unknown> } = {}): Promise<FollowOutcome> {
-  const deadline = Date.now() + budgetMs;
-  const read = () => parseUnitState(String(remote(unitStateCommand(unit), { capture: true })));
-  const journal = (invocation: string) => String(remote(`journalctl ${journalScope(unit, invocation)} --no-pager -o cat 2>/dev/null || true`, { capture: true }));
+  deps: Partial<FollowDeps> = {}): Promise<FollowOutcome> {
+  const { ssh: remote, wait, now, exit, advice } = { ssh, wait: sleep, now: Date.now, exit: process.exit, advice: "", ...deps };
+  const deadline = now() + budgetMs;
+  const ask = followReader({ unit, until: deadline, ssh: remote, wait, now, exit, advice });
+  const read = async () => parseUnitState(await ask(unitStateCommand(unit)));
+  const journal = (invocation: string) => ask(journalCommand(unit, invocation));
   let shown = 0;
   /** Prints what has not been printed yet, so a caller sees the play progress rather than a silent wait. */
   const show = (log: string) => {
     const lines = log.split("\n");
     if (lines.length > shown) { process.stdout.write(lines.slice(shown).join("\n")); shown = lines.length; }
   };
-  let state = read();
+  let state = await read();
   let invocation = "";
   if (state.active && !state.invocation) {
     process.stdout.write("  (this unit has no InvocationID, so the journal below is its WHOLE history, "
@@ -2771,19 +2744,19 @@ export async function followUnit(unit: string, budgetMs: number,
     invocation ||= state.invocation;
     if (verdict.kind !== "follow") break;
     // An unread state names no invocation yet, and the unit's whole history must not be printed for it.
-    if (state.active) show(journal(invocation));
-    if (Date.now() > deadline) {
+    if (state.active) show(await journal(invocation));
+    if (now() > deadline) {
       process.stderr.write(`\n  ${unit} is STILL RUNNING past its ${Math.round(budgetMs / 60000)} min `
         + `budget. It has NOT been stopped — this command gave up watching, which is not the same thing. `
         + `Check it with: ssh root@${CONTROL_PLANE} 'systemctl status ${unit}'\n`);
-      process.exit(4);
+      return exit(4);
     }
     await wait(FOLLOW_POLL_MS);
-    state = read();
+    state = await read();
   }
   // Read once more, a poll later: a last line journald wrote late must not read as a missing recap.
   await wait(FOLLOW_POLL_MS);
-  const log = journal(invocation);
+  const log = await journal(invocation);
   show(log);
   return {
     status: verdict.kind === "finished" ? verdict.status : null,
@@ -2802,4 +2775,4 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();
 
 export { validRef, PLAYBOOKS, LIMIT_PATTERN, SERIAL_PATTERN, DISPLAY_MODE_PATTERN,
   displayModeRefusal, displayModeExtraVars, PLAYBOOK_TIMEOUT_MS,
-  DEFAULT_PLAYBOOK_TIMEOUT_MS, onTheControlPlane, journalScope, osRollbackRefusal };
+  DEFAULT_PLAYBOOK_TIMEOUT_MS, onTheControlPlane, journalScope, osRollbackRefusal, notReadBackMessage };
