@@ -176,7 +176,8 @@ function program(ssh: string, pnpm: string) {
     writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(dir, name), 0o755);
   }
-  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./end-idle.ts", import.meta.url))], { encoding: "utf8", timeout: 30_000,
+  // Started from the temp folder, so that `pnpm` runs in the checkout only because the program says so.
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./end-idle.ts", import.meta.url))], { cwd: dir, encoding: "utf8", timeout: 30_000,
     env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, LOG: join(dir, "log"), A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "key") } });
   let log = "";
   try { log = readFileSync(join(dir, "log"), "utf8"); } catch { /* nothing was run */ }
@@ -189,7 +190,7 @@ echo "$last" >> "$LOG"
 case "$last" in *trial-end-next*) echo '{"end":{"box":"w2","holder":"A11-1","ask":"a"},"unread":null}';; *) echo '{}';; esac`;
 
 test("the program asks over ssh, runs pnpm in this checkout, passes its output on and reports", () => {
-  const run = program(SSH, `echo "pnpm $* in $PWD" >> "$LOG"; echo "out words"; echo "REFUSING: err words" >&2; exit 2`);
+  const run = program(SSH, `sleep 0.3; echo "pnpm $* in $PWD" >> "$LOG"; echo "out words"; echo "REFUSING: err words" >&2; exit 2`);
   assert.equal(run.status, 0, run.stderr);
   const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
   assert.ok(run.log.includes(`pnpm run fleet:deploy -- --limit=w2 --allow-protocol-change in ${root}\n`), run.log);

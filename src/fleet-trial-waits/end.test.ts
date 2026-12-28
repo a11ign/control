@@ -295,3 +295,71 @@ test("end-done refuses when the trial records cannot be read, and keeps the box 
   assert.deepEqual(maintained(t), ["w2"]);
   t.done();
 });
+
+test("the answer to end-next names the box, the holder and the ask, and the lease is labelled with the holder", () => {
+  const { t } = overdue();
+  const { id } = t.record().asks[0]!;
+  assert.deepEqual(next(t), { end: { box: "w2", holder: HOLDER, ask: id }, unread: null });
+  const live = t.ledger.live();
+  assert.ok(live.ok);
+  assert.deepEqual(live.ledger.leases.map((lease) => lease.label), [HOLDER]);
+  t.done();
+});
+
+test("a booking clears why the box could not be booked before", () => {
+  const { t, refresh } = overdue();
+  t.ledger.enqueue({ id: "j", holder: "j", kind: "capture", label: "A11-7", want: { named: ["w2"] }, enqueuedAt: t.now() });
+  next(t);
+  t.ledger.releaseAll("j");
+  refresh();
+  assert.equal(next(t).end?.box, "w2");
+  assert.equal(t.idle().boxes![0]!.askReason, null);
+  t.done();
+});
+
+test("a cut-off put-back is recorded as failed at the time it is found, and is no longer being ended", () => {
+  const { t, refresh } = overdue();
+  next(t);
+  t.waitThrough(END_LEASE_MS + MIN, "A11-1046");
+  refresh();
+  next(t);
+  const [ask] = t.record().asks;
+  assert.deepEqual([ask!.endingSince, ask!.failed!.at], [null, t.now()]);
+  t.done();
+});
+
+test("a box leased to a capture is passed over, and the next overdue box is booked", () => {
+  const { t } = overdue(["w2", "w3"], 2);
+  t.ledger.tryTake({ id: "c", holder: "c", kind: "capture", label: "A11-7", boxes: ["w2"], ttlMs: 60 * MIN });
+  assert.equal(next(t).end?.box, "w3");
+  t.done();
+});
+
+test("a box that comes free while the put-back runs its two readings is asked about, at either of them", () => {
+  for (const when of ["before", "between"] as const) {
+    const two = rig({ boxes: ["w2", "w3"] });
+    const hold = () => two.ledger.tryTake({ id: "c", holder: "c", kind: "capture", label: "A11-7", boxes: ["w3"], ttlMs: 60 * MIN });
+    hold();
+    two.told(two.wait("A11-1046", "--boxes", "2").asks[0]!);
+    two.waitThrough(11 * MIN, "A11-1046", "--boxes", "2");
+    if (when === "before") two.ledger.releaseAll("c");
+    else {
+      hold();
+      const take = two.ledger.tryTake.bind(two.ledger);
+      two.ledger.tryTake = (spec) => { two.ledger.releaseAll("c"); return take(spec); };
+    }
+    assert.equal(next(two).end?.box, "w2", when);
+    assert.deepEqual(two.asked().map(([box]) => box).sort(), ["w2", "w3"], when);
+    two.done();
+  }
+});
+
+test("the figures count a ticket with no free box at all, and no longer count one whose wait lapsed", () => {
+  const t = rig({ boxes: ["w2"] });
+  t.job(named("w2"));
+  t.wait("A11-1046");
+  assert.equal(trialFigures(t.deps)!.waiting, 1);
+  t.tick(6 * MIN);
+  assert.equal(trialFigures(t.deps)!.waiting, 0);
+  t.done();
+});
