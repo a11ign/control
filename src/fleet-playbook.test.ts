@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { playUnitName, unitRecordCommand } from "./fleet-play-unit.ts";
 import { createRequire } from "node:module";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -2498,12 +2499,25 @@ test("A11-1072: deploy.yml's unit is started with a description of its own, a tr
   assert.doesNotMatch(startUnitObserved({ chosen: "provision-role.yml", pin }).command, /--description/);
 });
 
-test("A11-1072: the flag guard knows --record-put-back, and main handles it before parseArgs fetches anything", () => {
-  const source = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8");
-  assert.match(source.slice(source.indexOf("refuseUnknownFlags(\n")), /^[^;]*"--record-put-back"/);
-  const mainBody = source.slice(source.indexOf("async function main() {"));
-  const handled = mainBody.indexOf("await recordPutBack(");
-  assert.ok(handled > mainBody.indexOf("requireControlPlaneKey()") && handled < mainBody.indexOf("parseArgs()"));
+test("A11-1072: run as the entry point, --record-put-back asks the control plane for the unit and does nothing a deploy does", () => {
+  const dir = mkdtempSync(join(tmpdir(), "a11-1072-entry-"));
+  try {
+    const ran = join(dir, "ran.log");
+    // Stand-ins first on PATH: nothing leaves this machine, and every command the run starts is written down. ssh answers nothing.
+    for (const [tool, status] of [["ssh", 0], ["gh", 1], ["git", 1], ["pnpm", 1], ["npm", 1]] as const) {
+      writeFileSync(join(dir, tool), `#!/bin/sh\nfor last; do :; done\nprintf '%s: %s\\n' ${tool} "$last" >> '${ran}'\nexit ${status}\n`, { mode: 0o755 });
+    }
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url)), "--playbook=deploy.yml", "--record-put-back"], {
+      encoding: "utf8", timeout: 60_000,
+      // 192.0.2.1 is a documentation address, so this machine is never taken for the control plane.
+      env: { PATH: `${dir}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "key") },
+    });
+    assert.match(result.stderr, /REFUSING --record-put-back: the unit's state could not be read/);
+    assert.equal(result.status, 2);
+    assert.equal(readFileSync(ran, "utf8"), `ssh: ${unitRecordCommand(playUnitName("deploy.yml"))}\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("A11-1072: a trial's unit is marked as a trial", () => {
