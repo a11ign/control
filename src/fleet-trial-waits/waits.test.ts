@@ -4,14 +4,17 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { EXIT, main, realDeps } from "../fleet-jobs/cli.ts";
 import { holderOf, ledgerClaims } from "../fleet-jobs/claims.ts";
+import { JobStore } from "../fleet-jobs/store.ts";
 import { remote } from "../fleet-jobs/remote.ts";
 import { TRIAL_SUBCOMMANDS } from "./client.ts";
 import type { JobRequest } from "../fleet-jobs/types.ts";
 import type { IdleAnswer } from "./commands.ts";
+import { readInputs } from "./inputs.ts";
+import { WaitStore, emptyRecord, waitsPathFromEnv } from "./store.ts";
 import { HOLDER, MIN, T0, at, named, rig, trialOn } from "./waits.fixture.ts";
 
 const boxesOf = (asks: { box: string }[]): string[] => asks.map((ask) => ask.box);
@@ -560,5 +563,100 @@ test("a job submitted while the pass is under way is not asked about from what w
   const change = t.waits.change.bind(t.waits);
   t.waits.change = ((decideIt: Parameters<typeof change>[0]) => { t.job(named("w2")); return change(decideIt); }) as typeof change;
   assert.deepEqual(t.wait("A11-1046").asks, []);
+  t.done();
+});
+
+test("a trial command is refused when any one record it needs is not configured; without `known` the inventory is the check", () => {
+  const t = rig();
+  for (const missing of ["ledger", "idleFleet", "sweep", "waits", "trials"] as const) {
+    const result = remote(["trial-idle"], { ...t.deps, [missing]: undefined });
+    assert.deepEqual([result.code, result.stderr], [2, "no trial waits are configured\n"], missing);
+  }
+  const unknown = remote(["trial-wait", "--label", "A11-1046", "--box", "w9"], { ...t.deps, known: undefined });
+  assert.match(unknown.stderr, /not boxes in the inventory: w9/);
+  assert.equal(remote(["trial-wait", "--label", "A11-1046", "--box", "w2"], { ...t.deps, known: undefined }).code, 0);
+  assert.match(t.run("trial-wait", "--boxes", "1").stderr, /: "" is not one/);
+  assert.match(t.run("trial-wait", "--label", "A11-1046", "--boxes", "1.5").stderr, /whole number/);
+  t.done();
+});
+
+test("a job that has ended without a capture does not hold a box it named", () => {
+  const t = rig({ boxes: ["w2"] });
+  const id = t.job(named("w2"), { label: "A11-9" });
+  t.state(id, [], { state: "done" });
+  assert.equal(t.wait("A11-1046").asks.length, 1);
+  t.done();
+});
+
+test("ties go by number: of two tickets that began together A11-9 is before A11-10, and of two boxes w2 before w10", () => {
+  const t = rig({ boxes: ["w10", "w2"] });
+  t.fleet.broken = "not yet";
+  t.wait("A11-10");
+  t.wait("A11-9");
+  t.fleet.broken = null;
+  t.wait("A11-9");
+  assert.deepEqual(t.asked(), [["w2", ["A11-9"]], ["w10", ["A11-10"]]]);
+  t.done();
+});
+
+test("the job store: a submit still in flight and a damaged job the service has ended are passed over; an unreadable state or a missing store is not", () => {
+  const t = rig({ boxes: ["w2"] });
+  const read = (store: JobStore = t.store) => () => readInputs({ store, ledger: t.ledger, idleFleet: t.idleFleet, sweep: t.sweep });
+  mkdirSync(t.store.jobDir("fj-20261025T090000Z-aaaaaa"));
+  const ended = t.job(named("w2"));
+  t.state(ended, [], { state: "failed" });
+  writeFileSync(join(t.store.jobDir(ended), "request.json"), "{");
+  assert.deepEqual(read()().jobs, []);
+  t.state(ended, []);
+  assert.throws(read(), /request\.json is unreadable/, "a damaged request of a job that has not ended may name a box");
+  const running = t.job(named("w2"));
+  writeFileSync(join(t.store.jobDir(running), "state.json"), "{");
+  t.state(ended, [], { state: "failed" });
+  assert.throws(read(), /state\.json is unreadable/);
+  assert.throws(read(new JobStore(join(t.dir, "no-store"))), /there is no job store at/);
+  t.done();
+});
+
+test("the waits file is the control plane's own unless the environment names another, and one that is not a whole record is unreadable", () => {
+  assert.equal(waitsPathFromEnv({}), "/var/lib/a11y-fleet-trials/waits.json");
+  assert.equal(waitsPathFromEnv({ A11Y_FLEET_WAITS_FILE: "/x/w.json" }), "/x/w.json");
+  const t = rig();
+  const whole = emptyRecord();
+  for (const broken of [{ version: 2 }, { waits: {} }, { asks: null }, { keeps: 1 }, { history: "" }, { lastBusy: null }, { lastBusy: 3 }]) {
+    writeFileSync(t.waits.path, JSON.stringify({ ...whole, ...broken }));
+    assert.equal(t.waits.read().ok, false, JSON.stringify(broken));
+  }
+  writeFileSync(t.waits.path, "null");
+  assert.equal(t.waits.read().ok, false);
+  writeFileSync(t.waits.path, JSON.stringify(whole));
+  assert.equal(t.waits.read().ok, true);
+  t.done();
+});
+
+test("a lock file that holds no real pid is broken once it is old, and waited for while it is new", () => {
+  const t = rig();
+  const lock = `${t.waits.path.replace(/\.json$/, "")}.lock`;
+  const waits = new WaitStore(t.waits.path, { lockWaitMs: 50 });
+  for (const text of ["0", "1.5", "not a pid"]) {
+    writeFileSync(lock, text);
+    utimesSync(lock, new Date(Date.now() - 1000), new Date(Date.now() - 1000));
+    assert.equal(waits.change(() => ({ record: null, answer: "taken" })), "taken", text);
+  }
+  const impatient = new WaitStore(t.waits.path, { lockWaitMs: 0 });
+  writeFileSync(lock, String(process.pid));
+  assert.throws(() => impatient.change(() => ({ record: null, answer: null })), /the trial waits lock is held/);
+  t.done();
+});
+
+test("the lines name each free box, say a box is in use, and say what could not be read", async () => {
+  const t = rig({ boxes: ["w2", "w3", "w4"], onTrial: ["w2"] });
+  assert.equal((await fleet(t, "trial", "wait", "--label", "A11-1046", "--boxes", "2")).out, "A11-1046 waits; free for it now: w3, w4\n");
+  assert.ok(t.ledger.tryTake({ id: "m", holder: "h", kind: "maintain", label: "x", boxes: ["w2"] }).taken);
+  assert.match((await fleet(t, "trial", "idle")).out, /^w2 {2}A11-1050 {2}in use\n/);
+  t.fleet.broken = "no inventory";
+  assert.match((await fleet(t, "trial", "idle")).out, /^unread: no inventory\nA11-1046 waits since/);
+  t.setTrials([]);
+  t.fleet.broken = null;
+  assert.match((await fleet(t, "trial", "idle")).out, /^no box is on trial\n/);
   t.done();
 });

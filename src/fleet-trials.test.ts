@@ -240,3 +240,10 @@ test("A11-1092: an orphaned trial's line says it too", () => {
   const [line] = trialLines(trialStatuses({ records: [record("w2", ago(30 * HOUR))], jobsOf: () => [], now: NOW, idle: idleOf({ waiting: ["A11-1046"] }) }), NOW);
   assert.match(line!, /^TRIAL ORPHANED w2: .*fleet:deploy; idle 42 min; A11-1046 waits for a box$/);
 });
+
+test("A11-1092: each box's line takes that box's answer, not another of the same holder", () => {
+  const box = (name: string, minutes: number) => ({ box: name, holder: "A11-724", idleSince: ago(minutes * 60_000), waiting: [], ask: "none", askReason: null, keptUntil: null, keptReason: null });
+  const lines = trialLines(trialStatuses({ records: [record("w2", ago(HOUR)), record("w3", ago(HOUR))], jobsOf: () => [{ state: "running" }], now: NOW, idle: { boxes: [box("w3", 7), box("w2", 42)] } }), NOW);
+  assert.match(lines[0]!, /w2: .*; idle 42 min$/);
+  assert.match(lines[1]!, /w3: .*; idle 7 min$/);
+});

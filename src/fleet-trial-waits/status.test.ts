@@ -47,5 +47,6 @@ test("A11-1092: the live reading of the idle boxes is `fleet trial idle --json`;
   assert.deepEqual(await read(2, "", "usage: remote.ts submit|...\nmore\n"), { unread: "usage: remote.ts submit|..." });
   assert.deepEqual(await read(2, ""), { unread: "fleet trial idle exited 2" });
   assert.deepEqual(await read(0, JSON.stringify({ unread: "the ledger is unreadable", boxes: null })), { unread: "the ledger is unreadable" });
+  assert.deepEqual(await read(0, JSON.stringify({ boxes: null })), { unread: "fleet trial idle answered no boxes" });
   assert.match((await read(0, "nonsense") as { unread: string }).unread, /did not answer JSON/);
 });
