@@ -1,5 +1,5 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { withFileLock } from "./file-lock.ts";
 import { availability, inOrder, liveOf, mayTake, mayTakeNow, placeOf } from "./grant.ts";
 import type { Taking } from "./grant.ts";
 import { LEASE_GRACE_MS, LEDGER_VERSION, emptyLedger } from "./types.ts";
@@ -8,9 +8,8 @@ import type { Lease, LeaseKind, Ledger, Waiter, Want } from "./types.ts";
 /**
  * THE LEASE LEDGER ON DISK (A11-244, ADR `A11-244-adr-0001`). One versioned JSON file; every change is ONE read-decide-write under `ledger.lock`.
  *
- * THE MUTEX. The lock file is created with `wx` and holds the pid. Every writer is on the one control-plane host, so a lock whose pid is dead
- * (`process.kill(pid, 0)` gives `ESRCH`), or that is older than any critical section, is broken and the take retried. A lock still held after `lockWaitMs` throws `LedgerBusy`, and every caller reads
- * that as "not now". The new file goes to a temp file and is renamed into place, so a reader sees the old ledger or the new one.
+ * THE MUTEX is `file-lock.ts`, over `ledger.lock`: a lock still held after `lockWaitMs` throws `LedgerBusy`, and every caller reads that as "not now". The new
+ * file goes to a temp file and is renamed into place, so a reader sees the old ledger or the new one.
  *
  * A LEDGER NOBODY CAN READ IS NOT PROOF THAT NOBODY HOLDS A BOX (the rule `fleet-lock.ts` states). A file that is not JSON, or of a version this code
  * does not know (the other checkout may be newer), reads as EVERY BOX HELD: nothing is taken, nothing is written over it, and the reason is returned.
@@ -32,18 +31,8 @@ export type TakeSpec = Spec & { boxes: string[]; ttlMs?: number; expectedEnd?: n
 
 export type Took = { taken: true; lease: Lease } | { taken: false; heldBy: Record<string, string[]>; reason: string };
 
-/** No critical section takes anything like this long, so a lock this old is a holder that is gone, whatever its pid says (a pid can be reused). */
-const LOCK_MAX_AGE_MS = 30_000;
-
-const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
-
-const isAlive = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-};
-
 export class LeaseLedger {
   readonly path: string;
-  private readonly lockPath: string;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private readonly lockWaitMs: number;
@@ -51,7 +40,6 @@ export class LeaseLedger {
 
   constructor(path: string, { now = Date.now, log = () => {}, lockWaitMs = 5_000, pid = process.pid }: LedgerOptions = {}) {
     this.path = path;
-    this.lockPath = `${path.replace(/\.json$/, "")}.lock`;
     this.now = now;
     this.log = log;
     this.lockWaitMs = lockWaitMs;
@@ -77,72 +65,13 @@ export class LeaseLedger {
     return read.ok ? { ok: true, ledger: liveOf(read.ledger, this.now()) } : read;
   }
 
-  private acquire(): void {
-    mkdirSync(dirname(this.path), { recursive: true });
-    const until = Date.now() + this.lockWaitMs;
-    for (;;) {
-      try {
-        const fd = openSync(this.lockPath, "wx");
-        writeFileSync(fd, String(this.pid));
-        closeSync(fd);
-        return;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      if (this.breakIfStale()) continue;
-      if (Date.now() >= until) throw new LedgerBusy(`the lease ledger lock is held (${this.holderOfLock() ?? "unknown pid"}) and did not clear in ${this.lockWaitMs}ms`);
-      sleepSync(5);
-    }
-  }
-
-  private holderOfLock(): number | null {
-    try {
-      const pid = Number(readFileSync(this.lockPath, "utf8").trim());
-      return Number.isInteger(pid) && pid > 0 ? pid : null;
-    } catch { return null; }
-  }
-
-  /** Whether the lock file is one to break: its pid is dead, it has no pid and is old, or it is older than any critical section can be (a reused pid). */
-  private lockIsStale(): boolean {
-    const pid = this.holderOfLock();
-    let ageMs: number;
-    try { ageMs = Date.now() - statSync(this.lockPath).mtimeMs; } catch { return false; }
-    if (ageMs >= LOCK_MAX_AGE_MS) return true;
-    return pid === null ? ageMs >= this.lockWaitMs : !isAlive(pid);
-  }
-
-  /**
-   * Break a stale lock. Two waiters that both see a dead pid must not both unlink, or the second removes the lock the first has just taken; so the
-   * check and the unlink are done under `ledger.lock.break`, a lock of its own that is held for a few microseconds. Only a breaker removes a lock that
-   * its owner has not released, and a lock cannot be created while one exists, so within the break lock the stale lock is still the one that was checked.
-   */
-  private breakIfStale(): boolean {
-    if (!this.lockIsStale()) return false;
-    const breaking = `${this.lockPath}.break`;
-    try {
-      closeSync(openSync(breaking, "wx"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      try { if (Date.now() - statSync(breaking).mtimeMs >= LOCK_MAX_AGE_MS) unlinkSync(breaking); } catch { /* gone already */ }
-      return false;
-    }
-    try {
-      if (this.lockIsStale()) unlinkSync(this.lockPath);
-    } catch { /* the lock went away by itself */ } finally {
-      try { unlinkSync(breaking); } catch { /* already gone */ }
-    }
-    return true;
-  }
-
-  private release(): void { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
-
   /**
    * One change: read, decide with `decide(ledger, now)`, write. `decide` returns the new ledger (or null to leave the file alone) and the answer.
    * An unreadable ledger is not written over; `onUnreadable` is the answer instead.
    */
   private change<T>(decide: (ledger: Ledger, now: number) => { ledger: Ledger | null; answer: T }, onUnreadable: (reason: string) => T): T {
-    this.acquire();
-    try {
+    const lock = { lockWaitMs: this.lockWaitMs, pid: this.pid, what: "the lease ledger", busy: (message: string) => new LedgerBusy(message) };
+    return withFileLock(this.path, lock, () => {
       const read = this.read();
       if (!read.ok) { this.log(read.reason); return onUnreadable(read.reason); }
       const now = this.now();
@@ -153,7 +82,7 @@ export class LeaseLedger {
         renameSync(temp, this.path);
       }
       return answer;
-    } finally { this.release(); }
+    });
   }
 
   /** Join the queue. Asking again with the same `id` keeps the place it has: the position is the `enqueuedAt` given, so a restart loses none. */

@@ -102,10 +102,20 @@ export function ownershipOf({ record, jobs, now }: { record: TrialRecord; jobs: 
   return lapsed > now ? { owned: true, unownedSince: null, lastSeen: iso(lastSeen) } : { owned: false, unownedSince: iso(lapsed), lastSeen: iso(lastSeen) };
 }
 
-export type TrialStatus = { box: string; owner: string; release: string; startedAt: string } & Ownership & { orphaned: boolean };
+/** How long a holder has to answer, from when it was told that another ticket waits for its idle trial box (A11-1092). */
+export const ANSWER_MS = 10 * 60_000;
+
+/** What is known of a trial box nobody is using (A11-1092), as `fleet trial idle` answers it. `ask` is `none`, `not told yet`, `told <time>`, `ending` or `could not be ended`. */
+export type TrialIdle = { idleSince: string | null; waiting: string[]; ask: string; askReason: string | null; keptUntil: string | null; keptReason: string | null };
+
+/** `fleet trial idle` as a status reads it: each trial box, or why they could not be told. */
+export type TrialIdleRead = { boxes: (TrialIdle & { box: string; holder: string })[] } | { unread: string };
+
+/** The idle fields are absent when the box is not in the answer, or nothing answered: a control plane one version behind sends none. */
+export type TrialStatus = { box: string; owner: string; release: string; startedAt: string } & Ownership & { orphaned: boolean } & Partial<TrialIdle>;
 
 /** Every record with its ownership. `jobsOf` answers per owner, null when that owner's jobs could not be read. An unowned trial is ORPHANED: ownership already lapses `OWNER_GRACE_MS` after the owner's last sign, so unowned is "no fleet job for more than 2 h". */
-export function trialStatuses({ records, jobsOf, now }: { records: TrialRecord[]; jobsOf: (owner: string) => OwnerJob[] | null; now: number }): TrialStatus[] {
+export function trialStatuses({ records, jobsOf, now, idle = null }: { records: TrialRecord[]; jobsOf: (owner: string) => OwnerJob[] | null; now: number; idle?: TrialIdleRead | null }): TrialStatus[] {
   const cache = new Map<string, OwnerJob[] | null>();
   const jobs = (owner: string): OwnerJob[] | null => {
     if (!cache.has(owner)) cache.set(owner, jobsOf(owner));
@@ -114,8 +124,16 @@ export function trialStatuses({ records, jobsOf, now }: { records: TrialRecord[]
   return records.map((record) => {
     const ownership = ownershipOf({ record, jobs: jobs(record.owner), now });
     const orphaned = ownership.owned === false; // owned lapses 2 h after the last sign of the owner, so unowned IS "no fleet job for more than 2 h"
-    return { box: record.box, owner: record.owner, release: record.release, startedAt: record.startedAt, ...ownership, orphaned };
+    return { box: record.box, owner: record.owner, release: record.release, startedAt: record.startedAt, ...ownership, orphaned, ...idleOf(record, idle) };
   });
+}
+
+/** The idle fields of this record's box, when the answer is about the same holder. */
+function idleOf({ box, owner }: TrialRecord, idle: TrialIdleRead | null): Partial<TrialIdle> {
+  const found = idle !== null && "boxes" in idle ? idle.boxes.find((entry) => entry.box === box && entry.holder === owner) : undefined;
+  if (!found) return {};
+  const { idleSince, waiting, ask, askReason, keptUntil, keptReason } = found;
+  return { idleSince, waiting, ask, askReason, keptUntil, keptReason };
 }
 
 /** What excusing needs: the trial file, and each owner's fleet jobs (null when they could not be read). */
@@ -194,17 +212,42 @@ const hours = (ms: number): string => {
   return minutes >= 120 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
 };
 
+/** `15:12Z`: the time of day, which is enough for a question of ten minutes and a keep of hours. */
+const clock = (ms: number): string => `${iso(ms).slice(11, 16)}Z`;
+
+function askWords(holder: string, ask: string, reason: string | null | undefined): string | null {
+  if (ask === "not told yet") return `${holder} not told yet`;
+  if (ask === "ending") return "its trial here is being ended";
+  if (ask === "could not be ended") return `its trial here could not be ended: ${reason}`;
+  if (!ask.startsWith("told ")) return null;
+  const told = Date.parse(ask.slice("told ".length));
+  return `${holder} told ${clock(told)}, its trial here may be ended from ${clock(told + ANSWER_MS)} unless it submits a job or keeps the box`;
+}
+
+/** How long a trial box has been idle, who waits for one and how the question to its holder stands; empty for a box in use or one nothing is known of. */
+export function idleWords(holder: string, { idleSince, waiting = [], ask = "none", askReason, keptUntil, keptReason }: Partial<TrialIdle>, now: number): string {
+  if (!idleSince) return "";
+  const waits = waiting.length ? `${waiting.join(", ")} ${waiting.length === 1 ? "waits" : "wait"} for a box` : null;
+  const kept = keptUntil ? `kept by ${holder} until ${clock(Date.parse(keptUntil))}: ${keptReason}` : null;
+  return [`idle ${hours(now - Date.parse(idleSince))}`, waits, kept, askWords(holder, ask, askReason)].filter(Boolean).join("; ");
+}
+
 /** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
 export function trialLines(statuses: TrialStatus[], now: number): string[] {
   return statuses.map((status) => {
+    const words = idleWords(status.owner, status, now);
+    const idle = words && `; ${words}`;
     if (status.orphaned) {
-      return `TRIAL ORPHANED ${status.box}: ${status.owner} has had no fleet job for ${hours(now - Date.parse(status.lastSeen!))}; put it back with pnpm run fleet:deploy`;
+      return `TRIAL ORPHANED ${status.box}: ${status.owner} has had no fleet job for ${hours(now - Date.parse(status.lastSeen!))}; put it back with pnpm run fleet:deploy${idle}`;
     }
     const tooOld = now - Date.parse(status.startedAt) >= TRIAL_MAX_MS ? ` (older than ${TRIAL_MAX_MS / 3_600_000} h: its box counts as off the manifest)` : "";
     const note = `${status.owned === null ? " (owner unread: the fleet job service could not be asked)" : status.owned ? "" : " (unowned)"}${tooOld}`;
-    return `TRIAL ${status.box}: ${status.release} for ${status.owner} since ${status.startedAt}${note}`;
+    return `TRIAL ${status.box}: ${status.release} for ${status.owner} since ${status.startedAt}${note}${idle}`;
   });
 }
+
+/** What follows the trial lines when which boxes are idle could not be told. */
+export const trialIdleUnreadLine = (why: string): string => `TRIAL idle boxes and waits unread: ${why}`;
 
 /** What stands in for the trial lines when the file could not be read. */
 export const trialsUnreadLine = (why: string): string => `TRIAL records unread: ${why}`;

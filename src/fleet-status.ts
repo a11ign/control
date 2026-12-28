@@ -75,8 +75,8 @@ import { main as fleetCli, realDeps as fleetCliDeps } from "./fleet-jobs/cli.ts"
 import { exitWhenFlushed } from "./fleet-jobs/exit.ts";
 import { readSinceLive, sinceReport, sinceReportLines } from "./fleet-since.ts";
 import type { SinceRead } from "./fleet-since.ts";
-import { excuseTrials, parseTrials, trialsUnreadLine, readTrialsCommand, trialLines, trialStatuses, withoutTrialDifferences } from "./fleet-trials.ts";
-import type { OwnerJob, TrialReading, TrialsRead } from "./fleet-trials.ts";
+import { excuseTrials, parseTrials, trialIdleUnreadLine, trialsUnreadLine, readTrialsCommand, trialLines, trialStatuses, withoutTrialDifferences } from "./fleet-trials.ts";
+import type { OwnerJob, TrialIdleRead, TrialReading, TrialsRead } from "./fleet-trials.ts";
 
 /**
  * as `doctor`.
@@ -1348,6 +1348,20 @@ export async function readOwnerJobsLive(owner: string): Promise<OwnerJob[] | nul
   try { const rows = JSON.parse(out) as unknown; return Array.isArray(rows) ? (rows as OwnerJob[]) : null; } catch { return null; }
 }
 
+/** The idle trial boxes and who waits (A11-1092), as `fleet trial idle --json` answers. A control plane one version behind refuses the command, and that is said. */
+export async function readTrialIdleLive({ cli = fleetCli, deps = fleetCliDeps() }: { cli?: typeof fleetCli; deps?: ReturnType<typeof fleetCliDeps> } = {}): Promise<TrialIdleRead> {
+  let out = "";
+  let err = "";
+  const code = await cli(["trial", "idle", "--json"], { ...deps, out: (text) => { out += text; }, err: (text) => { err += text; } });
+  if (code !== 0) return { unread: err.trim().split("\n")[0] || `fleet trial idle exited ${code}` };
+  try {
+    const { boxes, unread } = JSON.parse(out) as { boxes?: unknown; unread?: unknown };
+    return Array.isArray(boxes) ? { boxes: boxes as Extract<TrialIdleRead, { boxes: unknown }>["boxes"] } : { unread: String(unread ?? "fleet trial idle answered no boxes") };
+  } catch (cause) {
+    return { unread: `fleet trial idle did not answer JSON (${(cause as Error).message})` };
+  }
+}
+
 /**
  *   injectable ONLY so a
  *   test can drive THIS FUNCTION rather than the pure one below it. #1029's defect was never inside
@@ -1368,6 +1382,8 @@ export async function fleetStatus(deps?: {
         trialsRead?: () => TrialsRead | Promise<TrialsRead>;
         /** An owner's fleet jobs, or null when the job service cannot be asked. */
         ownerJobs?: (owner: string) => OwnerJob[] | null | Promise<OwnerJob[] | null>;
+        /** The idle trial boxes and who waits (A11-1092), asked only when some box is on trial. Absent, nothing is said of them: the sweep and the drift check have no use for it. */
+        trialIdle?: () => TrialIdleRead | Promise<TrialIdleRead>;
         now?: () => number;
         /** The sweep's record of how long each box has been unreachable or off the build (A11-735). Absent, it is read from the control plane. */
         sinceRead?: () => SinceRead | Promise<SinceRead>;
@@ -1423,7 +1439,7 @@ export async function fleetStatus(deps?: {
   const verdict = consistencyVerdict({ consistent, compared, total: workers.length, mismatches, rows,
     fields, reportedOnly });
   return { rows, linkLayer, switch: switchReading, comparedAgree: consistent, verdict, mismatches, codes, compared, fields,
-    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift, since, parked, trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, reachable: guests.length, total: workers.length,
+    reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift, since, parked, trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, trialIdleUnread: trials.idleUnread, reachable: guests.length, total: workers.length,
     // DEPRECATED, kept one release for scripts reading `fleet:status --json` from outside this repo.
     //
     // Removing it outright fails SILENTLY: `undefined` is falsy, so `if (status.consistent)` would read
@@ -1465,14 +1481,22 @@ async function trialsOf(deps: Parameters<typeof fleetStatus>[0], drift: FleetDri
   const jobs = deps?.ownerJobs ?? readOwnerJobsLive;
   const now = (deps?.now ?? Date.now)();
   const records = await read();
-  if ("unreadable" in records) return { statuses: [], lines: [trialsUnreadLine(records.unreadable)], unread: records.unreadable, drift };
+  if ("unreadable" in records) return { statuses: [], lines: [trialsUnreadLine(records.unreadable)], unread: records.unreadable, idleUnread: null as string | null, drift };
   const owners = [...new Set(records.records.map((record) => record.owner))];
   const answers = new Map<string, OwnerJob[] | null>();
   for (const owner of owners) answers.set(owner, await jobs(owner));
   const reading: TrialReading = { trials: records, jobsOf: (owner) => answers.get(owner) ?? null };
-  const statuses = trialStatuses({ records: records.records, jobsOf: reading.jobsOf, now });
+  const idle = await idleOfTrials(records.records.length, deps?.trialIdle);
+  const statuses = trialStatuses({ records: records.records, jobsOf: reading.jobsOf, now, idle });
+  const idleUnread = idle && "unread" in idle ? idle.unread : null;
   const { differences } = excuseTrials({ differences: drift.differences, manifestCode: drift.expected?.["Worker code"] ?? null, reading, now });
-  return { statuses, lines: trialLines(statuses, now), unread: null as string | null, drift: { ...drift, differences } };
+  const lines = [...trialLines(statuses, now), ...(idleUnread === null ? [] : [trialIdleUnreadLine(idleUnread)])];
+  return { statuses, lines, unread: null as string | null, idleUnread, drift: { ...drift, differences } };
+}
+
+/** Which trial boxes are idle and who waits, asked only when some box is on trial; null when nothing is asked. */
+async function idleOfTrials(onTrial: number, read: (() => TrialIdleRead | Promise<TrialIdleRead>) | undefined): Promise<TrialIdleRead | null> {
+  return onTrial && read ? await read() : null;
 }
 
 /** The manifest's expectation, or why there is none: a read that throws is a result the drift check reports, and does not take the whole report down. */
@@ -1529,7 +1553,7 @@ export function exitCodeOf(status: { reachable: number; buildSplit: BuildSplit; 
 }
 
 async function main() {
-  const status = await fleetStatus();
+  const status = await fleetStatus({ trialIdle: readTrialIdleLive });
   if (process.argv.includes("--json")) {
     process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
   } else {

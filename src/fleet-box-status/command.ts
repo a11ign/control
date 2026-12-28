@@ -10,7 +10,7 @@ import type { BoxAlert, BoxStatus } from "./remote.ts";
 import { alertsIn, judgeCopy, readInstalledCli } from "../checkout-follow/alerts.ts";
 import type { CopyReading, CopyStatus } from "../checkout-follow/alerts.ts";
 import { parkedLines } from "../fleet-parked.ts";
-import { trialLines, trialsUnreadLine } from "../fleet-trials.ts";
+import { trialIdleUnreadLine, trialLines, trialsUnreadLine } from "../fleet-trials.ts";
 
 export type StatusReply = { reached: boolean; code: number | null; stdout: string; stderr: string };
 export type StatusDeps = {
@@ -59,6 +59,7 @@ export function tableOf(status: BoxStatus): string[] {
     : status.boxAlerts.map((alert) => `${alert.box}  ${alert.condition}  ${age(alert, status.readAt)}  since ${alert.since}`);
   // `?? []`: `/root/control` can be a build behind this client, and its answer then has no `parked`, `trials` or `copies`.
   const trials = status.trialsUnread ? [trialsUnreadLine(status.trialsUnread)] : trialLines(status.trials ?? [], Date.parse(status.readAt));
+  if (status.trialIdleUnread) trials.push(trialIdleUnreadLine(status.trialIdleUnread));
   return [...lines, ...parkedLines(status.parked ?? []), ...trials, ...(status.copies ?? []).map(copyLine), `swept ${status.sweptAt}`];
 }
 

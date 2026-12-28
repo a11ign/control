@@ -14,6 +14,7 @@ import { copiesOnMain, copyAt } from "../checkout-follow/copies.fixture.ts";
 import { FREEZE_DAY_STALE_MS } from "../fleet-leases/freeze-day.ts";
 import type { FreezeDay } from "../fleet-leases/freeze-day.ts";
 import type { Checks, Reading } from "./remote.ts";
+import type { TrialIdleRead } from "../fleet-trials.ts";
 
 const T0 = new Date(Date.UTC(2026, 11, 20, 0, 0, 0));
 const after = (ms: number) => new Date(T0.getTime() + ms);
@@ -128,9 +129,11 @@ test("A11-835: the live reading takes the trials from this host's disk: an owned
     const jobs = new JobStore(join(dir, "jobs"));
     mkdirSync(jobs.dir);
     writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt: hoursAgo(1), boxes: { [box]: { unreachableSince: null, offBuildSince: hoursAgo(9), offBuildFields: ["NVDA", "Worker code"] } } }));
+    const idle = { box, holder: "A11-813", idleSince: hoursAgo(1), waiting: ["A11-1046"], ask: "not told yet", askReason: null, keptUntil: null, keptReason: null };
+    let answered: TrialIdleRead = { boxes: [idle] };
     const answerWith = async (startedAt: string) => {
       writeFileSync(trialsPath, JSON.stringify([{ box, owner: "A11-813", release: "r@0.26.0", code: "trial", core: "c", startedAt, nvda: "4" }]));
-      const result = await remoteOf(() => readLive({ sincePath, trialsPath, jobs, expected: () => expected, workers: () => [{ name: box, url: "http://192.0.2.16:8765" }],
+      const result = await remoteOf(() => readLive({ sincePath, trialsPath, jobs, expected: () => expected, workers: () => [{ name: box, url: "http://192.0.2.16:8765" }], trialIdle: () => answered,
         probe: async (worker) => ({ ...worker, reachable: true, health: { ok: true, ready: true, busy: false, code: "trial",
           environment: { browserVersion: "2", screenReaderVersion: "4", windowsBuild: "1", displayMode: "1920x1080" } } }) }));
       assert.equal(result.code, 0, result.stderr);
@@ -140,6 +143,10 @@ test("A11-835: the live reading takes the trials from this host's disk: an owned
     assert.deepEqual(owned.boxAlerts, []);
     assert.deepEqual(owned.trials.map((t: { box: string; owner: string; owned: boolean }) => [t.box, t.owner, t.owned]), [[box, "A11-813", true]]);
     assert.equal(owned.trialsUnread, null);
+    assert.deepEqual([owned.trials[0].idleSince, owned.trials[0].waiting, owned.trials[0].ask], [idle.idleSince, idle.waiting, "not told yet"]);
+    assert.equal(owned.trialIdleUnread, null);
+    answered = { unread: "the lease ledger is unreadable" };
+    assert.equal((await answerWith(hoursAgo(1))).trialIdleUnread, "the lease ledger is unreadable");
     const lapsed = (await answerWith(hoursAgo(5))).boxAlerts;
     assert.deepEqual(lapsed.map(({ box: name, condition, since }: Record<string, string>) => [name, condition, since]), [[box, "off-build", hoursAgo(9)]], "nobody has run a job for it in 2 h");
     writeFileSync(trialsPath, "{not json");

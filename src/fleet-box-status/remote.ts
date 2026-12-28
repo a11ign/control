@@ -36,7 +36,8 @@ import { OFF_BUILD_OVERDUE_MS, SINCE_RECORD_PATH, SWEEP_STALE_MS, nameOf, readSi
 import type { Overdue } from "../fleet-since.ts";
 import type { DriftField, ExpectedFleet } from "../fleet-pins.ts";
 import { ownerJobsHere, readTrialsHere } from "../fleet-trials-here.ts";
-import type { TrialStatus } from "../fleet-trials.ts";
+import type { TrialIdleRead, TrialStatus } from "../fleet-trials.ts";
+import { idleReadHere } from "../fleet-trial-waits/commands.ts";
 import type { JobStore } from "../fleet-jobs/store.ts";
 import { alertsIn, judgeControlMachine, readControlMachineCopies } from "../checkout-follow/alerts.ts";
 import type { ControlMachineCopies, CopyJudgement, CopyStatus } from "../checkout-follow/alerts.ts";
@@ -48,6 +49,8 @@ export type BoxStatus = {
   readAt: string; sweptAt: string; boxAlerts: BoxAlert[]; parked: ParkedBox[];
   /** Every recorded trial, and why the records could not be read (then none is excused). */
   trials: TrialStatus[]; trialsUnread: string | null;
+  /** Why which trial boxes are idle and who waits could not be told (A11-1092), or null. */
+  trialIdleUnread?: string | null;
   /** How each of control's own checkouts stands, listed or not. */
   copies: CopyStatus[];
 };
@@ -59,6 +62,7 @@ export type Reading = {
   parked: ParkedBox[];
   trials: TrialStatus[];
   trialsUnread: string | null;
+  trialIdleUnread?: string | null;
 };
 
 export type RemoteResult = { code: number; stdout: string; stderr: string };
@@ -106,14 +110,14 @@ const whyNoSweep = ([control]: CopyJudgement[]): string =>
 
 /** The answer for a reading taken at `now`, or the refusal naming why it cannot be trusted. PURE. */
 export function boxStatusOf(reading: Reading, now: Date, checks: Checks, copies: ControlMachineCopies): RemoteResult {
-  const { since, drift, parked, trials, trialsUnread } = reading;
+  const { since, drift, parked, trials, trialsUnread, trialIdleUnread = null } = reading;
   if (since.unread !== null || since.sweptAt === null) return refuse(`the box record could not be read: ${since.unread ?? "no sweep record"}`);
   const age = now.getTime() - Date.parse(since.sweptAt);
   const judged = judgeControlMachine(copies, { now, manifestUnread: drift.unreadable });
   if (age > SWEEP_STALE_MS) return refuse(`the box record is ${Math.floor(age / 3_600_000)} h old (swept ${since.sweptAt}): ${whyNoSweep(judged)}`);
   const stale = checksRefusal(checks, now);
   if (stale !== null) return refuse(stale);
-  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: [...alertsOf(reading, checks), ...alertsIn(judged)], parked, trials, trialsUnread,
+  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: [...alertsOf(reading, checks), ...alertsIn(judged)], parked, trials, trialsUnread, trialIdleUnread,
     copies: judged.map(({ status }) => status) };
   return { code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" };
 }
@@ -121,9 +125,9 @@ export function boxStatusOf(reading: Reading, now: Date, checks: Checks, copies:
 const NO_SWITCH: SwitchReport = { lines: [], states: [], table: null, ifIndexIsPort: null };
 
 /** The live reading: the workers' own answers and the sweep's record, and none of the reads this half does not use (link layer, MACs, switch). */
-export type LiveDeps = { sincePath?: string; trialsPath?: string; jobs?: JobStore; expected?: () => ExpectedFleet; workers?: typeof workersToRead; probe?: (worker: { name: string; url: string }) => Promise<WorkerProbe> };
+export type LiveDeps = { sincePath?: string; trialsPath?: string; jobs?: JobStore; expected?: () => ExpectedFleet; workers?: typeof workersToRead; probe?: (worker: { name: string; url: string }) => Promise<WorkerProbe>; trialIdle?: () => TrialIdleRead };
 
-export function readLive({ sincePath = SINCE_RECORD_PATH, trialsPath, jobs, expected, workers = workersToRead, probe }: LiveDeps = {}): Promise<Reading> {
+export function readLive({ sincePath = SINCE_RECORD_PATH, trialsPath, jobs, expected, workers = workersToRead, probe, trialIdle = idleReadHere }: LiveDeps = {}): Promise<Reading> {
   // This half runs ON the control plane, so the record is read from its file as the sweep reads it, not over ssh back to this host.
   return fleetStatus({
     workers,
@@ -135,6 +139,7 @@ export function readLive({ sincePath = SINCE_RECORD_PATH, trialsPath, jobs, expe
     switchRead: () => NO_SWITCH,
     trialsRead: () => readTrialsHere(trialsPath),
     ownerJobs: (owner) => ownerJobsHere(owner, jobs),
+    trialIdle: () => trialIdle(),
   });
 }
 

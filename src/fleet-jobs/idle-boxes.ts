@@ -40,7 +40,7 @@ const idleBoxes = (n: number): string => `${counted(n, "box is", "boxes are")} i
 const byNumber = (a: string, b: string): number => a.localeCompare(b, "en", { numeric: true });
 
 /** What keeps a box out of capture, or null when nothing does. */
-function unfitReason({ name, parked }: Box, { drifting, trials }: IdleInputs): string | null {
+function unfitReason({ name, parked }: Box, { drifting, trials }: IdleFleet): string | null {
   if (parked) return parkedWords(parked);
   if (drifting[name]) return drifting[name]!;
   const trial = trials.find((record) => record.box === name);
@@ -51,7 +51,7 @@ function unfitReason({ name, parked }: Box, { drifting, trials }: IdleInputs): s
  * Whether the service would give this job the box. No job is given a parked one, and a facts job is not held to the manifest. A trial job is held to its
  * release instead: its named boxes are its own, and a count or `ready` takes only a box the trial records say carries that code.
  */
-function wouldBeGiven(request: JobRequest, box: Box, inputs: IdleInputs): boolean {
+export function wouldBeGiven(request: JobRequest, box: IdleFleet["boxes"][number], inputs: IdleFleet): boolean {
   if (box.parked) return false;
   if (isFactsJob(request)) return true;
   const { trial, boxes } = request;

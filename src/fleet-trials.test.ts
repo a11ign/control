@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NO_TRIALS, TRIAL_MAX_MS, excuseTrials, withoutTrialDifferences, afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
-import type { OwnerJob, TrialReading, TrialRecord } from "./fleet-trials.ts";
+import type { OwnerJob, TrialIdle, TrialIdleRead, TrialReading, TrialRecord } from "./fleet-trials.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-19T12:00:00Z");
@@ -207,4 +207,43 @@ test("A11-835: the TRIAL line says when a trial is too old to excuse its box", (
   const lineAt = (ms: number) => trialLines(trialStatuses({ records: [record("w2", ago(ms))], jobsOf: () => [{ state: "running" }], now: NOW }), NOW)[0]!;
   assert.match(lineAt(TRIAL_MAX_MS), /^TRIAL w2: .*\(older than 48 h: its box counts as off the manifest\)$/);
   assert.doesNotMatch(lineAt(TRIAL_MAX_MS - 1), /older than/);
+});
+
+const idleOf = (over: Partial<TrialIdle> = {}): TrialIdleRead => ({ boxes: [{ box: "w2", holder: "A11-724", idleSince: ago(42 * 60_000), waiting: [], ask: "none", askReason: null, keptUntil: null, keptReason: null, ...over }] });
+const idleStatus = (idle: TrialIdleRead | null) => trialStatuses({ records: [record("w2", ago(HOUR))], jobsOf: () => [{ state: "running" }], now: NOW, idle });
+const idleLine = (over: Partial<TrialIdle>): string => trialLines(idleStatus(idleOf(over)), NOW)[0]!.split("; ").slice(1).join("; ");
+
+test("A11-1092: an idle trial box's line says how long, who waits and how the question to its holder stands", () => {
+  const waiting = ["A11-1046"];
+  assert.equal(idleLine({}), "idle 42 min");
+  assert.equal(idleLine({ waiting }), "idle 42 min; A11-1046 waits for a box");
+  assert.equal(idleLine({ waiting: ["A11-1046", "A11-1047"], ask: "not told yet" }), "idle 42 min; A11-1046, A11-1047 wait for a box; A11-724 not told yet");
+  assert.equal(idleLine({ waiting, ask: "told 2026-12-19T11:55:00.000Z" }),
+    "idle 42 min; A11-1046 waits for a box; A11-724 told 11:55Z, its trial here may be ended from 12:05Z unless it submits a job or keeps the box");
+  assert.equal(idleLine({ ask: "ending" }), "idle 42 min; its trial here is being ended");
+  assert.equal(idleLine({ ask: "could not be ended", askReason: "the read-back failed" }), "idle 42 min; its trial here could not be ended: the read-back failed");
+  assert.equal(idleLine({ keptUntil: "2026-12-19T14:30:00.000Z", keptReason: "one more run" }), "idle 42 min; kept by A11-724 until 14:30Z: one more run");
+  const [status] = idleStatus(idleOf({ waiting, ask: "not told yet" }));
+  assert.deepEqual([status!.idleSince, status!.waiting, status!.ask, status!.keptUntil, status!.keptReason], [ago(42 * 60_000), waiting, "not told yet", null, null]);
+});
+
+test("A11-1092: a box in use, one not answered about, another holder's answer or none at all adds nothing to the line", () => {
+  const plain = trialLines(idleStatus(null), NOW)[0]!;
+  assert.doesNotMatch(plain, /idle/);
+  for (const idle of [idleOf({ idleSince: null }), { boxes: [] }, { unread: "x" }, { boxes: [{ ...(idleOf() as Extract<TrialIdleRead, { boxes: unknown }>).boxes[0]!, holder: "A11-9" }] }]) {
+    assert.equal(trialLines(idleStatus(idle), NOW)[0], plain);
+  }
+  assert.equal("idleSince" in idleStatus(null)[0]!, false);
+});
+
+test("A11-1092: an orphaned trial's line says it too", () => {
+  const [line] = trialLines(trialStatuses({ records: [record("w2", ago(30 * HOUR))], jobsOf: () => [], now: NOW, idle: idleOf({ waiting: ["A11-1046"] }) }), NOW);
+  assert.match(line!, /^TRIAL ORPHANED w2: .*fleet:deploy; idle 42 min; A11-1046 waits for a box$/);
+});
+
+test("A11-1092: each box's line takes that box's answer, not another of the same holder", () => {
+  const box = (name: string, minutes: number) => ({ box: name, holder: "A11-724", idleSince: ago(minutes * 60_000), waiting: [], ask: "none", askReason: null, keptUntil: null, keptReason: null });
+  const lines = trialLines(trialStatuses({ records: [record("w2", ago(HOUR)), record("w3", ago(HOUR))], jobsOf: () => [{ state: "running" }], now: NOW, idle: { boxes: [box("w3", 7), box("w2", 42)] } }), NOW);
+  assert.match(lines[0]!, /w2: .*; idle 42 min$/);
+  assert.match(lines[1]!, /w3: .*; idle 7 min$/);
 });

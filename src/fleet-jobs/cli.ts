@@ -15,6 +15,10 @@
  *     fleet lease list [--json]
  *     fleet facts submit --boxes <N>|all|<name,name> --label <ticket key>
  *     fleet facts show [--json] [--boxes <name,name>]
+ *     fleet trial wait --label <ticket key> --boxes <N>|--box <name,name>|--stop [--json]    (A11-1092: who waits for a box; the asks nobody was told)
+ *     fleet trial told <ask id> [--json]
+ *     fleet trial keep <box> --label <holder> --for <time> --reason "<why>" [--json]
+ *     fleet trial idle [--json]    (read-only: the idle trial boxes, who waits, each ask and the history)
  *     fleet status [--json]    (read-only: the boxes over a threshold in the control plane's box record, as `boxAlerts`; A11-784)
  *
  * This is the thin local side. Every call runs `remote.ts` on the control plane, from the service's own checkout, over the SSH route every control
@@ -38,6 +42,7 @@ import { exitWhenFlushed } from "./exit.ts";
 import { parsePages } from "./pages.ts";
 import { parseTrialNvda, parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
+import { trialClient } from "../fleet-trial-waits/client.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { statusCommand } from "../fleet-box-status/command.ts";
 import { controlPlaneTransport, controlPlaneTransportFor, loadFleetEnv, parseFleetEnv } from "./route.ts";
@@ -526,6 +531,7 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
     if (group === "capture" && sub === "submit") return await submitJob(rest, deps);
     if (group === "job") return await job(sub, rest, deps);
     if (group === "lease" && sub === "list") return listLeases(rest, deps);
+    if (group === "trial") return trialClient(sub, rest, { call: (args) => call(deps.transport, args), out: deps.out, err: deps.err, now: deps.now });
     if (group === "status") {
       const transport = deps.boxStatusTransport ?? boxStatusControlPlaneTransport;
       return statusCommand(sub === undefined ? [] : [sub, ...rest], { call: () => call(transport, [], { timeoutMs: STATUS_CALL_TIMEOUT_MS }), out: deps.out, err: deps.err });
@@ -538,7 +544,7 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
     deps.err(`${(error as Error).message}\n`);
     return EXIT.USAGE;
   }
-  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ... | fleet status [--json]  (see the header of src/fleet-jobs/cli.ts)\n");
+  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ... | fleet trial wait|told|keep|idle ... | fleet status [--json]  (see the header of src/fleet-jobs/cli.ts)\n");
   return EXIT.USAGE;
 }
 
