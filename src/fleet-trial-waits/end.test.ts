@@ -358,8 +358,8 @@ test("the figures count a ticket with no free box at all, and no longer count on
   const t = rig({ boxes: ["w2"] });
   t.job(named("w2"));
   t.wait("A11-1046");
-  assert.equal(trialFigures(t.deps)!.waiting, 1);
+  assert.equal(trialFigures({ ...t.deps, now: t.now })!.waiting, 1);
   t.tick(6 * MIN);
-  assert.equal(trialFigures(t.deps)!.waiting, 0);
+  assert.equal(trialFigures({ ...t.deps, now: t.now })!.waiting, 0);
   t.done();
 });
