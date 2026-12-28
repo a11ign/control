@@ -1,6 +1,6 @@
-# A11-1094, step 2 of 2: deploys of different boxes run side by side
+# A11-1094, step 1 of 2: every reader and shared record copes with several deploys
 
-A deploy that names its boxes leases them and has a unit of its own; a run over the whole fleet still runs alone.
+Nothing runs side by side yet. The fleet lock holds one claim per run, `trials.json` is written only over the text that was read, auto-off and the checkout follow count a box deploy's unit, and `--record-put-back` finds a run by its boxes.
 
 Acceptance:
 
@@ -8,4 +8,4 @@ Acceptance:
 pnpm run check --changed
 ```
 
-**What the block shows:** the gated run and the unit's start for real, over a control machine in a temporary folder (real `sh`, `flock`, `git`, fleet lock, lease ledger and trial file; stand-ins for the host's service commands): two deploys of different boxes both start; two that share a box do not; a whole-fleet run is refused beside them and they beside it; `--wait` starts on release and leaves nothing at its deadline; the checkout is not moved under a running play in a file that play reads; a second ticket is refused our NVDA. No box is touched.
+**What the block shows:** over the real lock step, `flock` and trials file in temporary folders, with stand-ins for `systemctl` and `ssh`: two claims for separate boxes each end only their own; two writers of the trial records both keep their change; `--record-put-back --limit` finds its own run; auto-off counts a box deploy's unit. No box is touched.
