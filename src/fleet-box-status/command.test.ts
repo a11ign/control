@@ -117,3 +117,13 @@ test("A11-839: the table prints one line per copy, with its commit and what is w
   assert.deepEqual(lines({ failure, behindSince: DAY_BEFORE }).slice(0, 2),
     [`${CLI}  off-build  48 h  since ${DAY_BEFORE}`, `copy ${CLI} at b88c94937: play failed: the heartbeat is old; behind main since ${DAY_BEFORE}`]);
 });
+
+test("A11-1092: the table says of an idle trial what the control plane sent, says when it could not tell, and reads an older control plane that sends neither", () => {
+  const trial = { box: "a11y-worker-10", owner: "A11-1050", release: "r@1.0.0", startedAt: "2026-12-21T01:00:00.000Z", owned: true, unownedSince: null, lastSeen: null, orphaned: false };
+  const idle = { idleSince: "2026-12-21T01:18:00.000Z", waiting: ["A11-1046"], ask: "not told yet", askReason: null, keptUntil: null, keptReason: null };
+  const table = (answer: object): string[] => run([], ok({ ...ANSWER, ...answer })).out.split("\n").filter((line) => line.startsWith("TRIAL"));
+  const line = "TRIAL a11y-worker-10: r@1.0.0 for A11-1050 since 2026-12-21T01:00:00.000Z";
+  assert.deepEqual(table({ trials: [{ ...trial, ...idle }], trialIdleUnread: null }), [`${line}; idle 42 min; A11-1046 waits for a box; A11-1050 not told yet`]);
+  assert.deepEqual(table({ trials: [trial] }), [line]);
+  assert.deepEqual(table({ trials: [trial], trialIdleUnread: "no job store" }), [line, "TRIAL idle boxes and waits unread: no job store"]);
+});

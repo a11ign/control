@@ -156,6 +156,39 @@ pnpm run fleet:deploy -- --allow-protocol-change
 - **A trial may carry an NVDA version, by `--trial-nvda` only (A11-813).** `fleet:deploy --trial ... --trial-nvda=<version>` runs the role's `nvda.yml` with that version in place of the manifest's before the worker restarts: it installs that NVDA beside the old one, which stays, so a put-back downloads nothing. It refuses a candidate whose guidepup brings another NVDA. A job with `--trial-nvda` accepts a box whose only differences from the manifest are the worker code and NVDA, and only when the box's own `/health` names that NVDA; `trial` then also carries `nvda`. Without the flag nothing changes.
 - **A job without `--trial` is given no box with a trial record (A11-983).** The job service reads the records itself, so this does not wait for the hourly drift check: a count or `ready` job leaves the box out, a job that names it fails with `<box> is on <owner>'s trial of <release> since <time>; put it back with pnpm run fleet:deploy` (while the deploy's lease is held it waits, `queued`), and a running job leaves a box that has gained a record. Records that cannot be read keep a job queued. A facts job reads the box as before. The hourly drift check and `fleet:status` still report a trial box as off the manifest.
 
+#### Keeping a trial box you are not using
+
+A ticket that holds a box on its trial and has no job for it may be asked to give it up, when another ticket waits for a box (A11-1092). The message names the box, how long it has been idle and who waits, for example:
+
+```
+a11y-worker-10, on your trial (A11-1050), has been idle since 2026-12-28T14:30:00.000Z (42 min), and A11-1046 waits for a box. If within 10 minutes of this message you submit no job for the box and do not keep it, your trial on it may be ended and the box put back to production. To keep it: fleet trial keep a11y-worker-10 --label A11-1050 --for 1h --reason "<why you need it>"
+```
+
+There are two ways to answer, and either one keeps the box:
+
+```bash
+fleet capture submit --pages pages.json --boxes a11y-worker-10 --label A11-1050 --trial nvda-worker@<version>   # a job for the box
+fleet trial keep a11y-worker-10 --label A11-1050 --for 2h --reason "a second pass after the report"            # or say why, and for how long
+```
+
+- **A job for the box** is one that names it, or a queued job of yours that would be given it: a `--trial` job of the same release that asks for a count or `ready`. A job for another box does not answer.
+- **`keep` needs `--reason` (one line, at most 200 characters) and `--for`, at most 8 hours.** Keep the box again as often as you need it. When the time has passed and the box is still idle and wanted, you are asked again and have 10 new minutes. Only the ticket in the box's trial record may keep it.
+- **The 10 minutes start when you were told,** not when the question was opened: a message that was not delivered costs no box. After them the trial on that one box may be ended by the ordinary way back to production (`fleet:deploy` without `--trial`), one box at a time. Until the program that does so is installed (step 2 of A11-1092), nothing is ended.
+- **A box is never asked for while** a capture runs on it, a queued job names it, or a `capture` or `maintain` lease holds it. Free boxes are counted first, and only as many idle boxes are asked for as the waiting tickets lack.
+- **To give a box back early** do not wait to be asked: `pnpm run fleet:deploy -- --limit=a11y-worker-10 --allow-protocol-change`.
+
+**What a wait is.** A ticket that needs a box and finds none free says so, and says it again while it waits: a wait that is not refreshed for 5 minutes lapses. The board does this for a run that waits for boxes (its half is a change of its own, and until it is live no wait is registered unless a ticket types one, so nobody is asked). `fleet status` and `pnpm run fleet:status` add to each idle trial box's `TRIAL` line how long it has been idle, who waits, and how the question to its holder stands; `--json` carries `idleSince`, `waiting`, `ask` (`none`, `not told yet`, `told <time>`, `ending`, `could not be ended`), `keptUntil` and `keptReason`.
+
+```bash
+fleet trial wait --label A11-1046 --boxes 1          # or --box a11y-worker-4,a11y-worker-5; answers the free boxes and each question nobody was told yet
+fleet trial wait --label A11-1046 --stop             # the wait is over
+fleet trial told ta-1a2b3c4d                         # whoever delivered a question: its 10 minutes start now
+fleet trial keep a11y-worker-10 --label A11-1050 --for 1h --reason "<why>"
+fleet trial idle                                     # read only: the idle trial boxes, who waits, each question and the history of 30 days
+```
+
+Each takes `--json`. The record is `/var/lib/a11y-fleet-trials/waits.json` on the control plane. When it, or the trials, leases, jobs, inventory, drift or sweep records cannot be read, nobody is asked and nothing is ended, and `fleet trial idle` says which.
+
 ### Scheduled work takes leases too (A11-244)
 
 Three things act on boxes on a timer, from the control plane. Each takes the same ledger, so none lands in the middle of a capture and none reboots or reconfigures a leased box. A trial deploy takes it too (above).
