@@ -7,7 +7,7 @@ import { type Exec, exec } from "./exec.ts";
 import { git, inTmp, repository, write } from "./fixtures.ts";
 import { planSteps, type Request } from "./plan.ts";
 import { runSteps, type StepResult } from "./run.ts";
-import { changesSinceMain, selectTests } from "./select.ts";
+import { changesSinceMain, selectTests, type Selection } from "./select.ts";
 
 const FILES = {
   "src/a.ts": "export const a = 1;\n",
@@ -22,8 +22,8 @@ const FILES = {
   "src/names-cli.test.ts": 'spawn("cli.ts");\n',
 };
 
-function selected(change: (checkout: string) => void): { changedTests: string[]; related: string[] } {
-  let selection = { changedTests: [] as string[], related: [] as string[] };
+function selected(change: (checkout: string) => void): Selection {
+  let selection = { changedTests: [] as string[], related: [] as string[], changedFixtures: [] as string[] };
   inTmp((checkout) => {
     repository(checkout, FILES);
     git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
@@ -43,7 +43,7 @@ test("a changed test file is run first, committed or not", () => {
 });
 
 test("a changed module is handed to --related", () => {
-  assert.deepEqual(selected((checkout) => write(checkout, { "src/a.ts": "export const a = 2;\n" })), { changedTests: [], related: ["src/a.test.ts", "src/a.ts", "src/slow.test.ts"] });
+  assert.deepEqual(selected((checkout) => write(checkout, { "src/a.ts": "export const a = 2;\n" })), { changedTests: [], related: ["src/a.test.ts", "src/a.ts", "src/slow.test.ts"], changedFixtures: [] });
 }); // both tests name `a.ts`, so they are handed over with it
 
 test("a changed playbook reaches the test that names it, and not one that names a longer name or only lists", () => {
@@ -53,22 +53,24 @@ test("a changed playbook reaches the test that names it, and not one that names 
 test("an added and a deleted file reach the tests that list a directory", () => {
   assert.deepEqual(selected((checkout) => write(checkout, { "ansible/files/new.ps1": "new\n" })).related, ["src/walk.test.ts"]);
   assert.deepEqual(selected((checkout) => rmSync(join(checkout, "ansible/files/old.ps1"))).related, ["src/walk.test.ts"]);
-  assert.deepEqual(selected((checkout) => rmSync(join(checkout, "src/a.test.ts"))), { changedTests: [], related: ["src/walk.test.ts"] });
+  assert.deepEqual(selected((checkout) => rmSync(join(checkout, "src/a.test.ts"))), { changedTests: [], related: ["src/walk.test.ts"], changedFixtures: [] });
 });
 
 test("a file the core is never laid with reaches nothing", () => {
-  assert.deepEqual(selected((checkout) => write(checkout, { "scripts/cli.ts": "two\n" })), { changedTests: [], related: [] });
+  assert.deepEqual(selected((checkout) => write(checkout, { "scripts/cli.ts": "two\n" })), { changedTests: [], related: [], changedFixtures: [] });
 });
 
 interface Ran {
   results: StepResult[];
   commands: string[];
+  said: string[];
 }
 
 /** `reached` is what the stand-in `rstest list` answers. */
 function ran(request: Request, change: Record<string, string>, reached: string[] | "fails" = [], env: NodeJS.ProcessEnv = {}): Ran {
   const commands: string[] = [];
   let results: StepResult[] = [];
+  const said: string[] = [];
   inTmp((checkout) => {
     repository(checkout, FILES);
     git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
@@ -82,9 +84,9 @@ function ran(request: Request, change: Record<string, string>, reached: string[]
       const listed = listing && reached !== "fails" ? reached.map((file) => (file.startsWith("..") ? file : `\x1b[90mpackages/control/\x1b[39m${file}`)) : [];
       return { ok: true, output: listed.join("\n") };
     };
-    results = runSteps(planSteps(request, { checkout, core: "/core", run, slow: { "src/slow.test.ts": 700 }, env }), () => {}, () => 0);
+    results = runSteps(planSteps(request, { checkout, core: "/core", run, slow: { "src/slow.test.ts": 700 }, env }), (line) => said.push(line), () => 0);
   });
-  return { results, commands };
+  return { results, commands, said };
 }
 
 const QUICK = 5;
@@ -97,6 +99,13 @@ test("`--changed` runs the quick part, then the changed test files, then what th
     "rstest run --include src/walk.test.ts",
   ]);
   assert.match(results.at(-1)!.notes![0], /^NOT RUN \(slow, 700 s\): src\/slow\.test\.ts\. To run it: cd \/core && pnpm exec rstest run .*--include packages\/control\/src\/slow\.test\.ts$/);
+});
+
+test("a changed fixture runs the slow test in its own folder, and a fixture elsewhere does not", () => {
+  const beside = ran({ changed: true }, { "src/slow.fixture.ts": "2\n" }, ["src/slow.test.ts"]);
+  assert.equal(beside.commands.at(-1), "rstest run --include src/slow.test.ts");
+  const elsewhere = ran({ changed: true }, { "src/other/slow.fixture.ts": "2\n" }, ["src/slow.test.ts"]);
+  assert.match(elsewhere.results.at(-1)!.notes![0], /^NOT RUN/);
 });
 
 test("a changed slow test file is run", () => {
@@ -159,5 +168,6 @@ test("a list that fails fails the stage, and only test files of the package are 
   const read = ran({ changed: true }, change, ["src/walk.test.ts", "src/note.md", "../outside/x.test.ts"]);
   assert.equal(read.commands.at(-1), "rstest run --include src/walk.test.ts");
   const failed = ran({ changed: true }, change, "fails");
+  assert.ok(failed.said.some((line) => line.startsWith("could not list the tests the change reaches:\n")), failed.said.join("\n"));
   assert.deepEqual(failed.results.at(-1)!.passed, false);
 });

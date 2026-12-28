@@ -1,6 +1,6 @@
 /**
  * Stand-ins for the Windows modules a play uses, for the tests that run a play's real PowerShell on this machine: `win_powershell` runs the task's own
- * script under `pwsh`. The hooks on `Stop-Process` and on the look for held files are `own-nvda-play.test.ts`'s; a test that sets none meets none.
+ * script under `pwsh`. The hooks on `Stop-Process` and on the look for held files are `own-nvda-play/`'s; a test that sets none meets none.
  */
 export const WIN_POWERSHELL_STUB = `from ansible.module_utils.basic import AnsibleModule
 import json, os, subprocess

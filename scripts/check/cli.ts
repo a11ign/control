@@ -4,7 +4,8 @@
  *   pnpm run check                  everything, the changed test files first
  *   pnpm run check --changed        types, lint, layout and the root's tests, then the package tests the change reaches
  *   pnpm run check --part=quick     one part, as CI's `checks` job runs it
- *   pnpm run check --part=suite     the package's tests, as CI's `suite` job runs them
+ *   pnpm run check --part=suite     the package's tests in one run
+ *   pnpm run check --part=suite --shard=<i>/<n>   share <i> of <n> of their files, as each of CI's `suite` jobs runs one
  */
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,10 +13,11 @@ import { CORE_REMOTE, keptRoot, prepareCore } from "./core.ts";
 import { exec } from "./exec.ts";
 import { planSteps, type Request } from "./plan.ts";
 import { exitCode, runSteps, summary } from "./run.ts";
+import { parseShard } from "./shard.ts";
 import { SLOW_TESTS } from "./slow-tests.ts";
 import { PARTS, type Part } from "./stages.ts";
 
-const USAGE = `usage: pnpm run check [--changed | --part=${PARTS.join("|")}]`;
+const USAGE = `usage: pnpm run check [--changed | --part=${PARTS.join("|")} [--shard=<i>/<n> with --part=suite]]`;
 
 export function parseArgs(args: readonly string[]): Request {
   const request: Request = { changed: false };
@@ -23,10 +25,12 @@ export function parseArgs(args: readonly string[]): Request {
     const part = PARTS.find((name: Part) => arg === `--part=${name}`);
     if (arg === "--changed") request.changed = true;
     else if (part) request.part = part;
+    else if (arg.startsWith("--shard=")) request.shard = parseShard(arg.slice("--shard=".length));
     // pnpm passes a bare `--` through to the script.
     else if (arg !== "--") throw new Error(`unknown argument "${arg}"\n${USAGE}`);
   }
   if (request.changed && request.part) throw new Error(`--changed and --part do not go together\n${USAGE}`);
+  if (request.shard && request.part !== "suite") throw new Error(`--shard goes with --part=suite only\n${USAGE}`);
   return request;
 }
 
