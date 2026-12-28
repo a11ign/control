@@ -88,12 +88,15 @@ test("an extra command in a check job fails", () => {
 
 const SUITE_STEP = "      - run: pnpm run check --part=suite --shard=${{ matrix.shard }}/${{ strategy.job-total }}\n";
 
+/** The matrix's list as `ci.yml` writes it: the one place the count is, so this test holds for any. */
+const SHARD_LIST = /shard: \[[\d, ]+\]/.exec(ci)?.[0] ?? "no shard list";
+
 test("the shards are 1 to n, each run once and none cancelled, and only the suite has them", () => {
   const strategy = /suite: the job sets `strategy`/;
-  assert.match(violations(altered("shard: [1, 2, 3]", "shard: [1, 3]"))[0], strategy);
-  assert.match(violations(altered("shard: [1, 2, 3]", "shard: []"))[0], strategy);
+  assert.match(violations(altered(SHARD_LIST, "shard: [1, 3]"))[0], strategy);
+  assert.match(violations(altered(SHARD_LIST, "shard: []"))[0], strategy);
   assert.match(violations(altered("      fail-fast: false\n", ""))[0], strategy);
-  assert.match(violations(altered("shard: [1, 2, 3]\n", "shard: [1, 2, 3]\n        node: [22, 24]\n"))[0], strategy);
+  assert.match(violations(altered(`${SHARD_LIST}\n`, `${SHARD_LIST}\n        node: [22, 24]\n`))[0], strategy);
   assert.match(violations(altered("  checks:\n", "  checks:\n    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1]\n"))[0], /checks: the job sets `strategy`/);
   assert.match(violations(altered("${{ strategy.job-total }}", "3"))[0], /suite: runs `.*--shard=.*\/3`, which the check does not/);
   assert.match(violations(altered(SHARD, ""))[0], /suite: runs `pnpm run check --part=suite`, which the check does not/);
