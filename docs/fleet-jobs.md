@@ -311,7 +311,7 @@ cat ~/.local/state/a11ign/fleet-figures.json                        # the last a
 | `a11y_fleet_captures_last_hour{reader,outcome}` | captures `done` and `failed`, by reader (`guidepup` or `own`) |
 | `a11y_fleet_capture_seconds_last_hour{reader,stat}` | `median` and `p90` of the captures that ended well; absent when there were none |
 | `a11y_fleet_box_silent_seconds{box}` | time since the last answer, only for a box that should be on |
-| `a11y_fleet_box_memory_free_bytes{box}` | memory the box had free at its last answer (A11-1095); absent for a parked box and for one whose last answer was 2 minutes or more before the idle power-off's last tick. A power-off that stops ticking leaves the last numbers for up to 15 minutes, as for the silent time |
+| `a11y_fleet_box_memory_free_bytes{box}` | memory the box had free at its last answer (A11-1095); absent for a parked box, for one the idle power-off switched off and no lease holds, and for one whose last answer was 2 minutes or more before the idle power-off's last tick. A power-off that stops ticking leaves the last numbers for up to 15 minutes, as for the silent time |
 | `a11y_fleet_idle_boxes_while_jobs_wait`, `a11y_fleet_idle_while_jobs_wait_seconds` | boxes `idle` while a job waits, and for how long without a break (a gap of more than 5 minutes in the readings starts it again) |
 | `a11y_fleet_error_lines_waiting`, `a11y_fleet_error_lines_lost_total` | error lines kept for a later send, and lines dropped because the kept ones passed 5000 lines or 1 MB |
 | `a11y_fleet_service_up`, `a11y_fleet_source_read{source}` | the job service's heartbeat is under 30 s old; each record the figures were made from was read |

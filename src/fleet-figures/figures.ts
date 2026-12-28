@@ -100,11 +100,11 @@ function silentSeconds({ inventory, ledger, offBoxes, watch }: Inputs): Sample[]
 }
 
 /** Free memory as each box last told it, as of the watch's own time. A parked, switched-off or silent box has no figure. */
-function freeMemory({ inventory, watch }: Inputs): Sample[] {
-  if (!inventory || !watch) return [];
+function freeMemory({ inventory, ledger, offBoxes, watch }: Inputs): Sample[] {
+  if (!inventory || !ledger || !watch) return [];
   return inventory.flatMap((box) => {
     const record = watch.boxes[box.name];
-    if (box.parked || typeof record?.freeMemoryMb !== "number" || record.answeredAt === null || watch.at - record.answeredAt >= MEMORY_FRESH_MS) return [];
+    if (shouldBeOn(box, booksBox(ledger, box.name), offBoxes) !== true || typeof record?.freeMemoryMb !== "number" || record.answeredAt === null || watch.at - record.answeredAt >= MEMORY_FRESH_MS) return [];
     return [sample("box_memory_free_bytes", record.freeMemoryMb * MB, { box: box.name })];
   });
 }

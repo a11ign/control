@@ -310,13 +310,25 @@ test("A11-1095: the program goes with a low-memory line, and other errors get no
   assert.deepEqual(told.sort(), [["memory-low", false, "msedge.exe", 1345], ["reader-restarted", true, undefined, undefined]]);
 });
 
+test("A11-1095: a box the power-off switched off has no free-memory figure, however fresh its answer, unless a lease holds it", () => {
+  const f = known();
+  const free = quiet(f.now, 0, { freeMemoryMb: 1 });
+  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { off: free, held: free, idle: free } });
+  const boxes = () => figures(f).filter((s) => s.name === "a11y_fleet_box_memory_free_bytes").map((s) => s.labels.box);
+  assert.deepEqual(boxes(), ["held", "idle"]);
+  f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: { off: f.now, held: f.now } });
+  assert.deepEqual(boxes(), ["held", "idle"], "a leased box is on");
+  rmSync(join(f.dir, "control", "runs", "fleet-auto-off-state.json"));
+  assert.deepEqual(boxes(), ["held"], "with the power-off's state unread, only a lease says a box is on");
+});
+
 test("A11-1095: free memory is sent in bytes for a box that answered in the last 2 minutes and is not parked", () => {
   const f = known();
   const { now } = f;
   const free = (ago: number, mb: number | null = 100) => quiet(now, ago, { freeMemoryMb: mb });
   f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: {
     cap: free(0, 2), held: free(2 * MINUTE - 1), gone: free(2 * MINUTE), parked: free(0), idle: free(0, null), shared: quiet(now, 0),
-    off: { ...free(0), answeredAt: null } } });
+    off: free(0), swept: { ...free(0), answeredAt: null } } });
   assert.deepEqual(lines(figures(f), "box_memory_free_bytes"), [`cap=${2 * 1024 * 1024}`, `held=${100 * 1024 * 1024}`]);
   assert.deepEqual(lines(figures(f, { inventory: () => { throw new Error("x"); } }), "box_memory_free_bytes"), []);
 });
