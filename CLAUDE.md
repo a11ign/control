@@ -9,6 +9,8 @@ It is what CI runs (`ci.yml` calls the same script), laid into the core at `CORE
 
 `--changed` runs types and lint over the whole package, the root's tests, every changed test file first, then the tests that import a changed module or name a changed file, and, when a file that is not `.ts` changed or any file was added or deleted, the tests that list a directory. **It does not run** the other tests, nor a slow test file (`scripts/check/slow-tests.ts`) that the change only reaches (unless it edits a `*.fixture.ts` in that test's folder): that one is printed as `NOT RUN`, with its command. A test that scans the sources is not run when a `.ts` file was only edited, and it cannot see what a moved layer (`deploy-pins.json`) or `CORE_REF` changes, so run everything after moving either.
 
+CI runs the package's tests in shards, one runner each. `pnpm run check --part=suite --shard=<i>/<n>` runs one of them (the matrix of `suite` in `ci.yml` holds `n`), and a new test file that takes over 35 s in CI goes in `scripts/check/slow-tests.ts`, whose seconds share the files out.
+
 **Never judge a test by `node --test`.** CI's runner is rstest, where `node:test` is `@a11ign/toolchain`'s shim: `t.mock`, `t.after` and `t.test` are not there. Lint refuses what the shim lacks, and the changed test files run on the same runner as CI.
 
 ## Working on a Mac (the usual case)
