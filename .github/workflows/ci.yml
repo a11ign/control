@@ -51,6 +51,8 @@ jobs:
   # `suite` is the heavy one and stays off a draft: `gate` then reads it as skipped and is red, never a pass for tests that did not run, and `ready_for_review` above runs it.
   # IT RUNS IN SHARDS (A11-1085), one runner each: `scripts/check/shard.ts` says which files each takes and fails one that ran no test. The matrix is the only place the
   # count is written, and `needs.suite.result` is `success` only when every shard's is. `fail-fast: false`, so one red shard does not cancel what the others would have said.
+  # THREE, AS MEASURED (2026-12-28): as one job the suite took 14 m 40 s. With four shards it ended 5 m 40 s after the first one started (run 52247592240), inside the 8 minutes
+  # asked for with room to spare, so a fourth runner on every run buys little: it goes back to four if three take over 6 m 30 s.
   checks:
     runs-on: ubuntu-latest
     steps:
@@ -74,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       # pnpm/action-setup reads the version out of `packageManager`, and comes before setup-node because `cache: pnpm` shells out to it.
