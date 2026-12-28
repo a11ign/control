@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finishRun, followUnit, refuseRunningPlay, runBehindTheGates, startPlaybookUnit, type FollowOutcome } from "./fleet-playbook.ts";
-import { followVerdict, isInProgress, parseUnitState } from "./fleet-play-unit.ts";
+import { deployDescription, followVerdict, isInProgress, parseDeployDescription, parseUnitState } from "./fleet-play-unit.ts";
 import { driftFrom } from "./fleet-jobs/drift.ts";
 
 const UNIT = "a11y-fleet-deploy";
@@ -83,7 +83,7 @@ function plane() {
 async function start(ssh: (command: string) => string) {
   const shortened: string[] = [];
   const result = await observed(() => startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-8", serialFlag: undefined,
-    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000 },
+    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z" },
   { ssh, takeLock: () => {}, declaredCore: () => "7".repeat(40), endLock: (chosen) => { shortened.push(chosen); }, exit }));
   return { ...result, shortened };
 }
@@ -206,13 +206,15 @@ async function follow(readings: string[], journal = "TASK [Reboot]\n") {
   return outcome!;
 }
 
+const STARTED = "2026-12-28T00:00:00.000Z";
+const noWait = async () => {};
 const RECAP = "PLAY RECAP *********\na11y-worker-6 : ok=12 changed=3 unreachable=0 failed=0\n";
 
 /** `finishRun` with the trial file as the control plane holds it, returning what it wrote there too. */
 async function finish(outcome: FollowOutcome, records = "") {
   const written: string[] = [];
-  const result = await observed(() => finishRun({ chosen: "deploy.yml", outcome, limitFlag: "a11y-worker-6", trial: null },
-    { exit, ssh: (command) => { if (command.startsWith("if ")) return records; written.push(command); return ""; } }));
+  const result = await observed(() => finishRun({ chosen: "deploy.yml", outcome, limitFlag: "a11y-worker-6", trial: null, startedAt: STARTED },
+    { exit, wait: noWait, ssh: (command) => { if (command.startsWith("if ")) return records; written.push(command); return ""; } }));
   return { ...result, written };
 }
 
@@ -247,7 +249,7 @@ test("A11-901: a run replaced after an unread first reading is still seen as rep
 });
 
 test("A11-901: an interrupted run is said before the trial file is asked for, so a control plane that stopped answering cannot hide it", async () => {
-  const result = await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: null, replaced: false, log: "" }, limitFlag: undefined, trial: null },
+  const result = await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: null, replaced: false, log: "" }, limitFlag: undefined, trial: null, startedAt: STARTED },
     { exit, ssh: () => { process.stdout.write("<asked>"); return ""; } }));
   assert.ok(result.out.indexOf("INTERRUPTED") >= 0 && result.out.indexOf("INTERRUPTED") < result.out.indexOf("<asked>"), result.out);
   assert.equal(result.status, 7);
@@ -302,7 +304,7 @@ test("A11-901: an interrupted trial exits 7, not the partial trial's 6", async (
   const log = `${RECAP}a11y-worker-8 : ok=2 changed=0 unreachable=0 failed=1\n`;
   const trial = { staged: { package: "@a11ign/nvda-worker", version: "0.19.0", code: "d1c98aa032198754", core: "7".repeat(40) }, owner: "A11-732" };
   const end = (status: number | null) => observed(() => finishRun({ chosen: "deploy.yml", outcome: { status, replaced: false, log },
-    limitFlag: "a11y-worker-6,a11y-worker-8", trial }, { exit, ssh: () => "" }));
+    limitFlag: "a11y-worker-6,a11y-worker-8", trial, startedAt: STARTED }, { exit, ssh: () => "" }));
   assert.equal((await end(2)).status, 6, "the positive control: this trial is partial");
   assert.equal((await end(null)).status, 7);
 });
@@ -338,7 +340,7 @@ async function putBack({ log = PUT_BACK, records = "", after = driftRecord("2999
       { encoding: "utf8", stdio: "pipe", env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
   };
   try {
-    const result = await observed(() => finishRun({ chosen, outcome: { status, replaced: false, log }, limitFlag: "a11y-worker-14", trial }, { exit, ssh }));
+    const result = await observed(() => finishRun({ chosen, outcome: { status, replaced: false, log }, limitFlag: "a11y-worker-14", trial, startedAt: STARTED }, { exit, ssh }));
     return { ...result, asked, before, record: readFileSync(record, "utf8") };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
@@ -460,4 +462,183 @@ test("A11-901: the in-progress rule and the verdict table", () => {
   assert.deepEqual(followVerdict(FIRST, parseUnitState("")), { kind: "follow" }, "an unread reading decides nothing");
   assert.deepEqual(followVerdict(FIRST, parseUnitState(STOPPING)), { kind: "follow" });
   assert.deepEqual(followVerdict(FIRST, parseUnitState(ENDED)), { kind: "finished", status: 0 });
+});
+
+// ---- a dropped ssh (A11-1072) -------------------------------------------------------------------------------
+
+const KEY_PATH = "/root/.ssh/a11y_pve_key";
+/** What `execFileSync` throws when ssh loses the connection: the message holds the command line, the key's path with it. */
+const dropped = () => Object.assign(new Error(`Command failed: ssh -i ${KEY_PATH} root@plane`),
+  { status: 255, stderr: "Connection closed by 192.0.2.1 port 22\n" });
+
+const isJournal = (command: string) => command.startsWith("journalctl");
+
+/** `followUnit` with one reading per poll, where `drop` says which asks (counted per kind, from 1) lose the connection. */
+async function droppedFollow(drop: (kind: "state" | "journal", ask: number) => boolean) {
+  const queue = [RUNNING, RUNNING, ENDED];
+  const asks = { state: 0, journal: 0 };
+  const options: unknown[] = [];
+  const commands: string[] = [];
+  let outcome: FollowOutcome | undefined;
+  let clock = 0;
+  const result = await observed(async () => {
+    outcome = await followUnit(UNIT, 60 * 60_000, { exit, now: () => clock, wait: async (ms) => { clock += ms; },
+      advice: "  record it\n",
+      ssh: (command, given) => {
+        const kind = isJournal(command) ? "journal" : "state";
+        options.push(given);
+        commands.push(command);
+        if (drop(kind, ++asks[kind])) throw dropped();
+        if (kind === "journal") return RECAP;
+        return queue.length > 1 ? queue.shift()! : queue[0]!;
+      } });
+  });
+  return { ...result, outcome, asks, options, commands, clock };
+}
+
+test("A11-1072: a dropped first read, middle read, journal read or final journal read is asked again, and the play's status is reported", async () => {
+  // Three journal reads in this run: two while the unit runs, then the last one.
+  for (const [kind, at] of [["state", 1], ["state", 2], ["journal", 1], ["journal", 3]] as const) {
+    const { status, outcome, out, asks } = await droppedFollow((asked, ask) => asked === kind && ask === at);
+    assert.equal(status, 0, `${kind} ${at}: ${out}`);
+    assert.deepEqual(outcome, { status: 0, replaced: false, log: RECAP }, `${kind} ${at}`);
+    assert.equal(asks[kind], 4, `${kind} ${at}: the dropped ask and one more than an undropped run`);
+  }
+});
+
+test("A11-1072: every follow read is captured, has a 60 s limit of its own, and asks the unit for its invocation", async () => {
+  const { options, commands } = await droppedFollow(() => false);
+  assert.deepEqual(options, Array(options.length).fill({ capture: true, timeoutMs: 60_000 }));
+  assert.match(commands[0]!, /^systemctl show -p InvocationID -p ActiveState -p SubState -p ExecMainStatus /);
+});
+
+test("A11-1072: a follow that cannot read the control plane for its whole budget exits 4, and never says the play is STILL RUNNING", async () => {
+  const { status, out, clock } = await droppedFollow((kind, ask) => kind === "state" && ask > 1);
+  assert.equal(status, 4);
+  assert.equal(clock, 60 * 60_000, "until the follow's own deadline");
+  assert.match(out, /could not be read since 1970-01-01T00:00:05\.000Z\. The play was not stopped and may have finished/);
+  assert.match(out, /systemctl status a11y-fleet-deploy'\n {2}record it/);
+  assert.doesNotMatch(out, /STILL RUNNING/);
+  assert.doesNotMatch(out, new RegExp(KEY_PATH));
+});
+
+test("A11-1072: a play read as running past the budget still says STILL RUNNING and exits 4", async () => {
+  let clock = 0;
+  const { status, out } = await observed(async () => {
+    await followUnit(UNIT, 10_000, { exit, now: () => clock, wait: async (ms) => { clock += ms; }, ssh: (command) => (isJournal(command) ? "" : RUNNING) });
+  });
+  assert.equal(status, 4);
+  assert.match(out, /is STILL RUNNING past its/);
+});
+
+/** `runBehindTheGates` for a put-back or a trial whose follow loses one read mid-play; returns what was written to the trial file. */
+async function droppedRun({ trial = null as Parameters<typeof runBehindTheGates>[0]["trial"], unreachable = false, chosen = "deploy.yml" } = {}) {
+  const written: string[] = [];
+  const queue = [GONE, RUNNING, ENDED];
+  let started: Parameters<typeof startPlaybookUnit>[0] | undefined;
+  let reads = 0;
+  const back = `ok: [a11y-worker-6] => { "msg": "a11y-worker-6 at abc serving aaaa (expected aaaa)" }\n${RECAP}`;
+  const result = await observed(() => runBehindTheGates({ chosen, ref: "HEAD", limitFlag: "a11y-worker-6", serialFlag: undefined,
+    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 600_000, trial }, {
+    exit, wait: async () => {},
+    ssh: (command) => {
+      if (isJournal(command)) return back;
+      if (command.startsWith("if ")) return TRIAL_OF_14.replace("a11y-worker-14", "a11y-worker-6");
+      if (command.includes("trials.json")) { written.push(command); return ""; }
+      if (command.startsWith("systemctl show")) {
+        if (++reads === 3 || (unreachable && reads > 2)) throw dropped();
+        return queue.length > 1 ? queue.shift()! : queue[0]!;
+      }
+      return "";
+    },
+    writeIdentity: async () => ({ addresses: {}, workers: [] }),
+    putPlaneOnRef: async () => true,
+    startUnit: (call) => { started = call; return UNIT; },
+    endLock: () => {},
+  }));
+  return { ...result, written, started };
+}
+
+test("A11-1072: the ticket's defect: a drop mid-play, the play ends with failed=0, and the trial records are cleared", async () => {
+  const { status, out, written, started } = await droppedRun();
+  assert.equal(status, 0, out);
+  assert.equal(written.length, 1);
+  assert.match(out, /trial put back: a11y-worker-6/);
+  assert.ok(!Number.isNaN(Date.parse(started!.startedAt)));
+});
+
+test("A11-1072: the advice to record a put-back is given for a deploy without --trial, not for a trial", async () => {
+  // The follow reads the real clock here, so it is stubbed for this test alone: each reading is a minute on.
+  const real = Date.now;
+  let clock = real();
+  Date.now = () => (clock += 60_000);
+  try {
+    const trial = { staged: { package: "@a11ign/nvda-worker", version: "0.19.0", code: "d1c98aa032198754", core: "7".repeat(40) }, owner: "A11-732" };
+    const plain = await droppedRun({ unreachable: true });
+    assert.equal(plain.status, 4, plain.out);
+    assert.match(plain.out, /record the put-back: pnpm run fleet:deploy -- --record-put-back/);
+    const onTrial = await droppedRun({ unreachable: true, trial });
+    assert.equal(onTrial.status, 4, onTrial.out);
+    assert.doesNotMatch(onTrial.out, /--record-put-back/);
+    const sleeping = await droppedRun({ unreachable: true, chosen: "sleep.yml" });
+    assert.equal(sleeping.status, 4, sleeping.out);
+    assert.doesNotMatch(sleeping.out, /--record-put-back/);
+  } finally { Date.now = real; }
+});
+
+test("A11-1072: a deploy's description round-trips, and any other text is refused", () => {
+  for (const mark of [{ trial: false, startedAt: STARTED }, { trial: true, startedAt: STARTED }]) {
+    assert.deepEqual(parseDeployDescription(deployDescription(mark)), mark);
+  }
+  assert.equal(deployDescription({ trial: false, startedAt: STARTED }), `a11y-deploy:put-back:${STARTED}`);
+  for (const text of ["", "/usr/bin/ansible-playbook deploy.yml", `a11y-deploy:other:${STARTED}`, `a11y-deploy:put-back:${STARTED} x`,
+    `x a11y-deploy:put-back:${STARTED}`, "a11y-deploy:put-back:2026-12-28", "a11y-deploy:put-back:2026-99-99T00:00:00.000Z"]) {
+    assert.equal(parseDeployDescription(text), null, text);
+  }
+});
+
+test("A11-1072: a follow read that fails for any other reason is thrown, not waited out", async () => {
+  const other = Object.assign(new Error("ssh"), { status: 1 });
+  await assert.rejects(followUnit(UNIT, 60_000, { exit, wait: async () => {}, ssh: () => { throw other; } }), other);
+});
+
+/** A put-back whose records can never be read, on a clock only `wait` moves. */
+async function unrecorded(status: number) {
+  let clock = 0;
+  const result = await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status, replaced: false, log: RECAP }, limitFlag: undefined,
+    trial: null, startedAt: STARTED }, { exit, now: () => clock, wait: async (ms) => { clock += ms; }, ssh: () => { throw dropped(); } }));
+  return { ...result, clock };
+}
+
+test("A11-1072: records left unwritten exit 1 after 2 minutes on the run's clock, and a failed play is still named as failed", async () => {
+  const failed = await unrecorded(2);
+  assert.equal(failed.status, 1, failed.out);
+  assert.equal(failed.clock, 120_000);
+  assert.match(failed.out, /FAILED \(ansible exit 2\)/);
+  const played = await unrecorded(0);
+  assert.equal(played.status, 1);
+  assert.doesNotMatch(played.out, /FAILED \(ansible|completed/);
+});
+
+test("A11-1072: the run's own wait reaches the put-back's retries", async () => {
+  let waits = 0;
+  let trialReads = 0;
+  const result = await observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: undefined, serialFlag: undefined,
+    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: null }, {
+    exit, wait: async () => { waits += 1; },
+    ssh: (command) => {
+      if (isJournal(command)) return RECAP;
+      if (command.startsWith("if ")) {
+        if (++trialReads === 1) throw dropped();
+        return "";
+      }
+      return command.startsWith("systemctl show") ? ENDED : "";
+    },
+    writeIdentity: async () => ({ addresses: {}, workers: [] }),
+    putPlaneOnRef: async () => true,
+    startUnit: () => UNIT,
+    endLock: () => {},
+  }));
+  assert.equal(trialReads, 2, result.out);
+  assert.equal(waits, 2, "one before the last journal read, one before the trial file is asked again");
 });

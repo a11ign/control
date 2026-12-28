@@ -1,0 +1,263 @@
+/**
+ * A11-1072: the put-back's bookkeeping over a connection that drops, and `--record-put-back`, which does it for a run already finished.
+ * Nothing here reaches a control plane: the trial file is a string that the stand-in `ssh` reads and writes.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { RECORD_PUT_BACK_COMMAND, putBackRecords, recordPutBack } from "./fleet-put-back.ts";
+import { deployDescription } from "./fleet-play-unit.ts";
+
+const STARTED = "2026-12-25T02:30:00.000Z";
+const INVOCATION = "a".repeat(32);
+
+const record = (box: string, startedAt = "2026-12-24T00:00:00.000Z") =>
+  ({ box, owner: "A11-958", release: "@a11ign/nvda-worker@0.19.0", code: "d1c98aa032198754", core: "7".repeat(40), startedAt });
+
+const report = (box: string) => `ok: [${box}] => { "msg": "${box} at abc serving aaaa (expected aaaa)" }\n`;
+const recap = (box: string, failed = 0) => `${box} : ok=12 changed=3 unreachable=0 failed=${failed}\n`;
+const BOTH = ["a11y-worker-7", "a11y-worker-9"];
+const logOf = ({ read = BOTH, recapped = read, failed = [] }: { read?: string[]; recapped?: string[]; failed?: string[] } = {}) =>
+  `PLAY [Deploy the worker code to the fleet] ***\n${read.map(report).join("")}PLAY RECAP ****\n`
+  + recapped.map((box) => recap(box)).join("") + failed.map((box) => recap(box, 1)).join("");
+
+const unit = ({ active = "active", sub = "exited", invocation = INVOCATION, description = deployDescription({ trial: false, startedAt: STARTED }) } = {}) =>
+  `InvocationID=${invocation}\nActiveState=${active}\nSubState=${sub}\nExecMainStatus=0\nExecMainStartTimestamp=x\nDescription=${description}\n`;
+
+const dropped = () => Object.assign(new Error("ssh -i /root/.ssh/a11y_pve_key"), { status: 255, stderr: "Connection closed\n" });
+
+type Kind = "unit" | "journal" | "read" | "write" | "drift";
+const kindOf = (command: string): Kind => {
+  if (command.startsWith("systemctl show")) return "unit";
+  if (command.startsWith("journalctl")) return "journal";
+  if (command.startsWith("if ")) return "read";
+  if (command.includes("trials.json")) return "write";
+  return "drift";
+};
+
+const noDrop: (kind: Kind, ask: number) => boolean = () => false;
+
+/** The control plane: what it holds, which asks it drops (counted per kind, from 1), and whether a dropped write still landed. */
+function plane({ records = [record("a11y-worker-7"), record("a11y-worker-9")] as object[] | string, state = unit(), log = logOf(),
+  drop = noDrop, landsAnyway = false } = {}) {
+  let file = typeof records === "string" ? records : JSON.stringify(records);
+  const asks: Kind[] = [];
+  const commands: string[] = [];
+  const apply = (command: string) => { file = Buffer.from(command.match(/echo (\S+) \| base64 -d/)![1]!, "base64").toString("utf8"); };
+  return {
+    asks,
+    commands,
+    records: () => JSON.parse(file).map((entry: { box: string }) => entry.box),
+    file: () => file,
+    ssh: (command: string): string => {
+      const kind = kindOf(command);
+      asks.push(kind);
+      commands.push(command);
+      if (drop(kind, asks.filter((asked) => asked === kind).length)) {
+        if (kind === "write" && landsAnyway) apply(command);
+        throw dropped();
+      }
+      if (kind === "write") apply(command);
+      // A drift answer that is no record: the re-take says so and changes nothing, which is all these tests need of it.
+      return { unit: state, journal: log, read: file, write: "", drift: "no record" }[kind];
+    },
+  };
+}
+
+async function observed<T>(run: () => Promise<T>) {
+  const written: string[] = [];
+  const real = { out: process.stdout.write, err: process.stderr.write };
+  const keep = ((chunk: unknown) => { written.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  process.stdout.write = keep;
+  process.stderr.write = keep;
+  try {
+    return { result: await run(), out: written.join("") };
+  } finally {
+    process.stdout.write = real.out;
+    process.stderr.write = real.err;
+  }
+}
+
+/** A clock that only `wait` moves. */
+function clock() {
+  let at = 0;
+  return { now: () => at, wait: async (ms: number) => { at += ms; }, at: () => at };
+}
+
+const putBack = (control: ReturnType<typeof plane>, log = logOf(), time = clock()) =>
+  observed(() => putBackRecords({ log, startedAt: STARTED }, control.ssh, time));
+const flag = (control: ReturnType<typeof plane>, argv = ["--playbook=deploy.yml", "--record-put-back"], time = clock()) =>
+  observed(() => recordPutBack(argv, control.ssh, time));
+
+test("A11-1072: a dropped read and a dropped write are tried again, as one piece", async () => {
+  for (const at of ["read", "write"] as const) {
+    const control = plane({ drop: (kind, ask) => kind === at && ask === 1 });
+    const { result, out } = await putBack(control);
+    assert.equal(result, true, out);
+    assert.deepEqual(control.records(), [], at);
+    assert.deepEqual(control.asks.filter((kind) => kind !== "drift"), at === "read" ? ["read", "read", "write"] : ["read", "write", "read", "write"]);
+  }
+});
+
+test("A11-1072: a write that landed but lost its answer still reports the boxes cleared", async () => {
+  const control = plane({ drop: (kind, ask) => kind === "write" && ask === 1, landsAnyway: true });
+  const { result, out } = await putBack(control);
+  assert.equal(result, true);
+  assert.match(out, /trial put back: a11y-worker-7, a11y-worker-9 read back/);
+});
+
+test("A11-1072: after 2 minutes without an answer the records are NOT confirmed, and the command to record them is given", async () => {
+  const time = clock();
+  const control = plane({ drop: (kind) => kind === "read" });
+  const { result, out } = await putBack(control, logOf({ read: ["a11y-worker-7"], recapped: ["a11y-worker-7", "a11y-worker-9"] }), time);
+  assert.equal(result, false);
+  assert.equal(time.at(), 120_000);
+  assert.match(out, /NOT read back: a11y-worker-9/);
+  assert.match(out, /NOT confirmed as written.*Connection closed/);
+  assert.ok(out.includes(RECORD_PUT_BACK_COMMAND));
+  assert.doesNotMatch(out, /a11y_pve_key/);
+});
+
+test("A11-1072: a record newer than the run stays; one as old as the run is cleared", async () => {
+  const control = plane({ records: [record("a11y-worker-7", "2026-12-25T02:30:00.001Z"), record("a11y-worker-9", STARTED)] });
+  const { out } = await putBack(control);
+  assert.deepEqual(control.records(), ["a11y-worker-7"]);
+  assert.match(out, /trial put back: a11y-worker-9 read back/);
+  assert.match(out, /trial record kept: a11y-worker-7 booked after this run started/);
+});
+
+test("A11-1072: --record-put-back reads the finished run's own journal, clears its boxes, and may be run again", async () => {
+  const control = plane();
+  const first = await flag(control);
+  assert.equal(first.result, 0, first.out);
+  assert.deepEqual(control.records(), []);
+  assert.deepEqual(control.asks, ["unit", "journal", "read", "write", "drift"], "reads, the records write and the drift re-take, and no other command");
+  assert.match(control.commands[1]!, new RegExp(`^journalctl _SYSTEMD_INVOCATION_ID=${INVOCATION} `));
+  assert.match(control.commands[4]!, /systemctl start a11y-fleet-drift\.service/);
+  const again = await flag(control);
+  assert.equal(again.result, 0, again.out);
+  assert.doesNotMatch(first.out, /trial record kept/);
+  assert.doesNotMatch(again.out, /trial record kept|trial put back/, "nothing was left to clear, so nothing is said to be cleared");
+  assert.equal(control.asks.filter((kind) => kind === "write").length, 1);
+});
+
+test("A11-1072: a dropped state or journal read of --record-put-back is asked again", async () => {
+  for (const at of ["unit", "journal"] as const) {
+    const control = plane({ drop: (kind, ask) => kind === at && ask === 1 });
+    assert.equal((await flag(control)).result, 0);
+    assert.deepEqual(control.records(), [], at);
+  }
+});
+
+test("A11-1072: each refusal of --record-put-back exits 2 and writes nothing", async () => {
+  const refusals: [string, RegExp][] = [
+    [unit({ sub: "running" }), /still running\. Run this again once it has ended/],
+    [unit({ active: "deactivating", sub: "stop-sigterm" }), /still running/],
+    ["", /state could not be read/],
+    [unit({ invocation: "", active: "inactive", sub: "dead" }), /no finished run/],
+    [unit({ invocation: "not-an-id" }), /no finished run/],
+    [unit({ description: deployDescription({ trial: true, startedAt: STARTED }) }), /was a trial/],
+    [unit({ description: "/usr/bin/ansible-playbook deploy.yml" }), /does not say whether/],
+  ];
+  for (const [state, why] of refusals) {
+    const control = plane({ state });
+    const { result, out } = await flag(control);
+    assert.equal(result, 2, state);
+    assert.match(out, why);
+    assert.match(out, /Nothing was changed/);
+    assert.deepEqual(control.asks, ["unit"], state);
+  }
+});
+
+test("A11-1072: --record-put-back stands alone", async () => {
+  for (const extra of ["--limit=a11y-worker-7", "--ref=main", "--playbook=sleep.yml", "--apply"]) {
+    const control = plane();
+    const { result, out } = await flag(control, ["--playbook=deploy.yml", "--record-put-back", extra]);
+    assert.equal(result, 2, extra);
+    assert.ok(out.includes(extra), out);
+    assert.deepEqual(control.asks, [], extra);
+  }
+  // pnpm passes its own separator through.
+  assert.equal((await flag(plane(), ["--playbook=deploy.yml", "--", "--record-put-back"])).result, 0);
+});
+
+test("A11-1072: a partial run clears only the boxes read back and exits 1", async () => {
+  const control = plane({ log: logOf({ read: ["a11y-worker-7"], failed: ["a11y-worker-9"] }) });
+  const { result, out } = await flag(control);
+  assert.equal(result, 1);
+  assert.deepEqual(control.records(), ["a11y-worker-9"]);
+  assert.match(out, /NOT read back: a11y-worker-9.*Trial records kept: a11y-worker-9/);
+});
+
+test("A11-1072: a box not read back exits 1 also when it holds no record", async () => {
+  const control = plane({ records: [], log: logOf({ read: ["a11y-worker-7"], recapped: ["a11y-worker-7", "a11y-worker-9"] }) });
+  assert.equal((await flag(control)).result, 1);
+});
+
+test("A11-1072: no PLAY RECAP, an unreadable trial file and a control plane that cannot be asked each exit 1", async () => {
+  const cut = plane({ log: report("a11y-worker-7") });
+  const noRecap = await flag(cut);
+  assert.equal(noRecap.result, 1);
+  assert.match(noRecap.out, /no PLAY RECAP/);
+  assert.deepEqual(cut.asks, ["unit", "journal"]);
+
+  const broken = plane({ records: "{oops" });
+  const unreadable = await flag(broken);
+  assert.equal(unreadable.result, 1);
+  assert.match(unreadable.out, /NOT clearing trial records/);
+  assert.equal(broken.file(), "{oops");
+
+  for (const drop of [(kind: Kind) => kind === "unit", (kind: Kind) => kind === "read"]) {
+    const silent = plane({ drop });
+    const { result, out } = await flag(silent);
+    assert.equal(result, 1, out);
+    assert.match(out, /asking the control plane failed \(Connection closed\)|NOT confirmed/);
+    assert.equal(silent.asks.includes("write"), false);
+    assert.doesNotMatch(out, /a11y_pve_key/);
+  }
+});
+
+test("A11-1072: a write that fails for any other reason still names the boxes not read back, with their kept records, and is not retried", async () => {
+  const control = plane();
+  const log = logOf({ read: ["a11y-worker-7"], recapped: ["a11y-worker-7", "a11y-worker-9"] });
+  const full = (command: string) => {
+    if (kindOf(command) === "write") throw Object.assign(new Error("ssh"), { status: 1, stderr: "No space left on device\n" });
+    return control.ssh(command);
+  };
+  const { out } = await observed(() => assert.rejects(putBackRecords({ log, startedAt: STARTED }, full, clock())));
+  assert.equal(out.match(/NOT read back: a11y-worker-9.*Trial records kept: a11y-worker-9/g)?.length, 1, out);
+});
+
+test("A11-1072: records read but never written still name the kept record of a box not read back, once", async () => {
+  const control = plane({ drop: (kind) => kind === "write" });
+  const log = logOf({ read: ["a11y-worker-7"], recapped: ["a11y-worker-7", "a11y-worker-9"] });
+  const { out } = await putBack(control, log);
+  assert.equal(out.match(/Trial records kept: a11y-worker-9/g)?.length, 1, out);
+});
+
+test("A11-1072: the unit is asked for its description, and every read and write has a 60 s limit with its stderr kept", async () => {
+  const control = plane();
+  const options: unknown[] = [];
+  await observed(() => recordPutBack(["--record-put-back"], (command, given) => {
+    if (kindOf(command) !== "drift") options.push(given);
+    return control.ssh(command);
+  }, clock()));
+  assert.match(control.commands[0]!, / -p Description a11y-fleet-deploy /);
+  assert.deepEqual(options, Array(4).fill({ capture: true, timeoutMs: 60_000 }));
+});
+
+test("A11-1072: the command itself handles --record-put-back: beside another flag it is refused before anything is asked", () => {
+  const command = fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url));
+  const run = spawnSync(process.execPath, [command, "--playbook=deploy.yml", "--record-put-back", "--apply"],
+    { encoding: "utf8", timeout: 60_000, env: { ...process.env, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: command } });
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /REFUSING --record-put-back: it stands alone, and was given --apply/);
+});
+
+test("A11-1072: a box that failed is not read back even when its report line is in the log", async () => {
+  const control = plane({ log: logOf({ read: ["a11y-worker-7", "a11y-worker-9"], recapped: ["a11y-worker-7"], failed: ["a11y-worker-9"] }) });
+  const { result, out } = await flag(control);
+  assert.equal(result, 1);
+  assert.match(out, /NOT read back: a11y-worker-9: the deploy failed there/);
+});
