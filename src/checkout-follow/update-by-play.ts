@@ -13,6 +13,8 @@ import type { FollowState } from "./state.ts";
  * nothing that runs from the copy has to end first.
  */
 export type PlayedCopy = Copy & {
+  /** Why the play may not run now, or null. Asked only when there is something to move. */
+  mustWait?: () => string | null;
   /** A file name in `ansible/`. */
   play: string;
   playArgs: string[];
@@ -34,6 +36,8 @@ function update(copy: PlayedCopy, { git, gitDir, previous, playStartsFrom }: Att
   if (relation === "current" && unfinishedFrom === null) return { kind: "current", did: null };
   // `head !== target`: the link is back on the version before. On the target, the play was cut short after the switch, and is run again now.
   if (head !== target && failedLately(previous, target)) return { kind: "held" };
+  const waiting = copy.mustWait?.();
+  if (waiting) return { kind: "waiting", reason: waiting };
   const from = unfinishedFrom ?? head;
   playStartsFrom(from);
   onBehalfOf(target, () => {

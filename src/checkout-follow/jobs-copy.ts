@@ -4,11 +4,13 @@
  *     node --import <tsx> /root/control/src/checkout-follow/jobs-copy.ts      (a11y-fleet-jobs-follow.timer, every 5 minutes, on the control machine)
  *
  * `/root/fleet-jobs` is a link to the version in use. When that is behind `main` this runs `fleet-jobs-install.yml`, which builds `main` in a folder of its own, switches
- * the link and restarts the service, so it waits for no job: the service stops sending captures, keeps the ones under way, and the new one resumes the same jobs.
+ * the link and restarts the service, while jobs run: the service stops sending captures, keeps the ones under way, and the new one resumes the same jobs. A running
+ * service that does not say it drains is the exception (`fleet-jobs/stop-gate.ts`): it is moved when no job is queued or running.
  * Then it removes the versions nothing uses any more.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stopRefusal } from "../fleet-jobs/stop-gate.ts";
 import { SERVICE_CHECKOUT, storeDirFromEnv } from "../fleet-jobs/paths.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
 import { removeOldVersions } from "./old-versions.ts";
@@ -25,6 +27,7 @@ export const jobsCopy = (over: Partial<PlayedCopy> = {}): PlayedCopy => ({
   checkout: SERVICE_CHECKOUT,
   statePath: controlStatePath("fleet-jobs"),
   play: "fleet-jobs-install.yml",
+  mustWait: () => stopRefusal(new JobStore(storeDirFromEnv())),
   playArgs: ["-i", INVENTORY],
   ...over,
 });

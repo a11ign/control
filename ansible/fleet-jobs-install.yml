@@ -187,15 +187,51 @@
               {{ version_commit }} ({{ fleet_jobs_ref }}) was not put in place, and the service was not touched:
               {{ ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg }}
 
+    - name: What the unit is doing now
+      ansible.builtin.command:
+        argv: [systemctl, show, a11y-fleet-jobs.service, --property=SubState, --value]
+      register: fleet_jobs_before
+      changed_when: false
+
+    - name: What the service says it runs
+      ansible.builtin.command:
+        argv: [cat, "{{ fleet_jobs_store }}/service.json"]
+      register: fleet_jobs_beat_before
+      changed_when: false
+      failed_when: false
+
+    # ONLY A SERVICE THAT SAYS IT DRAINS IS STOPPED WITH JOBS RUNNING (`fleet-jobs/stop-gate.ts`). Before the link moves, so that a refusal leaves everything as it was.
+    - name: A service that cannot drain is moved only when no job is queued or running
+      when:
+        - fleet_jobs_before.stdout | trim == 'running'
+        - fleet_jobs_beat_before.rc != 0 or not ((fleet_jobs_beat_before.stdout | from_json).drains | default(false))
+      block:
+        - name: Which jobs are queued or running
+          ansible.builtin.command:
+            argv: ["{{ control_node }}", --import, "{{ control_tsx_loader }}", "{{ version_dir }}/src/fleet-jobs/stop-gate.ts"]
+          environment:
+            A11Y_FLEET_JOBS_DIR: "{{ fleet_jobs_store }}"
+          register: fleet_jobs_idle
+          changed_when: false
+          failed_when: false
+
+        - name: None, or the service is left as it is
+          ansible.builtin.assert:
+            that: fleet_jobs_idle.rc == 0
+            fail_msg: >-
+              {{ version_commit }} ({{ fleet_jobs_ref }}) was not put in place, and the service was not touched: the running service does not say it keeps its boxes booked
+              while it stops, so it is moved when no job is queued or running. {{ fleet_jobs_idle.stderr | default('', true) | trim }}
+
     - name: Switch the service's path to that version
       ansible.builtin.import_tasks: tasks/switch-version.yml
       vars:
         switch_link: "{{ fleet_jobs_checkout }}"
         switch_to: "{{ version_dir }}"
         switch_versions: "{{ fleet_jobs_versions }}/versions"
+        switch_record: "{{ fleet_jobs_versions }}/unproven"
 
     # THE VERSION TO GO BACK TO IS THE LAST ONE THAT CAME UP, not whatever the link named: a play killed after the switch leaves the link on a version nothing has proven,
-    # and its rerun finds no other in the link. So the folder is written down until the new one has been read back.
+    # and its rerun finds no other in the link. So the folder is written down before the link moves, and kept until the new one has been read back.
     - name: Is a version still unproven from a run that was cut short
       ansible.builtin.stat:
         path: "{{ fleet_jobs_versions }}/unproven"
@@ -210,13 +246,6 @@
     - name: The folder to go back to
       ansible.builtin.set_fact:
         fleet_jobs_previous: "{{ (fleet_jobs_proven_text.content | b64decode | trim) if fleet_jobs_unproven.stat.exists else switch_previous }}"
-
-    - name: Write it down until the new version has been read back
-      ansible.builtin.copy:
-        dest: "{{ fleet_jobs_versions }}/unproven"
-        content: "{{ fleet_jobs_previous }}\n"
-        mode: "0644"
-      when: fleet_jobs_previous not in ['', version_dir]
 
     - name: Restart the service on that version, read it back, and go back if that fails
       block:
@@ -239,19 +268,6 @@
           ansible.builtin.command:
             argv: [systemctl, enable, a11y-fleet-jobs.service]
           changed_when: false
-
-        - name: What the unit is doing now
-          ansible.builtin.command:
-            argv: [systemctl, show, a11y-fleet-jobs.service, --property=SubState, --value]
-          register: fleet_jobs_before
-          changed_when: false
-
-        - name: What the service says it runs
-          ansible.builtin.command:
-            argv: [cat, "{{ fleet_jobs_store }}/service.json"]
-          register: fleet_jobs_beat_before
-          changed_when: false
-          failed_when: false
 
         # RESTARTED ON WHAT RUNS, not on what this run changed, so a play that was killed after the switch still restarts on its next run, and a second run does nothing.
         # The first move restarts too: the running service is in the folder that was renamed, whatever commit it says.

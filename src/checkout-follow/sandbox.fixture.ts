@@ -69,7 +69,9 @@ export function makeSandbox() {
   havePackages(1);
   installs(); plays(); playbook();
 
-  const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: at("home"), A11Y_CHECKOUT_FOLLOW_DIR: stateDir };
+  const env = { ...sandboxGitEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: at("home"), A11Y_CHECKOUT_FOLLOW_DIR: stateDir,
+    // The jobs copy reads the job store: never this host's own.
+    A11Y_FLEET_JOBS_DIR: at("store") };
   const FOLLOW = [join(checkout, "src/checkout-follow/follow.ts")];
   return {
     root, origin, checkout, commit, git, program, installs, plays, playbook, havePackages, env,
@@ -97,7 +99,7 @@ export async function inSandbox(body: (sandbox: Sandbox) => void | Promise<void>
 
 /** Run `work` with the sandbox's PATH, HOME and state folder as this process's own, for what is called and not started. */
 export function withEnvOf<T>(sandbox: Sandbox, work: () => T): T {
-  const names = ["PATH", "HOME", "A11Y_CHECKOUT_FOLLOW_DIR"] as const;
+  const names = ["PATH", "HOME", "A11Y_CHECKOUT_FOLLOW_DIR", "A11Y_FLEET_JOBS_DIR"] as const;
   const before = names.map((name) => process.env[name]);
   for (const name of names) process.env[name] = sandbox.env[name];
   try { return work(); } finally {

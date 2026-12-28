@@ -19,6 +19,17 @@ const skip = spawnSync("ansible-playbook", ["--version"]).status !== 0 && "ansib
 const TSX = createRequire(import.meta.url).resolve("tsx/esm");
 const UNIT = "a11y-fleet-jobs.service";
 
+/** A play killed just before or just after the link is renamed, which no task after the switch can see to: `cut-before-switch` and `cut-after-switch` ask for it. */
+function cutsAroundTheRename(switchFile: string, at: (name: string) => string): void {
+  let switching = readFileSync(switchFile, "utf8");
+  for (const [line, flag, where] of [['ln -sfn "$TO" "$LINK.next"', "cut-before-switch", "before"], ['mv -T "$LINK.next" "$LINK"', "cut-after-switch", "after"]] as const) {
+    assert.ok(switching.includes(line), line);
+    const cut = `if [ -e ${at(flag)} ]; then rm ${at(flag)}; exit 1; fi`;
+    switching = switching.replace(line, where === "before" ? `${cut}\n      ${line}` : `${line}\n      ${cut}`);
+  }
+  writeFileSync(switchFile, switching);
+}
+
 function makeHost() {
   const root = mkdtempSync(join(tmpdir(), "fleet-jobs-install-"));
   const at = (...names: string[]) => join(root, ...names);
@@ -42,6 +53,7 @@ function makeHost() {
   }
   const playFile = join(origin, "ansible/fleet-jobs-install.yml");
   writeFileSync(playFile, readFileSync(playFile, "utf8").replaceAll("/etc/systemd/system/", `${units}/`).replace(/\n +owner: root\n +group: root/g, ""));
+  cutsAroundTheRename(join(origin, "ansible/tasks/switch-version.yml"), at);
   writeFileSync(join(origin, "package.json"), `{"type":"module","packageManager":"pnpm@10.0.0"}\n`);
   writeFileSync(join(origin, ".gitignore"), "node_modules\n");
   commit({});
@@ -90,6 +102,9 @@ esac`);
     saysItRuns: (commitId: string) => writeFileSync(join(store, "service.json"), JSON.stringify({ commit: commitId, startedAt: "2026-01-01T00:00:00.000Z", heartbeatAt: new Date().toISOString() })),
     systemctl: (verb: string) => (existsSync(at("systemctl")) ? readFileSync(at("systemctl"), "utf8") : "").split("\n").filter((line) => line.split(" ")[0] === verb).length,
     dies: (commitId: string) => writeFileSync(at(`dies-${commitId}`), ""),
+    cut: (where: "before" | "after") => writeFileSync(at(`cut-${where}-switch`), ""),
+    /** A running job in the store, unfinished. */
+    runningJob: () => cpSync(join(ROOT, "src/fleet-jobs/fixtures/store-versions/v4-each-box"), join(store, "fj-20261227T100000Z-000005"), { recursive: true }),
     failInstall: () => writeFileSync(at("install-fails"), ""),
     dispose: () => rmSync(root, { recursive: true, force: true }),
   };
@@ -270,6 +285,57 @@ test("a version that came up leaves nothing written down to go back to", { skip 
   host.commit({ "other.txt": "x" });
   playsThrough(host);
   assert.ok(!existsSync(join(host.versions, "unproven")));
+}));
+
+test("a service that does not say it drains is not moved while a job runs, and nothing is touched", { skip }, () => onHost((host) => {
+  const old = host.oldCheckout();
+  host.saysItRuns(old);
+  host.runningJob();
+  const run = host.play();
+  assert.notEqual(run.status, 0);
+  assert.match(run.output, /was not put in place.*does not say it keeps its boxes booked.*fj-20261227T100000Z-000005/s);
+  assert.equal(host.systemctl("restart"), 0);
+  assert.ok(!lstatSync(host.link).isSymbolicLink(), "the checkout is still there");
+  assert.equal(host.git(host.link, "rev-parse", "HEAD"), old);
+}));
+
+test("a service that says it drains is moved while a job runs", { skip }, () => onHost((host) => {
+  playsThrough(host);
+  const next = host.commit({ "other.txt": "x" });
+  writeFileSync(join(host.store, "service.json"), JSON.stringify({ commit: host.beat().commit, startedAt: "2026-01-01T00:00:00.000Z", heartbeatAt: new Date().toISOString(), drains: true }));
+  host.runningJob();
+  playsThrough(host);
+  assert.equal(host.beat().commit, next);
+}));
+
+const FROM = [["a version folder", (host: ReturnType<typeof makeHost>) => { playsThrough(host); return host.commit({ "other.txt": "x" }); }],
+  ["the checkout that was there", (host: ReturnType<typeof makeHost>) => { host.oldCheckout(); return host.commit({ "other.txt": "x" }); }]] as const;
+for (const [from, start] of FROM) {
+  for (const where of ["before", "after"] as const) {
+    test(`a play killed just ${where} it moves the link from ${from} still goes back to a service that starts`, { skip }, () => onHost((host) => {
+      const next = start(host);
+      const before = host.git(host.link, "rev-parse", "HEAD");
+      host.saysItRuns(before);
+      host.cut(where);
+      assert.notEqual(host.play().status, 0);
+      assert.equal(host.git(host.link, "rev-parse", "HEAD"), where === "after" ? next : before);
+      host.dies(next);
+      const run = host.play();
+      assert.notEqual(run.status, 0);
+      assert.equal(host.git(host.link, "rev-parse", "HEAD"), before, run.output);
+      assert.equal(host.beat().commit, before);
+    }));
+  }
+}
+
+test("a record whose link never moved does no harm: it is written over", { skip }, () => onHost((host) => {
+  playsThrough(host);
+  const [old, before] = [readlinkSync(host.link), host.beat().commit];
+  writeFileSync(join(host.versions, "unproven"), `${host.folder("never-built")}\n`);
+  host.dies(host.commit({ "other.txt": "x" }));
+  assert.notEqual(host.play().status, 0);
+  assert.equal(readlinkSync(host.link), old);
+  assert.equal(host.beat().commit, before);
 }));
 
 test("a service that is not running is started though the version did not move", { skip }, () => onHost((host) => {

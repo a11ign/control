@@ -10,8 +10,7 @@
  * lets the captures in flight end and be recorded while it keeps their boxes booked (`drain.ts`), and exits; on start it resumes every job it finds running.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { captureTolerantly } from "@a11ign/screenreader-fleet/capture-client";
 import { requestJson } from "@a11ign/screenreader-fleet/worker-http";
@@ -32,8 +31,7 @@ import { Runner } from "./runner.ts";
 import type { RunnerDeps } from "./runner.ts";
 import { JobStore, writeJsonAtomic } from "./store.ts";
 import type { PinsReading } from "./manifest.ts";
-import { isTerminal } from "./types.ts";
-import type { JobState } from "./types.ts";
+import { hasEnded } from "./stop-gate.ts";
 import type { ServiceBeat } from "./view.ts";
 
 const REPO_ROOT = new URL("../../", import.meta.url).pathname;
@@ -76,11 +74,6 @@ export function realDeps(store: JobStore, log: (line: string) => void): RunnerDe
 
 export type RunningService = { stop(): Promise<void>; runner: Runner };
 
-/** Whether `state.json` names a final state, read without asking its version: a branch being proven may have finished a job this code cannot read. */
-function hasEnded(store: JobStore, id: string): boolean {
-  try { return isTerminal((JSON.parse(readFileSync(join(store.jobDir(id), "state.json"), "utf8")) as { state: JobState }).state); } catch { return false; }
-}
-
 /**
  * The unfinished jobs whose files this version cannot read, with why. `fleet-jobs-install.yml` asks a new version before it lets it replace a service that can: a store
  * format that changed without a migration must not reach the jobs.
@@ -112,7 +105,7 @@ export async function startService({ storeDir = storeDirFromEnv(), deps, tickMs 
   const runner = new Runner(dependencies);
   const startedAt = new Date().toISOString();
   const beat = (): void => {
-    const heartbeat: ServiceBeat = { pid: process.pid, commit, startedAt, heartbeatAt: new Date().toISOString() };
+    const heartbeat: ServiceBeat = { pid: process.pid, commit, startedAt, heartbeatAt: new Date().toISOString(), drains: true };
     try { writeJsonAtomic(store.servicePath(), heartbeat); } catch (error) { log(`heartbeat not written: ${(error as Error).message}`); }
   };
   beat();

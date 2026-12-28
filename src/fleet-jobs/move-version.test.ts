@@ -79,7 +79,7 @@ const book = (dir: string, pages: string[], boxes: string[]): string => {
   return id;
 };
 const recordsOf = (dir: string, id: string): string[] => readdirSync(join(dir, id, "results")).filter((file) => file !== "manifest.json");
-const beat = (dir: string): { commit: string } => JSON.parse(readFileSync(join(dir, "service.json"), "utf8")) as { commit: string };
+const beat = (dir: string): { commit: string; drains?: boolean } => JSON.parse(readFileSync(join(dir, "service.json"), "utf8")) as { commit: string; drains?: boolean };
 const ledger = (dir: string): LeaseLedger => new LeaseLedger(ledgerPathIn(leasesIn(dir)), { log: () => {} });
 const askedFor = (workers: FakeWorker[]): string[] => workers.flatMap((w) => w.asked).sort();
 const urls = (names: string[]): string[] => names.map((name) => `https://pages.test/${name}`).sort();
@@ -105,6 +105,7 @@ test("a job under way: the service moves to a new version, no finished capture i
 
   await startServiceProcess(dir, workers, { program: versions.program, env: SHORT_LEASE });
   assert.equal(beat(dir).commit, versions.two.commit);
+  assert.equal(beat(dir).drains, true, "it says it drains, so the next move does not wait for a gap");
   const waited = await waiting.done;
   assert.equal(waited.code, 0, waited.stderr);
   assert.equal(stateOf(dir, id).state, "done");

@@ -144,6 +144,21 @@ test("jobs-copy: an updater killed in the middle of its play, with the link move
   assert.equal(box.calls("ansible-playbook").length, 2);
 }));
 
+test("jobs-copy: a running service that does not say it drains is moved only when no job is queued or running", () => inSandbox((box) => {
+  const next = box.commit(box.origin, { "other.txt": "x" });
+  const store = `${box.root}/store`;
+  const id = "fj-20261227T100000Z-000001";
+  mkdirSync(`${store}/${id}`, { recursive: true });
+  writeFileSync(`${store}/${id}/request.json`, "{}");
+  const beat = (over: Record<string, unknown> = {}): void => writeFileSync(`${store}/service.json`, JSON.stringify({ heartbeatAt: new Date().toISOString(), ...over }));
+  beat();
+  assert.equal(updateJobs(box), 0, "waiting is not a failure");
+  assert.equal(box.calls("ansible-playbook").length, 0);
+  beat({ drains: true });
+  assert.equal(updateJobs(box), 0);
+  assert.equal(box.head(), next);
+}));
+
 test("a branch installed over main after a failed play is left there", () => inSandbox((box) => {
   box.commit(box.origin, { "other.txt": "x" });
   box.playbook({ fails: true });
