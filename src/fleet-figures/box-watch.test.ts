@@ -122,3 +122,9 @@ test("A11-1095: free memory is what the last answer said, and nothing when it di
   assert.equal(fed([free(4096), answer(body())]).boxes.b!.freeMemoryMb, null);
   assert.equal(fed([free(4096), silent()]).boxes.b!.freeMemoryMb, 4096, "a silent tick keeps the record; its age is what drops the figure");
 });
+
+test("A11-1095: an error the watch finds has the tick's time", () => {
+  const watch = fed([answer(body()), answer(body({ recoveries: 2, memoryOk: false, uptimeMinutes: 31 }))]);
+  assert.deepEqual(watch.boxes.b!.errors.map((e) => [e.kind, e.at, e.id]),
+    [["reader-restarted", T0 + MINUTE, `box:b:reader-restarted:${T0 + MINUTE}`], ["memory-low", T0 + MINUTE, `box:b:memory-low:${T0 + MINUTE}`]]);
+});

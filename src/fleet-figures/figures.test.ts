@@ -22,8 +22,8 @@ const inventory = () => BOXES.map((name) => ({ name, parked: name === "parked" ?
 
 const quiet = (now: number, ago: number, over: object = {}) => ({ answeredAt: now - ago, quietSince: now - ago, silentSaid: false, counts: null, bootAt: null, memoryLow: false, errors: [], ...over });
 
-function known() {
-  const f = fleet();
+function known(at = Date.now()) {
+  const f = fleet(at);
   const { now, iso, ledger } = f;
   ledger.tryTake({ id: "j1", holder: "fleet-jobs:j1", kind: "capture", boxes: ["cap", "held"], label: PRIVATE[4] });
   ledger.tryTake({ id: "m", holder: "fleet-freeze:x", kind: "maintain", boxes: ["freeze"], label: "freeze" });
@@ -251,9 +251,12 @@ test("a copy whose updater state is missing marks the copies source unread", () 
 
 const lowAt = (ago: number, now: number, over: object = {}) => ({ id: `box:idle:memory-low:${ago}`, at: now - ago, kind: "memory-low", reader: "none", ...over });
 
+/** The captures' times and the line's are read off one clock, so a limit can be met exactly. */
+const NOW = Date.now();
+
 /** The one low-memory line of `idle`, seen `ago` before now, with the job's captures on it. */
 function memoryLine(captures: Parameters<ReturnType<typeof known>["job"]>[1]["captures"], { ago = 5 * MINUTE, job = {} }: { ago?: number; job?: object } = {}) {
-  const f = known();
+  const f = known(NOW);
   f.job(8, { captures, ...job });
   f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [lowAt(ago, f.now)] }) } });
   const [line] = errors(f).errors.filter((e) => e.kind === "memory-low");
@@ -261,7 +264,7 @@ function memoryLine(captures: Parameters<ReturnType<typeof known>["job"]>[1]["ca
 }
 
 test("A11-1095: a low-memory line takes the job and reader of the capture under way on its box, else of one ended up to 60 s before", () => {
-  const f = fleet();
+  const f = fleet(NOW);
   const own = { request: { body: { screenReaderBackend: "own" } } };
   const running = [{ box: "idle", status: "dispatched" as const, startedAt: f.iso(6 * MINUTE) }];
   const ended = (before: number) => [{ box: "idle", status: "done" as const, startedAt: f.iso(10 * MINUTE), finishedAt: f.iso(5 * MINUTE + before) }];
@@ -278,7 +281,7 @@ test("A11-1095: a low-memory line takes the job and reader of the capture under 
 });
 
 test("A11-1095: a capture that was handed back within a minute of the line is still its job's, and a refused one never is", () => {
-  const f = fleet();
+  const f = fleet(NOW);
   const bounced = (ago: number, reason = "timed out before the deadline", box = "idle") => [{ box: "cap", status: "pending" as const, bounces: [{ box, at: f.iso(ago), reason }] }];
   assert.equal(memoryLine(bounced(5 * MINUTE + 30_000)), "8 guidepup", "ended just before");
   assert.equal(memoryLine(bounced(5 * MINUTE - 60_000)), "8 guidepup", "was under way");
@@ -289,7 +292,7 @@ test("A11-1095: a capture that was handed back within a minute of the line is st
 });
 
 test("A11-1095: of two captures the one under way is the line's, not the one that just ended", () => {
-  const f = fleet();
+  const f = fleet(NOW);
   const captures = [
     { box: "idle", status: "dispatched" as const, case: "b", startedAt: f.iso(5 * MINUTE + 10_000) },
     { box: "idle", status: "done" as const, case: "a", startedAt: f.iso(8 * MINUTE), finishedAt: f.iso(5 * MINUTE + 20_000) },
@@ -316,4 +319,40 @@ test("A11-1095: free memory is sent in bytes for a box that answered in the last
     off: { ...free(0), answeredAt: null } } });
   assert.deepEqual(lines(figures(f), "box_memory_free_bytes"), [`cap=${2 * 1024 * 1024}`, `held=${100 * 1024 * 1024}`]);
   assert.deepEqual(lines(figures(f, { inventory: () => { throw new Error("x"); } }), "box_memory_free_bytes"), []);
+});
+
+test("A11-1095: the line's capture at its limits: started at the line's time, ended exactly 60 s before, handed back exactly 60 s after", () => {
+  const f = fleet(NOW);
+  const at = 5 * MINUTE;
+  const done = (startedAgo: number, endedAgo: number) => [{ box: "idle", status: "done" as const, startedAt: f.iso(startedAgo), finishedAt: f.iso(endedAgo) }];
+  const bounced = (ago: number) => [{ box: "cap", status: "pending" as const, bounces: [{ box: "idle", at: f.iso(ago), reason: "timed out" }] }];
+  assert.equal(memoryLine([{ box: "idle", status: "dispatched", startedAt: f.iso(at) }]), "8 guidepup");
+  assert.equal(memoryLine(done(10 * MINUTE, at + 60_000)), "8 guidepup");
+  assert.equal(memoryLine(done(10 * MINUTE, at + 60_001)), "none none");
+  assert.equal(memoryLine(bounced(at - 60_000)), "8 guidepup");
+  assert.equal(memoryLine(bounced(at - 60_001)), "none none");
+});
+
+test("A11-1095: of several captures near a line: under way before ended, then the last to end, then the last to start", () => {
+  const f = fleet(NOW);
+  const own = { id: "own", body: { screenReaderBackend: "own" } };
+  const request = { cases: [own, { id: "gp", body: {} }] };
+  const run = (name: string, startedAgo: number, endedAgo?: number) => ({ box: "idle", case: name, startedAt: f.iso(startedAgo),
+    ...(endedAgo === undefined ? { status: "dispatched" as const } : { status: "done" as const, finishedAt: f.iso(endedAgo) }) });
+  const handedBack = { box: "cap", case: "own", status: "pending" as const, bounces: [{ box: "idle", at: f.iso(5 * MINUTE - 30_000), reason: "timed out" }] };
+  const reader = (captures: ReturnType<typeof run>[] | (typeof handedBack | ReturnType<typeof run>)[]) =>
+    [captures, [...captures].reverse()].map((order) => memoryLine(order, { job: { request } }));
+  const both = ["8 own", "8 own"];
+  assert.deepEqual(reader([handedBack, run("gp", 8 * MINUTE, 5 * MINUTE + 10_000)]), both, "under way, though its start is unknown");
+  assert.deepEqual(reader([run("own", 9 * MINUTE, 5 * MINUTE + 10_000), run("gp", 8 * MINUTE, 5 * MINUTE + 20_000)]), both, "ended last, though started first");
+  assert.deepEqual(reader([run("own", 6 * MINUTE), run("gp", 7 * MINUTE)]), both, "started last");
+  assert.deepEqual(reader([run("own", 9 * MINUTE, 4 * MINUTE), run("gp", 10 * MINUTE, 1 * MINUTE)]), ["8 own", "8 own"], "both under way at the line, whenever they ended later");
+});
+
+test("A11-1095: a low-memory line is told without the jobs, and a box's own error keeps its reader", () => {
+  const f = known();
+  const disk = { id: "box:idle:1", at: f.now - MINUTE, kind: "disk-low", reader: "own" };
+  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [lowAt(MINUTE, f.now), disk] }) } });
+  const told = errors(f, { storeDir: join(f.dir, "nowhere") }).errors.filter((e) => e.box === "idle").map((e) => `${e.kind} ${e.job} ${e.reader}`);
+  assert.deepEqual(told.sort(), ["disk-low none own", "memory-low none none"]);
 });
