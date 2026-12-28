@@ -265,7 +265,7 @@ test("A11-1072: a box that failed is not read back even when its report line is 
 // A11-1094 -- several deploys held at once.
 
 const OLDER = "2026-12-25T01:30:00.000Z";
-type Block = { startedAt?: string; trial?: boolean; invocation?: string; sub?: string };
+type Block = { startedAt?: string; trial?: boolean; invocation?: string; active?: string; sub?: string };
 const block = (boxes: string[] | undefined, { startedAt = STARTED, trial = false, invocation = INVOCATION, ...rest }: Block = {}) =>
   unit({ invocation, description: deployDescription({ trial, startedAt, boxes }), ...rest });
 const journalOf = (boxes: string[]) => logOf({ read: boxes });
@@ -386,4 +386,47 @@ test("A11-1094: a write refused because the box was booked again does not say th
   assert.deepEqual(control.records(), [SEVEN]);
   assert.match(out, /trial record kept: a11y-worker-7/);
   assert.match(out, /trial put back: a11y-worker-9 read back/);
+});
+
+test("A11-1094 two boxes of one run are recorded together, once", async () => {
+  const control = several([held([SEVEN, NINE], A)]);
+  const { result, out } = await limited(control, `--limit=${SEVEN},${NINE}`);
+  assert.equal(result, 0);
+  assert.deepEqual(control.records(), []);
+  assert.ok(out.includes(`on ${SEVEN}, ${NINE}`), out);
+});
+
+test("A11-1094 two --limit flags are refused", async () => {
+  const control = plane();
+  assert.equal((await limited(control, `--limit=${SEVEN}`, `--limit=${NINE}`)).result, 2);
+  assert.deepEqual(control.asks, []);
+});
+
+test("A11-1094 records not confirmed with --limit give the command for the same boxes", async () => {
+  const control = plane({ drop: (kind) => kind === "read" });
+  let now = 0;
+  const { result, out } = await observed(() => recordPutBack(["--record-put-back", `--limit=${SEVEN}`], control.ssh, { now: () => now, wait: async (ms) => { now += ms; } }));
+  assert.equal(result, 1);
+  assert.match(out, /NOT confirmed.*--record-put-back --limit=a11y-worker-7/);
+});
+
+test("A11-1094 the drift record is re-taken for the boxes of --limit only", async () => {
+  const control = plane();
+  const { out } = await limited(control, `--limit=${SEVEN}`);
+  assert.match(out, /re-taking the drift record for a11y-worker-7 \(/);
+});
+
+test("A11-1094 the command offered takes the description's boxes over the journal's", async () => {
+  const control = several([{ ...held([SEVEN], A, { startedAt: OLDER }), log: journalOf(BOTH) }, held([NINE], B)]);
+  const { out } = await limited(control);
+  assert.ok(out.includes(`--limit=${SEVEN}    (started ${OLDER})`), out);
+});
+
+test("A11-1094 one unit whose state cannot be read refuses, and one still activating with no invocation yet counts as running", async () => {
+  const unread = several([held([SEVEN], A), { state: "Description=x\n", invocation: B, log: "" }]);
+  assert.match((await limited(unread)).out, /state could not be read/);
+  const starting = several([held([SEVEN], A, { startedAt: OLDER }), { state: block([SEVEN], { invocation: "", active: "activating", sub: "start" }), invocation: B, log: "" }]);
+  const { result, out } = await limited(starting, `--limit=${SEVEN}`);
+  assert.equal(result, 2);
+  assert.match(out, /still running/);
 });
