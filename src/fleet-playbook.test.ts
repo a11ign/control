@@ -91,7 +91,8 @@ test("only the named playbooks are runnable, and they are names rather than path
   // -- is an endpoint ON the worker, so it cannot answer for a worker that has died, and `lab:log` and
   // `lab:fetch` are both localhost. This is the only route to a dead worker's `server.log`.
   assert.deepEqual(PLAYBOOKS, ["deploy.yml", "sleep.yml", "provision-role.yml", "recover.yml",
-    "inventory-install.yml", "control-host-install.yml", "os-rollback.yml", "collect-logs.yml", "patch.yml", "freeze.yml", "freeze-proof.yml", "display-power.yml"]);
+    "inventory-install.yml", "control-host-install.yml", "os-rollback.yml", "collect-logs.yml", "patch.yml", "freeze.yml", "freeze-proof.yml", "display-power.yml", "own-nvda.yml"]);
+  // `own-nvda.yml` joined with A11-1094: run by hand it booked nothing, so two tickets replaced each other's build. It needs `--owner` and `--limit`.
   // `display-power.yml` joined with A11-993: it reads the display's timeout and state, and changes them only with `--apply`.
   // `freeze.yml` and `freeze-proof.yml` joined with A11-205: the first re-applies the levers that stop a box upgrading itself and installs nothing, so it
   // takes no gate; the second shows on ONE box that each holds, so it requires `--limit=<one worker>` (below).
@@ -1585,7 +1586,7 @@ test("#1955: display.yml reads the very keys that -e writes, so the dict cannot 
 function argvBuilderSource() {
   const source = readFileSync(fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url)), "utf8");
   const start = source.indexOf("systemd-run --unit=");
-  const end = source.indexOf("{ timeoutMs: PLAYBOOK_TIMEOUT_MS[chosen]", start);
+  const end = source.indexOf("/** What `--description` says of a run", start);
   assert.ok(start > 0 && end > start,
     "could not find the argv builder -- this helper's anchors have drifted from the code, and every "
     + "assertion using it would pass or fail for the wrong reason");
@@ -1832,8 +1833,8 @@ test("#5014 the lock is taken for deploy.yml, provision-role.yml and patch.yml a
       assert.deepEqual(step, { refusal: null, notice: null }, `${chosen}: no lock, no notice`);
     }
   }
-  assert.deepEqual(taking.sort(), ["deploy.yml", "patch.yml", "provision-role.yml"], "positive control: the three do take it");
-  assert.ok(notTaking.includes("sleep.yml") && notTaking.includes("recover.yml"), "negative control: sleep.yml (auto-off's own dispatch) and recover.yml do not");
+  assert.deepEqual(taking.sort(), ["deploy.yml", "own-nvda.yml", "patch.yml", "provision-role.yml", "recover.yml"], "positive control: these take it");
+  assert.ok(notTaking.includes("sleep.yml") && notTaking.includes("freeze.yml"), "negative control: sleep.yml (auto-off's own dispatch) and freeze.yml do not");
   assert.deepEqual([...FLEET_LOCK_PLAYBOOKS].sort(), taking.sort(), "the list names only plays the launcher can start, so no entry is vacuous");
 });
 
@@ -1850,7 +1851,7 @@ test("#5014 the unit's end shortens the lock by its own operation, for the lock 
   const ended: string[] = [];
   const end = ((call: { operation: string; now: number }) => { ended.push(`${call.operation}@${call.now}`); return { ended: true, lock: lockOf(call.operation, 0) }; }) as never;
   for (const chosen of PLAYBOOKS) lockEndStep({ chosen, now: NOW, end });
-  assert.deepEqual(ended.sort(), ["deploy.yml", "patch.yml", "provision-role.yml"].map((name) => `${name}@${NOW}`));
+  assert.deepEqual(ended.sort(), ["deploy.yml", "own-nvda.yml", "patch.yml", "provision-role.yml", "recover.yml"].map((name) => `${name}@${NOW}`));
   const failed = lockEndStep({ chosen: "patch.yml", now: NOW, end: (() => { throw new Error("ssh: no route to host"); }) as never });
   assert.equal(failed.failed, true);
   assert.match(failed.notice ?? "", /NOT shortened \(ssh: no route to host\).*expires on its own/s);
@@ -1858,17 +1859,16 @@ test("#5014 the unit's end shortens the lock by its own operation, for the lock 
     new RegExp(`${LOCK_GRACE_MINUTES} min`));
 });
 
-test("#5014 the wiring: the lock is taken before the unit starts, from the budget this command watches, and shortened after the follow on every exit", () => {
+test("#5014 the wiring: the claim is taken before the unit starts, from the budget this command watches, and shortened after the follow on every exit", () => {
   const source = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  const start = source.slice(source.indexOf("function startPlaybookUnit("));
-  assert.ok(start.indexOf("deps.takeLock({ chosen, followBudgetMs })") > 0
-    && start.indexOf("deps.takeLock(") < start.indexOf("planeUnitStart(unit)"), "taken before the unit's start exists");
-  assert.match(source, /function takeFleetLockOrExit[\s\S]*?lockTakeStep\(\{ chosen, followBudgetMs, now: Date\.now\(\) \}\)[\s\S]*?process\.exit\(2\)/,
-    "a refusal exits 2, as every other gate here does");
-  // The lock's end after the follow, on each ending, is RUN in fleet-play-unit.test.ts.
+  const gated = source.slice(source.indexOf("function runBehindTheGates("));
+  assert.ok(gated.indexOf("await holdRun(") > 0 && gated.indexOf("await holdRun(") < gated.indexOf("await startRun("), "taken before the unit's start exists");
+  assert.match(readFileSync(new URL("./fleet-deploy-runs/hold.ts", import.meta.url), "utf8"), /function refuseBlocked[\s\S]*?return exit\(2\)/, "a refusal exits 2, as every other gate here does");
+  // The claim's end after the follow, on each ending, is RUN in fleet-play-unit.test.ts.
   assert.match(source, /followBudgetMs: patchGate\.followBudgetMs, trial:/, "main hands on the SAME budget the gate set: no run length is copied");
-  assert.match(start.slice(0, start.indexOf("return unit;")), /catch \(cause\) \{\s*exitUnitFailedToStart\(\{ chosen, cause, booked \}, deps\);/);
+  const start = source.slice(source.indexOf("function startPlaybookUnit("));
+  assert.match(start.slice(0, start.indexOf("return unit;")), /exitUnitFailedToStart\(\{ chosen, boxes, cause, booked \}, deps\);/);
   assert.match(source, /function exitUnitFailedToStart[\s\S]*?endLock = endFleetLock[\s\S]*?FAILED TO START[\s\S]*?endLock\(chosen\);\s*return exit\(failure\.status/,
     "a unit that never started holds nobody awake");
 });
@@ -1993,7 +1993,8 @@ test("#5515: a missing core pin refuses BEFORE the control plane is written to (
   // The positive control: with a pin the same call DOES write, once, so the empty list above is the refusal and not a no-op.
   const order: string[] = [];
   moveControlPlane({ ref: "HEAD", expected: "a".repeat(40), layerCommits: {} },
-    { ssh: (command, options) => { order.push("ssh"); return options?.capture ? "nvda-worker 0.13.1 0.13.1\nscreenreader-fleet 0.11.0 0.11.0\n" : command; },
+    { ssh: (command, options) => { order.push("ssh"); if (command.includes("checkout-step.lock")) return JSON.stringify({ action: "moved", head: "a".repeat(40) });
+      return options?.capture ? "nvda-worker 0.13.1 0.13.1\nscreenreader-fleet 0.11.0 0.11.0\n" : command; },
       declaredCore: () => { order.push("pin"); return "7".repeat(40); },
       refuse: () => { throw new Error("the plane's installed layers read as lagging"); } });
   assert.deepEqual(order, ["pin", "ssh", "ssh"], "the pin is read, the plane's layers are read, then the control plane is written to");
@@ -2003,9 +2004,8 @@ test("#5515: a missing core pin refuses BEFORE the control plane is written to (
 function startUnitObserved({ chosen, pin, apply = false }: { chosen: string; pin: string; apply?: boolean }) {
   const calls: string[] = [];
   const unit = startPlaybookUnit({ chosen, limitFlag: undefined, serialFlag: undefined, allowEdgeDowngrade: false,
-    apply, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z" },
+    apply, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, startedAt: "2026-12-28T00:00:00.000Z" },
   { ssh: (command) => { calls.push(`ssh ${command}`); return ""; },
-    takeLock: ({ chosen: held }) => { calls.push(`lock ${held}`); },
     declaredCore: () => { calls.push("pin"); return pin; } });
   return { unit, calls, command: calls.find((call) => call.startsWith("ssh ")) ?? "" };
 }
@@ -2017,7 +2017,7 @@ test("#5515: the command the dispatcher sends carries the DECLARED core commit f
     assert.match(command, new RegExp(`ansible-playbook ${chosen.replace(".", "\\.")} .*-e a11y_expected_commit=${pin}( |$)`), `${chosen} is handed the pin`);
     assert.equal(command.split("-e a11y_expected_commit=").length - 1, 1, "once, so no second value can win");
     assert.equal(unit, `a11y-fleet-${chosen.replace(/\.yml$/, "")}`);
-    assert.deepEqual(calls.map((call) => call.split(" ")[0]), ["pin", "lock", "ssh"], "pin read, then the lock, then the control plane is asked");
+    assert.deepEqual(calls.map((call) => call.split(" ")[0]), ["pin", "ssh"], "the pin is read, then the control plane is asked");
   }
 });
 
@@ -2190,6 +2190,13 @@ test("#5556 installedLayersRefusal asks with a read-only command and prints the 
   assert.equal(said.length, 2);
 });
 
+/** The command a checkout step carries to the control machine, or null for any other call. */
+function stepOfCheckout(command: string): string | null {
+  if (!command.includes("checkout-step.lock")) return null;
+  const encoded = command.trim().split(" ").at(-1)!.replaceAll("'", "");
+  return (JSON.parse(Buffer.from(encoded, "base64").toString()) as { command: string }).command;
+}
+
 /**
  * `moveControlPlane` run for real. Each read of the plane answers from `reads` in turn, so a test can say what the plane shows before and after
  * an install; every other command is recorded and answered empty. Returns what was asked, what was refused, and whether the refusal ended the call.
@@ -2199,7 +2206,9 @@ function moveObserved({ reads }: { reads: string[] }) {
   const refused: string[] = [];
   const refuse = (text: string): never => { refused.push(text); throw new Error("refused"); };
   const ssh = (command: string) => {
-    asked.push(command);
+    const step = stepOfCheckout(command);
+    asked.push(step ?? command);
+    if (step !== null) return JSON.stringify({ action: isInstall(step) ? "installed" : "moved", head: "a".repeat(40) });
     return command === installedLayersRead(MANIFEST) ? (reads.shift() ?? "") : "";
   };
   let threw = false;
@@ -2330,8 +2339,8 @@ test("A11-673: the trial's extra vars reach the play, its core commit stands in 
   const run = (withTrial: typeof trial | null) => {
     const calls: string[] = [];
     startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-6,a11y-worker-13", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
-      displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z", trial: withTrial },
-    { ssh: (command) => { calls.push(command); return command.includes("deploy-lease.ts take") ? '{"taken":true}' : ""; }, takeLock: () => {}, declaredCore: () => declared });
+      displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, startedAt: "2026-12-28T00:00:00.000Z", trial: withTrial },
+    { ssh: (command) => { calls.push(command); return command.includes("deploy-lease.ts take") ? '{"taken":true}' : ""; }, declaredCore: () => declared });
     return calls.find((call) => call.includes("ansible-playbook")) ?? "";
   };
   const trialed = run(trial);
@@ -2524,8 +2533,8 @@ test("A11-1072: run as the entry point, --record-put-back asks the control plane
 test("A11-1072: a trial's unit is marked as a trial", () => {
   const calls: string[] = [];
   startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-6", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
-    displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z",
-    trial: { package: "@a11ign/nvda-worker", version: "0.19.0", code: "d1c98aa032198754", core: "7".repeat(40), owner: "A11-732", leaseId: "x" } },
-  { ssh: (command) => { calls.push(command); return command.includes("deploy-lease.ts take") ? '{"taken":true}' : ""; }, takeLock: () => {}, declaredCore: () => "1".repeat(40) });
+    displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, startedAt: "2026-12-28T00:00:00.000Z",
+    trial: { package: "@a11ign/nvda-worker", version: "0.19.0", code: "d1c98aa032198754", core: "7".repeat(40) } },
+  { ssh: (command) => { calls.push(command); return ""; }, declaredCore: () => "1".repeat(40) });
   assert.match(calls.find((call) => call.includes("ansible-playbook")) ?? "", / --description=a11y-deploy:trial:2026-12-28T00:00:00\.000Z /);
 });

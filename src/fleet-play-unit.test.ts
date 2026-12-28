@@ -83,12 +83,12 @@ function plane() {
 async function start(ssh: (command: string) => string) {
   const shortened: string[] = [];
   const result = await observed(() => startPlaybookUnit({ chosen: "deploy.yml", limitFlag: "a11y-worker-8", serialFlag: undefined,
-    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 1000, startedAt: "2026-12-28T00:00:00.000Z" },
-  { ssh, takeLock: () => {}, declaredCore: () => "7".repeat(40), endLock: (chosen) => { shortened.push(chosen); }, exit }));
+    allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, startedAt: "2026-12-28T00:00:00.000Z" },
+  { ssh, declaredCore: () => "7".repeat(40), endLock: (chosen) => { shortened.push(chosen); }, exit }));
   return { ...result, shortened };
 }
 
-const stopsAndStarts = (calls: string[]) => calls.filter((call) => !call.startsWith("systemctl show"));
+const stopsAndStarts = (calls: string[]) => calls.filter((call) => !call.startsWith("systemctl show") && !call.startsWith("systemctl list-units"));
 
 test("A11-901: a second start that passed the early check is refused on the control plane: nothing is stopped, the override and the lock stay", async () => {
   const control = plane();
@@ -406,8 +406,10 @@ async function gated(states: string[], { journal = RECAP, ships = true } = {}) {
   const aim = { addresses: { "a11y-worker-3": "192.0.2.99" }, workers: ["a11y-worker-3"] };
   let started: Parameters<typeof startPlaybookUnit>[0] | undefined;
   let polls = 0;
-  const result = await observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "a11y-worker-3", serialFlag: undefined,
+  // A run over the whole fleet: the one that shares a unit with the run before it, and so asks first whether that unit is running.
+  const result = await observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: undefined, serialFlag: undefined,
     allowEdgeDowngrade: false, apply: false, displayMode: undefined, layerCommits: {}, moved, followBudgetMs: 60_000, trial: null }, {
+    claim: () => ({ refusal: null, notice: null }),
     exit: (status) => { steps.push(`exit ${status}`); return exit(status); },
     // A follow these readings never end is a fault: fail at once rather than poll out the budget.
     wait: async () => { if (++polls > 20) throw new Error("the follow did not end"); },
@@ -436,7 +438,6 @@ test("A11-901: the order behind the gates, and the identified aim and follow bud
   assert.equal(status, 0);
   assert.deepEqual(steps, ["read state", "identity", "checkout", "start", "read state", "read state", "end lock"]);
   assert.equal(started!.aim, aim);
-  assert.equal(started!.followBudgetMs, 60_000);
 });
 
 test("A11-901: the lock is kept when another run holds the unit, and shortened after every other ending", async () => {
@@ -453,7 +454,7 @@ test("A11-901: the lock is kept when another run holds the unit, and shortened a
 test("A11-901: a bootstrap play, run from here, starts and follows no unit", async () => {
   const { status, steps } = await gated([GONE], { ships: false });
   assert.equal(status, 0);
-  assert.deepEqual(steps, ["read state", "identity", "checkout"]);
+  assert.deepEqual(steps, ["read state", "identity", "checkout", "end lock"], "the claim made for it is ended");
 });
 
 test("A11-901: the in-progress rule and the verdict table", () => {
@@ -534,7 +535,9 @@ test("A11-1072: a play read as running past the budget still says STILL RUNNING 
 /** `runBehindTheGates` for a put-back or a trial whose follow loses one read mid-play; returns what was written to the trial file. */
 async function droppedRun({ trial = null as Parameters<typeof runBehindTheGates>[0]["trial"], unreachable = false, chosen = "deploy.yml" } = {}) {
   const written: string[] = [];
-  const queue = [GONE, RUNNING, ENDED];
+  // A run of named boxes has its own unit, so no read is made before its start; a play without one is read once first.
+  const early = chosen === "deploy.yml" ? 0 : 1;
+  const queue = [...(early ? [GONE] : []), RUNNING, ENDED];
   let started: Parameters<typeof startPlaybookUnit>[0] | undefined;
   let reads = 0;
   const back = `ok: [a11y-worker-6] => { "msg": "a11y-worker-6 at abc serving aaaa (expected aaaa)" }\n${RECAP}`;
@@ -543,15 +546,18 @@ async function droppedRun({ trial = null as Parameters<typeof runBehindTheGates>
     exit, wait: async () => {},
     ssh: (command) => {
       if (isJournal(command)) return back;
+      if (command.includes("deploy-lease.ts")) return JSON.stringify({ taken: true, held: true, takenAt: 0 });
+      if (command.startsWith("systemctl show --timestamp")) return "@0";
       if (command.startsWith("if ")) return TRIAL_OF_14.replace("a11y-worker-14", "a11y-worker-6");
       if (command.includes("trials.json")) { written.push(command); return ""; }
       if (command.startsWith("systemctl show")) {
-        if (++reads === 3 || (unreachable && reads > 2)) throw dropped();
+        if (++reads === 2 + early || (unreachable && reads > 1 + early)) throw dropped();
         return queue.length > 1 ? queue.shift()! : queue[0]!;
       }
       return "";
     },
     writeIdentity: async () => ({ addresses: {}, workers: [] }),
+    claim: () => ({ refusal: null, notice: null }),
     putPlaneOnRef: async () => true,
     startUnit: (call) => { started = call; return UNIT; },
     endLock: () => {},
@@ -635,6 +641,7 @@ test("A11-1072: the run's own wait reaches the put-back's retries", async () => 
       return command.startsWith("systemctl show") ? ENDED : "";
     },
     writeIdentity: async () => ({ addresses: {}, workers: [] }),
+    claim: () => ({ refusal: null, notice: null }),
     putPlaneOnRef: async () => true,
     startUnit: () => UNIT,
     endLock: () => {},

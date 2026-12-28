@@ -159,7 +159,7 @@ test("lab:pipeline moves the layer with the core: it knows --layer-ref, refuses 
 
 test("fleet:deploy passes the layers' half of the pair to the control plane's move, not only to the guests", () => {
   const source = codeText(read("packages/control/src/fleet-playbook.ts"));
-  assert.match(source, /ssh\(controlPlaneCheckout\(ref, expected, layerCommits\)\)/);
+  assert.match(source, /step\("move", controlPlaneCheckout\(ref, expected, layerCommits\)\)/);
 });
 
 // ---- the lab: run-job.yml and lab-reset.yml ----------------------------------------------------------------------

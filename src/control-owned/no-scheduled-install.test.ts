@@ -62,9 +62,9 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
 /** The commands a unit's follow-main and skip-condition steps may run: they read systemd, move control's own checkout and install its packages, and install nothing on a box. */
 const ALLOWED_GUARDS: Array<{ command: RegExp; why: string }> = [
   { command: /^-?\/usr\/bin\/systemctl (reset-failed|stop) a11y-job-corpus-snapshot$/, why: "Clears the corpus snapshot's own lab job before it is dispatched again." },
-  { command: /^\/bin\/sh -c 'playing=\$\$\(systemctl list-units [\w .,=-]*\) \|\| exit 1; test -z "\$\$playing" \|\| \{ echo "[^"]*"; exit 1; \}'$/,
+  { command: /^\/bin\/sh -c 'playing=\$\$\(systemctl list-units (?:[\w .,=-]|"a11y-fleet-deploy-\*\.service")*\) \|\| exit 1; test -z "\$\$playing" \|\| \{ echo "[^"]*"; exit 1; \}'$/,
     why: "The daily freeze's skip condition: it asks systemd whether a play is running, and moves nothing." },
-  { command: /^\/bin\/sh -c '\{ systemctl list-units [\w .,=-]*; echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [\w ./-]*fleet-sweep\.ts --play-guard'$/,
+  { command: /^\/bin\/sh -c '\{ systemctl list-units (?:[\w .,=-]|"a11y-fleet-deploy-\*\.service")*; echo "list-units-exit:\$\$\?"; \} \| \/usr\/bin\/node [\w ./-]*fleet-sweep\.ts --play-guard'$/,
     why: "The sweep's skip condition: it hands systemd's list of running plays to the tested guard, and moves nothing." },
   { command: /^-?\/bin\/sh -c 'exec \/usr\/bin\/node --import \/opt\/a11y-tsx\/node_modules\/tsx\/dist\/esm\/index\.mjs \/root\/control\/src\/checkout-follow\/follow\.ts'$/,
     why: "Follows main (A11-839): it fast-forwards control's own checkout /root/control and installs control's own published layers there, from the lockfile, and reaches no fleet box. The test below reads its sources and names every program and playbook they can start." },
@@ -262,7 +262,7 @@ test("the figures sender (A11-1061) can start ssh or a shell to ask two read-onl
 test("the trial-ending program (A11-1092) starts `fleet:deploy` for one box, never `--trial`, and nothing else", () => {
   const program = read("src/fleet-trial-waits/end-idle.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   assert.deepEqual([...program.matchAll(/(?<![.\w])(spawn|spawnSync|execSync|execFile|execFileSync|fork|exec)\(([^,\n]+),/g)].map((m) => `${m[1]} ${m[2]}`).sort(), ['spawn "pnpm"', "spawnSync file"]);
-  assert.match(program, /\["run", "fleet:deploy", "--", `--limit=\$\{box\}`, "--allow-protocol-change",/);
+  assert.match(program, /\["run", "fleet:deploy", "--", `--limit=\$\{box\}`, `--lease=\$\{lease\}`, "--allow-protocol-change",/);
   assert.match(program, /\["run", "fleet:wake", "--", box\]/);
   assert.deepEqual(program.match(/"fleet:[a-z-]+"/g)!.sort(), ['"fleet:deploy"', '"fleet:wake"'], "no other script");
   assert.doesNotMatch(program, /--trial[=" ]|ansible-playbook|[a-z-]+\.yml",/);

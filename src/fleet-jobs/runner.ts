@@ -12,6 +12,7 @@ import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
 import { trialBoxRefusal } from "./trial.ts";
 import type { Trial } from "./trial.ts";
+import { workerTrialsOf } from "../fleet-trials.ts";
 import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
 import type { JobStore } from "./store.ts";
 import type { Awaiting, Box, BoxReading, CaptureEntry, CaptureRecord, JobRequest, JobStateFile } from "./types.ts";
@@ -591,7 +592,7 @@ export class Runner {
    */
   private onTrialFor(request: JobRequest): Record<string, string> | null {
     if (isFactsJob(request) || request.trial) return {};
-    const read = this.d.trials();
+    const read = workerTrialsOf(this.d.trials());
     if ("unreadable" in read) {
       this.d.log(`${request.id}: the trial records cannot be read: ${read.unreadable}`);
       return null;

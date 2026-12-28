@@ -5,6 +5,7 @@
  */
 import { parkedWords } from "../fleet-parked.ts";
 import type { Parked } from "../fleet-parked.ts";
+import { workerTrialsOf } from "../fleet-trials.ts";
 import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
 import { availability, inOrder, mayUse } from "../fleet-leases/grant.ts";
 import type { Availability } from "../fleet-leases/grant.ts";
@@ -29,8 +30,9 @@ export type IdleInputs = IdleFleet & {
 
 type Box = IdleFleet["boxes"][number];
 
-/** The records as they were read. Trial records that cannot be read are not proof that no box is on trial, so they are not taken as none. */
-export function idleFleetOf(boxes: IdleFleet["boxes"], drifting: IdleFleet["drifting"], trials: TrialsRead): IdleFleet {
+/** The worker trials of the records as they were read: a box that carries only our own NVDA takes any job (A11-1094). Trial records that cannot be read are not proof that no box is on trial, so they are not taken as none. */
+export function idleFleetOf(boxes: IdleFleet["boxes"], drifting: IdleFleet["drifting"], read: TrialsRead): IdleFleet {
+  const trials = workerTrialsOf(read);
   if ("unreadable" in trials) throw new Error(trials.unreadable);
   return { boxes, drifting, trials: trials.records };
 }

@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linkGate } from "../fleet-playbook.ts";
 import { playUnitName, startedMessage } from "../fleet-play-unit.ts";
-import { DEPLOY_LIMIT_MS, endIdle, heldBoxes, mayStillRun, outcomeOf, pnpmHere, reasonOf } from "./end-idle.ts";
+import { DEPLOY_LIMIT_MS, endIdle, endLease, heldBoxes, mayStillRun, outcomeOf, pnpmHere, reasonOf } from "./end-idle.ts";
+import { endHolder } from "./decide.ts";
 import type { Ran } from "./end-idle.ts";
 
 const STARTED = startedMessage({ unit: playUnitName("deploy.yml"), host: "10.0.0.1" });
@@ -33,7 +34,7 @@ function stand({ next = END as object, ran = { status: 0, output: STARTED } as R
 test("one booked box: the documented put-back for that box alone, never --trial, then the report", async () => {
   const s = stand();
   assert.equal(await endIdle(s.deps), 0);
-  assert.deepEqual(s.deploys, [["run", "fleet:deploy", "--", "--limit=a11y-worker-10", "--allow-protocol-change"]]);
+  assert.deepEqual(s.deploys, [["run", "fleet:deploy", "--", "--limit=a11y-worker-10", "--lease=fleet-trial-end:a11y-worker-10:ta-1", "--allow-protocol-change"]]);
   assert.deepEqual(s.calls, [["trial-end-next"], ["trial-end-done", "a11y-worker-10", "ok"]]);
 });
 
@@ -115,7 +116,7 @@ const OK = { status: 0, output: STARTED };
 test("other boxes off the network are named to the deploy, and the box is not woken", async () => {
   const s = inTurn(hold(["a11y-worker-2"], ["a11y-worker-3"]), OK);
   assert.equal(await endIdle(s.deps), 0);
-  assert.deepEqual(s.deploys[1], ["run", "fleet:deploy", "--", "--limit=a11y-worker-10", "--allow-protocol-change", "--allow-offline=a11y-worker-2", "--allow-offline=a11y-worker-3"]);
+  assert.deepEqual(s.deploys[1], ["run", "fleet:deploy", "--", "--limit=a11y-worker-10", "--lease=fleet-trial-end:a11y-worker-10:ta-1", "--allow-protocol-change", "--allow-offline=a11y-worker-2", "--allow-offline=a11y-worker-3"]);
   assert.equal(s.deploys.length, 2);
   assert.deepEqual(s.calls[1], ["trial-end-done", "a11y-worker-10", "ok"]);
 });
@@ -124,7 +125,7 @@ test("the box itself off the network is woken first and never named as offline",
   const s = inTurn(hold(["a11y-worker-10", "a11y-worker-2"]), { status: 0, output: "up" }, OK);
   assert.equal(await endIdle(s.deps), 0);
   assert.deepEqual(s.deploys[1], ["run", "fleet:wake", "--", "a11y-worker-10"]);
-  assert.deepEqual(s.deploys[2]!.slice(5), ["--allow-offline=a11y-worker-2"]);
+  assert.deepEqual(s.deploys[2]!.slice(6), ["--allow-offline=a11y-worker-2"]);
 });
 
 test("a box that does not wake is not deployed to, and is tried again later", async () => {
@@ -193,7 +194,7 @@ test("the program asks over ssh, runs pnpm in this checkout, passes its output o
   const run = program(SSH, `sleep 0.3; echo "pnpm $* in $PWD" >> "$LOG"; echo "out words"; echo "REFUSING: err words" >&2; exit 2`);
   assert.equal(run.status, 0, run.stderr);
   const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
-  assert.ok(run.log.includes(`pnpm run fleet:deploy -- --limit=w2 --allow-protocol-change in ${root}\n`), run.log);
+  assert.ok(run.log.includes(`pnpm run fleet:deploy -- --limit=w2 --lease=fleet-trial-end:w2:a --allow-protocol-change in ${root}\n`), run.log);
   assert.match(run.stdout, /out words\n[\s\S]*w2: not-started: fleet:deploy exit 2: REFUSING: err words/);
   assert.match(run.stdout, /REFUSING: err words\n/);
   assert.match(run.log, /'trial-end-done' 'w2' 'not-started'/);
@@ -221,4 +222,8 @@ test("a command of this checkout is stopped at its limit, and reads as maybe sti
     process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("A11-1094: the put-back runs under the lease `trial-end-next` took, which is named as `decide.ts` names it", () => {
+  assert.equal(endLease("a11y-worker-10", "ta-1"), endHolder({ box: "a11y-worker-10", id: "ta-1" }));
 });

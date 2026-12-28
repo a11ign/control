@@ -61,10 +61,11 @@ export function controlPlaneInvocation(command: string): Invocation {
  * ordinary top-level command flows that were never async, and a network round trip to a machine on the
  * same rack does not need to be.
  */
-export function sshToControlPlane(command: string, { capture = false, timeoutMs = DEFAULT_SSH_TIMEOUT_MS }: { capture?: boolean; timeoutMs?: number; } = {}): string {
+export function sshToControlPlane(command: string, { capture = false, showStderr = false, timeoutMs = DEFAULT_SSH_TIMEOUT_MS }:
+  { capture?: boolean; showStderr?: boolean; timeoutMs?: number; } = {}): string {
   const { file, args } = controlPlaneInvocation(command);
   return execFileSync(file, args, {
-    encoding: "utf8", stdio: capture ? "pipe" : ["ignore", "inherit", "inherit"], timeout: timeoutMs,
+    encoding: "utf8", stdio: capture ? ["pipe", "pipe", showStderr ? "inherit" : "pipe"] : ["ignore", "inherit", "inherit"], timeout: timeoutMs,
   });
 }
 
