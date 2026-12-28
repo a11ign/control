@@ -15,7 +15,7 @@ on:
   # that is now right. The cost is the whole gate once per body edit, which is deliberate: the concurrency group below cancels the run an edit interrupts, so an edit must run
   # everything or it would cancel a full run for a partial one.
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   merge_group:
 
 permissions:
@@ -48,6 +48,7 @@ jobs:
 
   # THE TWO HALVES OF `pnpm run check`, BESIDE EACH OTHER (A11-1067): the quick part is red on its own within minutes while the package's tests still run, and one run shows the
   # failures of both. Every stage runs whatever the one before it did.
+  # `suite` is the heavy one and stays off a draft: `gate` then reads it as skipped and is red, never a pass for tests that did not run, and `ready_for_review` above runs it.
   checks:
     runs-on: ubuntu-latest
     steps:
@@ -66,6 +67,7 @@ jobs:
       - run: pnpm run check --part=quick
 
   suite:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

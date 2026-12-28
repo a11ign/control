@@ -26,6 +26,9 @@ interface Step { run?: string; uses?: string; with?: Record<string, unknown>; [k
 interface Job { steps?: Step[]; [key: string]: unknown }
 
 const JOB_KEYS = ["runs-on", "steps"];
+/** The one condition a part of the check may carry: the heavy one stays off a draft, and `gate` reads a skipped job as red. */
+const NOT_ON_A_DRAFT = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+const allowed = (job: string, key: string, value: unknown): boolean => JOB_KEYS.includes(key) || (job === "suite" && key === "if" && value === NOT_ON_A_DRAFT);
 const STEP_KEYS = ["name", "uses", "with", "run"];
 
 function stepViolations(job: string, step: Step, parts: string[]): string[] {
@@ -45,7 +48,7 @@ function violations(workflow: string): string[] {
   const parts: string[] = [];
   const found = Object.entries(jobs).flatMap(([name, job]) => {
     if (!CHECK_JOBS.includes(name)) return name in OUTSIDE ? [] : [`${name}: a job that is neither a part of the check nor named as outside it`];
-    const keys = Object.keys(job).filter((key) => !JOB_KEYS.includes(key)).map((key) => `${name}: the job sets \`${key}\``);
+    const keys = Object.keys(job).filter((key) => !allowed(name, key, job[key])).map((key) => `${name}: the job sets \`${key}\``);
     return [...keys, ...(job.steps ?? []).flatMap((step) => stepViolations(name, step, parts))];
   });
   const named = [...parts].sort().join(", ");
@@ -82,7 +85,8 @@ test("a check job cannot hide a command in an action, a condition or a setting o
   const install = "      - run: pnpm install --frozen-lockfile\n      - run: pnpm run check --part=quick\n";
   assert.match(violations(altered(install, `      - uses: some/lint-action@v1\n${install}`))[0], /uses some\/lint-action@v1/);
   assert.match(violations(altered("--part=quick\n", "--part=quick\n        continue-on-error: true\n"))[0], /sets `continue-on-error`/);
-  assert.match(violations(altered("  suite:\n", "  suite:\n    if: false\n"))[0], /the job sets `if`/);
+  assert.match(violations(altered("!github.event.pull_request.draft\n", "false\n"))[0], /suite: the job sets `if`/);
+  assert.match(violations(altered("  checks:\n", "  checks:\n    if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n"))[0], /checks: the job sets `if`/);
 });
 
 test("the stages are the checks CI ran before the script, in this order", () => {

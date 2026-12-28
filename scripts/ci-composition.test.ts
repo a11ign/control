@@ -68,7 +68,7 @@ test("the changeset check is the shared workflow at a full sha, with this reposi
   assert.match(call, /uses: hey-proxie\/toolchain\/\.github\/workflows\/changeset-required\.yml@[0-9a-f]{40}$/m);
   assert.match(call, /releasable-paths: src\/ ansible\/ layers\.json deploy-pins\.json$/m, "this repository's releasable paths, `deploy-pins.json` among them: a pin move is a change to that file alone and lands on a host only through a release (ceo, control#69); the core's dora entry follows in the row after a11ign/a11ign#4217");
   assert.match(call, /pull-requests: read/, "without it the whole run is a startup_failure");
-  assert.match(ci, /^ {4}types: \[opened, synchronize, reopened, edited\]$/m, "`edited`: the no-release line is added by editing the body");
+  assert.match(ci, /^ {4}types: \[opened, synchronize, reopened, edited, ready_for_review\]$/m, "`edited`: the no-release line is added by editing the body");
 });
 
 test("the playbooks are checked in this repository's own CI, on every pull request, and a mistyped `hosts:` is not skipped (a11ign/a11ign#4919, #4425)", () => {
@@ -121,4 +121,11 @@ test("the `ansible` job runs the collection's Pester tests, and a failing one fa
   assert.match(job, /\$configuration\.Run\.Path = 'ansible\/collections\/ansible_collections\/a11y\/worker\/tests'/);
   assert.match(job, /\$configuration\.Run\.Exit = \$true/, "without it Invoke-Pester reports failures and exits 0");
   assert.match(job, /Invoke-Pester -Configuration \$configuration/);
+});
+
+test("the package's tests, the heavy job, do not run on a draft, run when it is marked ready, and always run in the merge queue", () => {
+  const suite = /^ {2}suite:\n([\s\S]*?)\n\n/m.exec(ci)?.[1];
+  assert.ok(suite, "positive control: the suite job is found");
+  assert.match(suite, /^ {4}if: github\.event_name != 'pull_request' \|\| !github\.event\.pull_request\.draft$/m);
+  assert.match(ci, /^ {4}types: \[[^\]]*\bready_for_review\b[^\]]*\]$/m, "without it, marking a draft ready starts no run and the skipped suite stays skipped");
 });
