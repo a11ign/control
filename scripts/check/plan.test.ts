@@ -76,7 +76,7 @@ function ran(request: Request, change: Record<string, string>, reached: string[]
     const run: Exec = (command, cwd, options) => {
       if (command[0] === "git") return exec(command, cwd, options);
       commands.push(command.join(" ").replace("pnpm exec rstest ", "rstest ").replaceAll("packages/control/", "").replace(" --config scripts/rstest/rstest.config.ts", ""));
-      return { ok: true, output: command.includes("list") ? reached.map((file) => `packages/control/${file}`).join("\n") : "" };
+      return { ok: true, output: command.includes("list") ? reached.map((file) => `\x1b[90mpackages/control/\x1b[39m${file}`).join("\n") : "" };
     };
     results = runSteps(planSteps(request, { checkout, core: "/core", run, slow: { "src/slow.test.ts": 700 }, env }), () => {}, () => 0);
   });

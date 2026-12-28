@@ -1,5 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "./cli.ts";
 import { exitCode, runSteps, summary } from "./run.ts";
 
@@ -32,4 +37,16 @@ test("the flags of the command, with pnpm's bare `--`, and an unknown one is an 
   assert.throws(() => parseArgs(["--chnaged"]), /unknown argument "--chnaged"/);
   assert.throws(() => parseArgs(["--part=all"]), /unknown argument/);
   assert.throws(() => parseArgs(["--changed", "--part=quick"]), /do not go together/);
+});
+
+test("run through a symlink the command still runs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "control-check-link-"));
+  try {
+    symlinkSync(fileURLToPath(new URL("./cli.ts", import.meta.url)), join(dir, "cli.ts"));
+    const run = spawnSync(process.execPath, [join(dir, "cli.ts"), "--nope"], { encoding: "utf8" });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /unknown argument "--nope"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

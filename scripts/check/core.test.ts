@@ -67,6 +67,8 @@ function world(root: string): World {
     if (command[0] !== "pnpm") return exec(command, cwd, options);
     assert.deepEqual(command, ["pnpm", "install", "--frozen-lockfile"]);
     state.installs += 1;
+    // The core's `prepare` lays a11ign/control itself, so a lay made before the install would be overwritten (a11ign/a11ign#3506).
+    write(cwd, { "packages/control/from-prepare.ts": "the core's own\n" });
     if (state.failures === 0) return { ok: true, output: "" };
     state.failures -= 1;
     return { ok: false, output: "interrupted" };
@@ -81,11 +83,11 @@ const laidFiles = (core: string): string[] =>
 test("the core is laid with the root's files and the working tree's, never an ignored one or this repository's scripts", () => inTmp((root) => {
   const there = world(root);
   write(there.checkout, { "src/untracked.ts": "u\n", "src/ignored.ts": "i\n" });
-  rmSync(join(there.checkout, "README.md"));
+  rmSync(join(there.checkout, "scripts/not-laid.ts"));
   const core = there.prepare();
   assert.deepEqual(LAID, ["src", "ansible", "layers.json", "deploy-pins.json", "pnpm-lock.yaml", "CLAUDE.md", "README.md", "grafana"]);
   assert.deepEqual(laidFiles(core),
-    ["CLAUDE.md", "ansible/play.yml", "deploy-pins.json", "grafana/dash.json", "layers.json", "package.json", "pnpm-lock.yaml", "src/a.ts", "src/untracked.ts"]);
+    ["CLAUDE.md", "README.md", "ansible/play.yml", "deploy-pins.json", "grafana/dash.json", "layers.json", "package.json", "pnpm-lock.yaml", "src/a.ts", "src/untracked.ts"]);
   assert.deepEqual(JSON.parse(readFileSync(join(core, "packages/control/package.json"), "utf8")), { name: "@a11ign/control", exports: {}, dependencies: {} });
   assert.match(readFileSync(join(core, "tsconfig.control.json"), "utf8"), /packages\/control\/src\/\*\*\/\*\.ts/);
   assert.match(readFileSync(join(core, "eslint.control.config.js"), "utf8"), /node-test-rule\.ts/);
@@ -131,6 +133,24 @@ test("an interrupted install is named, and redone by the next run", () => inTmp(
   assert.throws(there.prepare, /preparing the core failed at "fetch and install the core": .*interrupted/s);
   there.prepare();
   assert.equal(there.installs, 2);
+}));
+
+test("a layer the pins no longer name at that path is removed from the kept core", () => inTmp((root) => {
+  const there = world(root);
+  const core = there.prepare();
+  const pins = JSON.parse(readFileSync(join(there.checkout, "deploy-pins.json"), "utf8"));
+  pins.layers.one.path = "packages/moved";
+  write(there.checkout, { "deploy-pins.json": JSON.stringify(pins) });
+  there.prepare();
+  assert.ok(!existsSync(join(core, "packages/one")));
+  assert.ok(existsSync(join(core, "packages/moved/src/layer.ts")));
+  assert.ok(existsSync(join(core, "packages/lab/src/layer.ts")));
+}));
+
+test("a laid entry the checkout does not hold is an error, as `cp` made it", () => inTmp((root) => {
+  const there = world(root);
+  rmSync(join(there.checkout, "grafana"), { recursive: true });
+  assert.throws(there.prepare, /does not hold: grafana/);
 }));
 
 test("a layer path outside the core is refused", () => inTmp((root) => {

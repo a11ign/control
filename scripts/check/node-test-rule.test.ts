@@ -49,6 +49,9 @@ const REFUSED: Record<string, [string, RegExp]> = {
   "a body written elsewhere in the file": ['import { test } from "node:test"; function body(t) { t.mock.fn(); } test("x", body);', /`t\.mock` is not/],
   "a test option the shim does not map": ['import { test } from "node:test"; test("x", { only: true }, () => {});', /option "only" is not mapped/],
   "options written elsewhere in the file": ['import { test } from "node:test"; const options = { concurrency: 1 }; test("x", options, () => {});', /option "concurrency"/],
+  "a hook's context": ['import { beforeEach } from "node:test"; beforeEach((t) => { t.mock.method(console, "log"); });', /hands `a hook` no/],
+  "a hook's context, on `test`": ['import { test } from "node:test"; test.after(({ mock }) => {});', /hands `a hook` no/],
+  "a suite's context": ['import { describe } from "node:test"; describe("d", (s) => {});', /hands `describe` no/],
   "any `describe` option": ['import { describe } from "node:test"; describe("x", { skip: true }, () => {});', /`describe\(\)` option "skip"/],
 };
 

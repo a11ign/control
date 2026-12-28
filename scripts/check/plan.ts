@@ -1,4 +1,5 @@
 /** What each form of `pnpm run check` runs, as a list of steps made from `stages.ts`. */
+import { stripVTControlCharacters } from "node:util";
 import { LAID_AT } from "./core.ts";
 import type { Exec } from "./exec.ts";
 import { changesSinceMain, selectTests, type Selection } from "./select.ts";
@@ -75,14 +76,17 @@ function otherTestsStep(context: Context, selection: () => Selection): Step {
   };
 }
 
-/** The test files `rstest` finds reached by these sources, as paths in this repository. */
+/**
+ * The test files `rstest` finds reached by these sources, as paths in this repository. It colours the paths where `FORCE_COLOR` or `CI` is set, piped or
+ * not, and a coloured line would otherwise read as no test.
+ */
 function reachedTests(context: Context, related: readonly string[]): string[] {
   if (related.length === 0) return [];
   const list = ["pnpm", "exec", "rstest", "list", "--filesOnly", ...PACKAGE_TEST_COMMAND.slice(4), "--include", PACKAGE_TESTS, "--related", ...related.map(laid)];
   const result = context.run(list, context.core);
   if (!result.ok) throw new Error(`could not list the tests the change reaches:\n${result.output}`);
   const prefix = `${LAID_AT}/`;
-  return result.output.split("\n").map((line) => line.trim()).filter((line) => line.startsWith(prefix) && line.endsWith(".test.ts"))
+  return stripVTControlCharacters(result.output).split("\n").map((line) => line.trim()).filter((line) => line.startsWith(prefix) && line.endsWith(".test.ts"))
     .map((line) => line.slice(prefix.length));
 }
 

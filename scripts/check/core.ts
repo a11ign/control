@@ -124,6 +124,8 @@ function install({ checkout, remote, run }: PrepareOptions, folder: string): voi
 
 /** What CI checks out: tracked files and new ones, from the working tree, and nothing `.gitignore` names. */
 function copyPackage({ checkout, run }: PrepareOptions, target: string): void {
+  const gone = LAID.filter((entry) => !existsSync(join(checkout, entry)));
+  if (gone.length > 0) throw new Error(`the laid file list names what this checkout does not hold: ${gone.join(", ")}`);
   const listed = mustExec(run, ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...LAID], checkout);
   for (const file of listed.split("\0").filter(Boolean)) {
     if (!existsSync(join(checkout, file))) continue;
@@ -158,6 +160,18 @@ interface LayerPins {
   lab: { remote: string; tag: string; path: string };
 }
 
+const LAYER_STAMP = "layer-";
+
+/** A layer the pins no longer name at its path: CI's fresh core has none there, so the kept one must not either. */
+function dropLayers(folder: string, wanted: readonly string[]): void {
+  for (const name of readdirSync(folder).filter((entry) => entry.startsWith(LAYER_STAMP))) {
+    const path = decodeURIComponent(name.slice(LAYER_STAMP.length));
+    if (wanted.includes(path)) continue;
+    rmSync(join(folder, "core", path), { recursive: true, force: true });
+    rmSync(join(folder, name));
+  }
+}
+
 /**
  * THE LAYERS THE TESTS READ ARE LAID FROM THIS REPOSITORY'S OWN PINS (a11ign/a11ign#5312): the core at `CORE_REF` lays none, and tests read their sources
  * by path. `deploy-pins.json` declares the release of each that control deploys, so no second list can drift from it.
@@ -166,10 +180,11 @@ function layLayers({ checkout, run }: PrepareOptions, folder: string): void {
   const core = join(folder, "core");
   const pins = JSON.parse(readFileSync(join(checkout, "deploy-pins.json"), "utf8")) as LayerPins;
   const layers = [...Object.values(pins.layers).map((layer) => ({ ...layer, tag: `v${layer.version}` })), pins.lab];
+  dropLayers(folder, layers.map((layer) => layer.path));
   for (const { remote, tag, path } of layers) {
     const target = resolve(core, path);
     if (!target.startsWith(`${resolve(core)}${sep}`)) throw new Error(`deploy-pins.json lays a layer outside the core: "${path}"`);
-    redoUnlessStamped(join(folder, `layer-${path.replaceAll("/", "-")}`), `${remote} ${tag}`, target, () => {
+    redoUnlessStamped(join(folder, `${LAYER_STAMP}${encodeURIComponent(path)}`), `${remote} ${tag}`, target, () => {
       mustExec(run, ["git", "clone", "--quiet", "--depth", "1", "--branch", tag, remote, path], core);
     });
   }

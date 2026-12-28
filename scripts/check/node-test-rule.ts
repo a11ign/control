@@ -91,14 +91,15 @@ function memberName(member: Node): string | undefined {
 }
 
 /** The test functions of the shim, and `describe`: a call of one takes options and a body. */
-function registrarsOf(shim: Shim): { tests: Set<unknown>; suites: Set<unknown> } {
+function registrarsOf(shim: Shim): { tests: Set<unknown>; suites: Set<unknown>; hooks: Set<unknown> } {
   const test = shim.module.default as Record<string, unknown>;
   const tests = new Set([test, shim.module.test, shim.module.it, test.skip, test.todo, test.only].filter(Boolean));
-  return { tests, suites: new Set([shim.module.describe, test.describe].filter(Boolean)) };
+  const named = (...names: string[]): Set<unknown> => new Set(names.flatMap((name) => [shim.module[name], test[name]]).filter(Boolean));
+  return { tests, suites: named("describe"), hooks: named("before", "after", "beforeEach", "afterEach") };
 }
 
 function check(context: Node, shim: Shim) {
-  const { tests, suites } = registrarsOf(shim);
+  const { tests, suites, hooks } = registrarsOf(shim);
   const source = context.sourceCode;
   /** `(x ? test : test.skip)(…)` leads two ways to one call. */
   const checked = new Set<Node>();
@@ -156,10 +157,20 @@ function check(context: Node, shim: Shim) {
     }
   }
 
+  /** A hook's and a suite's body go to rstest as they are, so whatever they are handed is not `node:test`'s context. */
+  function checkNoContext(call: Node, what: string): void {
+    const body = call.arguments.map(valueOf).find(isFunction);
+    if (body?.params.length) report(body.params[0], `the shim hands \`${what}\` no node:test context`);
+  }
+
   function checkCall(call: Node, callee: unknown): void {
     if (checked.has(call)) return;
     checked.add(call);
-    if (suites.has(callee)) return checkOptions(call, "describe", []);
+    if (hooks.has(callee)) return checkNoContext(call, "a hook");
+    if (suites.has(callee)) {
+      checkNoContext(call, "describe");
+      return checkOptions(call, "describe", []);
+    }
     if (!tests.has(callee)) return;
     checkOptions(call, "test", shim.testOptions);
     const body = call.arguments.map(valueOf).find(isFunction);

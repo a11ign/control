@@ -6,6 +6,7 @@
  *   pnpm run check --part=quick     one part, as CI's `checks` job runs it
  *   pnpm run check --part=suite     the package's tests, as CI's `suite` job runs them
  */
+import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CORE_REMOTE, keptRoot, prepareCore } from "./core.ts";
 import { exec } from "./exec.ts";
@@ -43,7 +44,8 @@ function main(args: readonly string[]): number {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+// `realpathSync`: reached through a symlink, `argv[1]` is the link and `import.meta.url` the file, and the check would do nothing and exit 0.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (error) {
