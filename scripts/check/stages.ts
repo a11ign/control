@@ -19,7 +19,10 @@ export interface Stage {
 export const PACKAGE_TESTS = "packages/control/**/*.test.ts";
 
 /** The package's tests on the core's own rstest config. The files to run are added by the caller, as `--include` flags. */
-export const PACKAGE_TEST_COMMAND = ["pnpm", "exec", "rstest", "run", "--config", "scripts/rstest/rstest.config.ts"] as const;
+const CONFIG = ["--config", "scripts/rstest/rstest.config.ts"];
+export const PACKAGE_TEST_COMMAND = ["pnpm", "exec", "rstest", "run", ...CONFIG];
+/** The same config, asked which files a run would take. */
+export const PACKAGE_TEST_LIST = ["pnpm", "exec", "rstest", "list", "--filesOnly", ...CONFIG];
 
 export const STAGES: readonly Stage[] = [
   // `--no-ignore`: a core that lays this package lints it nowhere (`packages/control/**` is in its `ignores`, a11ign/a11ign#3506), because the package

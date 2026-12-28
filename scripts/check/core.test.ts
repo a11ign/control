@@ -3,8 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { keptFolder, LAID, prepareCore } from "./core.ts";
+import { coreRef, keptFolder, keptRoot, LAID, prepareCore } from "./core.ts";
 import { type Exec, exec } from "./exec.ts";
 import { git, inTmp, repository, write } from "./fixtures.ts";
 
@@ -179,6 +180,7 @@ test("a second run in one checkout is refused while the first is alive, and a de
   withLiveProcess((pid) => {
     writeFileSync(lockFile, pid);
     assert.throws(there.prepare, /another check of this checkout is running/);
+    assert.equal(exec(["kill", "-0", pid], root).ok, true, "asking whether it is alive does not stop it");
   });
   writeFileSync(lockFile, "999999999");
   there.prepare();
@@ -196,4 +198,25 @@ test("git is run for the folder it is given, whatever a hook's GIT_DIR says", ()
     if (saved === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = saved;
   }
+}));
+
+test("the kept folders are under the cache home, one for each checkout", () => inTmp((root) => {
+  assert.equal(keptRoot({ XDG_CACHE_HOME: "/x" }), join("/x", "a11ign", "control-check"));
+  assert.equal(keptRoot({}), join(homedir(), ".cache", "a11ign", "control-check"));
+  write(root, { "one/a": "", "two/a": "" });
+  const [one, two] = ["one", "two"].map((name) => keptFolder("/kept", join(root, name)));
+  assert.match(one, /^\/kept\/[0-9a-f]{16}$/);
+  assert.notEqual(one, two);
+}));
+
+test("a workflow with no full-sha pin is named as the fault", () => inTmp((root) => {
+  write(root, { ".github/workflows/ci.yml": "env:\n  CORE_REF: main\n" });
+  assert.throws(() => coreRef(root), /no `CORE_REF: <full commit sha>` line/);
+}));
+
+test("a program is given the variables asked for, and its output is kept unless it is streamed", () => inTmp((root) => {
+  const script = [process.execPath, "-e", "process.stdout.write(process.env.ASKED ?? 'none')"];
+  assert.equal(exec(script, root, { env: { ASKED: "yes" } }).output, "yes");
+  assert.equal(exec(script, root).output, "none");
+  assert.equal(exec([process.execPath, "-e", ""], root, { stream: true }).output, "");
 }));

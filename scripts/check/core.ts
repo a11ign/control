@@ -73,10 +73,16 @@ function lockHolder(folder: string): number | undefined {
 /** One run at a time in a checkout: two would lay over each other's package. A lock whose process has gone is taken over. */
 function lock(folder: string): () => void {
   const file = join(folder, "lock");
-  const holder = lockHolder(folder);
-  if (holder) throw new Error(`another check of this checkout is running (process ${holder}); wait for it, or stop it`);
-  rmSync(file, { force: true });
-  writeFileSync(file, String(process.pid), { flag: "wx" });
+  // `wx` first, so two runs that start together cannot both take a free lock.
+  const take = (): void => writeFileSync(file, String(process.pid), { flag: "wx" });
+  try {
+    take();
+  } catch {
+    const holder = lockHolder(folder);
+    if (holder) throw new Error(`another check of this checkout is running (process ${holder}); wait for it, or stop it`);
+    rmSync(file, { force: true });
+    take();
+  }
   return () => rmSync(file, { force: true });
 }
 

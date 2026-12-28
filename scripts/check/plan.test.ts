@@ -66,7 +66,7 @@ interface Ran {
 }
 
 /** `reached` is what the stand-in `rstest list` answers. */
-function ran(request: Request, change: Record<string, string>, reached: string[] = [], env: NodeJS.ProcessEnv = {}): Ran {
+function ran(request: Request, change: Record<string, string>, reached: string[] | "fails" = [], env: NodeJS.ProcessEnv = {}): Ran {
   const commands: string[] = [];
   let results: StepResult[] = [];
   inTmp((checkout) => {
@@ -76,7 +76,10 @@ function ran(request: Request, change: Record<string, string>, reached: string[]
     const run: Exec = (command, cwd, options) => {
       if (command[0] === "git") return exec(command, cwd, options);
       commands.push(command.join(" ").replace("pnpm exec rstest ", "rstest ").replaceAll("packages/control/", "").replace(" --config scripts/rstest/rstest.config.ts", ""));
-      return { ok: true, output: command.includes("list") ? reached.map((file) => `\x1b[90mpackages/control/\x1b[39m${file}`).join("\n") : "" };
+      const listing = command.includes("list");
+      if (listing && reached === "fails") return { ok: false, output: "the config does not load" };
+      const listed = listing && reached !== "fails" ? reached.map((file) => (file.startsWith("..") ? file : `\x1b[90mpackages/control/\x1b[39m${file}`)) : [];
+      return { ok: true, output: listed.join("\n") };
     };
     results = runSteps(planSteps(request, { checkout, core: "/core", run, slow: { "src/slow.test.ts": 700 }, env }), () => {}, () => 0);
   });
@@ -115,4 +118,45 @@ test("`--part=quick` runs no package test, and `--part=suite` runs the suite in 
   assert.equal(ran({ changed: false, part: "quick" }, {}).commands.length, QUICK);
   assert.deepEqual(ran({ changed: false, part: "suite" }, { "src/a.test.ts": "2\n" }).commands, ["rstest run --include **/*.test.ts"]);
   assert.deepEqual(ran({ changed: false, part: "suite" }, {}, [], { ATOMAUT_BUDGET_JOBS: "3" }).commands, ["rstest run --include **/*.test.ts --pool.maxWorkers=3"]);
+});
+
+test("a changed `package.json` or other laid file reaches the test that names it", () => {
+  for (const file of ["package.json", "layers.json"]) {
+    const { related } = selected((checkout) => write(checkout, { "src/names-laid.test.ts": `read("${file}");\n`, [file]: "{}\n" }));
+    assert.ok(related.includes("src/names-laid.test.ts"), file);
+  }
+});
+
+test("a quick stage runs where its stage says, is told where the core is, and prints only when it fails", () => {
+  const calls: string[] = [];
+  const said: string[] = [];
+  const run: Exec = (command, cwd, options) => {
+    calls.push(`${cwd} ${options?.env?.CONTROL_CHECK_CORE} ${options?.stream ?? false}`);
+    return { ok: command.includes("tsc"), output: `output of ${command.join(" ")}` };
+  };
+  const write_ = process.stdout.write;
+  process.stdout.write = (text: string | Uint8Array) => { said.push(String(text)); return true; };
+  try {
+    runSteps(planSteps({ changed: false, part: "quick" }, { checkout: "/checkout", core: "/core", run, slow: {}, env: {} }), () => {});
+  } finally {
+    process.stdout.write = write_;
+  }
+  assert.deepEqual(calls, ["/core /core false", "/core /core false", "/checkout /core false", "/checkout /core false", "/checkout /core false"]);
+  assert.equal(said.length, 4, "the one that passed said nothing");
+  assert.match(said[0], /^output of pnpm exec eslint/);
+});
+
+test("the suite streams, in the core", () => {
+  const calls: string[] = [];
+  const run: Exec = (_command, cwd, options) => { calls.push(`${cwd} ${options?.stream}`); return { ok: true, output: "" }; };
+  runSteps(planSteps({ changed: false, part: "suite" }, { checkout: "/checkout", core: "/core", run, slow: {}, env: {} }), () => {});
+  assert.deepEqual(calls, ["/core true"]);
+});
+
+test("a list that fails fails the stage, and only test files of the package are read from one that works", () => {
+  const change = { "src/a.ts": "2\n" };
+  const read = ran({ changed: true }, change, ["src/walk.test.ts", "src/note.md", "../outside/x.test.ts"]);
+  assert.equal(read.commands.at(-1), "rstest run --include src/walk.test.ts");
+  const failed = ran({ changed: true }, change, "fails");
+  assert.deepEqual(failed.results.at(-1)!.passed, false);
 });

@@ -50,3 +50,9 @@ test("run through a symlink the command still runs", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("importing the command runs nothing", () => {
+  const source = `await import(${JSON.stringify(new URL("./cli.ts", import.meta.url).href)}); process.stdout.write("imported");`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", source], { encoding: "utf8" });
+  assert.deepEqual([run.status, run.stdout, run.stderr], [0, "imported", ""]);
+});

@@ -111,3 +111,24 @@ test("the rule follows the shim: a newer one with one more context member accept
 test("a shim that cannot be read is an error, never a rule that passes everything", async () => {
   await assert.rejects(probeShim(join(core, "no-such-shim.mjs")), /cannot read the node:test shim/);
 });
+
+test("a shim with nothing to read in one of its four places is an error", { skip }, async () => {
+  const empty = [
+    STAND_IN.replace("export default test;", "export default 1;"),
+    STAND_IN.replace('["skip"]', "[]"),
+    STAND_IN.replace("mock = { fn() {} }", "mock = {}"),
+    STAND_IN.replace("fn({ name, extra() {} })", "fn({})"),
+    STAND_IN.replace("register(name, (ctx) => fn({ name, extra() {} }))", "undefined"),
+  ];
+  for (const source of empty) {
+    assert.notEqual(source, STAND_IN, "positive control: the stand-in was altered");
+    await inStandIn(source, async (path) => assert.rejects(probeShim(path), /cannot read the node:test shim.*(is empty|no context)/));
+  }
+});
+
+test("reading the shim leaves `globalThis.test` as it was", async () => {
+  const globals = globalThis as { test?: unknown };
+  const before = globals.test;
+  await inStandIn(STAND_IN, async (path) => { await probeShim(path); });
+  assert.equal(globals.test, before);
+});

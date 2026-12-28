@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import { LAID_AT } from "./core.ts";
 import type { Exec } from "./exec.ts";
 import { changesSinceMain, selectTests, type Selection } from "./select.ts";
-import { PACKAGE_TEST_COMMAND, PACKAGE_TESTS, STAGES, type Part, type Stage } from "./stages.ts";
+import { PACKAGE_TEST_COMMAND, PACKAGE_TEST_LIST, PACKAGE_TESTS, STAGES, type Part, type Stage } from "./stages.ts";
 
 export interface Outcome {
   passed: boolean;
@@ -82,7 +82,7 @@ function otherTestsStep(context: Context, selection: () => Selection): Step {
  */
 function reachedTests(context: Context, related: readonly string[]): string[] {
   if (related.length === 0) return [];
-  const list = ["pnpm", "exec", "rstest", "list", "--filesOnly", ...PACKAGE_TEST_COMMAND.slice(4), "--include", PACKAGE_TESTS, "--related", ...related.map(laid)];
+  const list = [...PACKAGE_TEST_LIST, "--include", PACKAGE_TESTS, "--related", ...related.map(laid)];
   const result = context.run(list, context.core);
   if (!result.ok) throw new Error(`could not list the tests the change reaches:\n${result.output}`);
   const prefix = `${LAID_AT}/`;
