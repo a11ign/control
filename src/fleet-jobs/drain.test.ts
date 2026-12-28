@@ -46,7 +46,8 @@ test("it renews at once and again while the work goes on, and not after it has e
   let atStart = 0;
   await renewingWhile(async () => {
     atStart = renewals;
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    // Waits for the renewals themselves: a loaded host fires a timer late, so no fixed time holds a number of them.
+    for (const giveUp = Date.now() + 10_000; renewals < 3 && Date.now() < giveUp;) await new Promise((resolve) => setTimeout(resolve, 5));
   }, () => { renewals += 1; }, 10);
   assert.equal(atStart, 1, "before the work has had time to run");
   assert.ok(renewals > 2, `${renewals} renewals`);
