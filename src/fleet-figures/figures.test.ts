@@ -9,11 +9,13 @@ import { join } from "node:path";
 import { remote } from "../fleet-jobs/remote.ts";
 import { HEARTBEAT_STALE_MS } from "../fleet-jobs/view.ts";
 import { DEFAULT_STATE_PATH } from "../fleet-auto-off.ts";
+import { DEFAULT_PROOF_PATH } from "../fleet-wake.ts";
+import { AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE } from "../fleet-asleep/records.ts";
 import { SINCE_RECORD_PATH } from "../fleet-since.ts";
 import { SERVICE_STALE_MS } from "./figures.ts";
 import type { Sample } from "./figures.ts";
 import type { ErrorLine } from "./errors.ts";
-import { AUTO_OFF_STATE, SINCE_RECORD, WATCH_STALE_MS, readInputs, readPlayFailures } from "./read.ts";
+import { SINCE_RECORD, WATCH_STALE_MS, readInputs, readPlayFailures } from "./read.ts";
 import type { ReadOptions } from "./read.ts";
 import { fleet, jobId, MINUTE, PRIVATE } from "./fleet.fixture.ts";
 
@@ -66,7 +68,7 @@ test("each box is in one state, the first that applies, and every state of every
   const f = known();
   const samples = figures(f);
   assert.deepEqual(states(samples), { cap: "capturing", held: "held", freeze: "held", shared: "idle", parked: "off_on_purpose", gone: "unreachable", off: "idle", swept: "unreachable", idle: "idle" });
-  assert.equal(lines(samples, "box_state").length, BOXES.length * 5);
+  assert.equal(lines(samples, "box_state").length, BOXES.length * 6);
 });
 
 test("capturing plus held is the capture and maintain boxes of `fleet lease list`", () => {
@@ -197,7 +199,8 @@ test("an update play's failures are the recap lines that count one, and a journa
 });
 
 test("the paths the reader spells are the ones their writers use", () => {
-  assert.equal(AUTO_OFF_STATE, DEFAULT_STATE_PATH);
+  assert.equal(AUTO_OFF_STATE_FILE, DEFAULT_STATE_PATH);
+  assert.ok(DEFAULT_PROOF_PATH.endsWith(`/${WAKE_PROOF_FILE}`));
   assert.equal(SINCE_RECORD, SINCE_RECORD_PATH);
 });
 

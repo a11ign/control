@@ -9,6 +9,9 @@ import { controlStatePath, readCheckedState } from "../checkout-follow/state.ts"
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
+import { parseStamps } from "../fleet-asleep/asleep.ts";
+import { AUTO_OFF_STATE_FILE } from "../fleet-asleep/records.ts";
+import { readAsleepHere } from "../fleet-asleep/here.ts";
 import { FREEZE_DAY_PATH, parseFreezeDay } from "../fleet-leases/freeze-day.ts";
 import type { SinceRecord } from "../fleet-since.ts";
 import type { ServiceBeat } from "../fleet-jobs/view.ts";
@@ -17,7 +20,6 @@ import { SOURCES } from "./inputs.ts";
 import type { Inputs, Job, PlayFailure, Source } from "./inputs.ts";
 
 /** Literals held equal to their owners' by a test: importing those modules would bring a box client or an ssh route with them. */
-export const AUTO_OFF_STATE = "runs/fleet-auto-off-state.json";
 export const SINCE_RECORD = "/var/lib/a11y-fleet-sweep/since.json";
 /** The units of the plays that change what a box runs (`a11y-fleet-<playbook>`), and of each deploy of named boxes (A11-1094). `journalctl -u` takes a pattern. */
 export const UPDATE_UNITS = ["a11y-fleet-deploy.service", "a11y-fleet-deploy-*.service", "a11y-fleet-patch.service", "a11y-fleet-provision-role.service"];
@@ -55,11 +57,6 @@ const fileOf = <T>(path: string, parse: (text: string) => T | null): T | null =>
 function parseSince(text: string): SinceRecord | null {
   const record = JSON.parse(text) as Partial<SinceRecord> | null;
   return record?.version === 1 && typeof record.sweptAt === "string" && typeof record.boxes === "object" && record.boxes !== null ? (record as SinceRecord) : null;
-}
-
-function parseOffBoxes(text: string): string[] | null {
-  const stamps = (JSON.parse(text) as { shutdownRequestedAt?: unknown } | null)?.shutdownRequestedAt;
-  return typeof stamps === "object" && stamps !== null ? Object.keys(stamps) : null;
 }
 
 /** When the job's state was last written, or null for a job that has none yet. */
@@ -113,16 +110,20 @@ export function readInputs({ storeDir, ledgerPath, now, since, inventory, checko
       const watch = parseBoxWatch(text);
       return watch && now - watch.at <= WATCH_STALE_MS ? watch : null;
     }),
-    offBoxes: fileOf(join(checkout, AUTO_OFF_STATE), parseOffBoxes),
+    offBoxes: fileOf(join(checkout, AUTO_OFF_STATE_FILE), (text) => { const stamps = parseStamps(text); return stamps && Object.keys(stamps); }),
     beat: fileOf(store.servicePath(), (text) => { const beat = JSON.parse(text) as Partial<ServiceBeat>; return typeof beat.heartbeatAt === "string" ? (beat as ServiceBeat) : null; }),
   };
   const copies = { control: readCheckedState(copyStates.control), jobs: readCheckedState(copyStates.jobs) };
   const keyOf: Record<Exclude<Source, "copies" | "trial_waits">, keyof typeof read> = { inventory: "inventory", ledger: "ledger", jobs: "jobs", sweep: "sweep", freeze: "freeze", plays: "plays", box_watch: "watch", power: "offBoxes", service: "beat" };
   const trials = attempt(trialIdle);
+  const asleep = readAsleepHere(checkout);
+  const asleepRecords = read.offBoxes === null || "unreadable" in asleep ? null : asleep;
   const readable = (source: Source): boolean => {
     if (source === "copies") return copies.control !== null && copies.jobs !== null;
+    // The power-off's record is read only when both of its files are.
+    if (source === "power") return asleepRecords !== null;
     return source === "trial_waits" ? trials !== null : read[keyOf[source]] !== null;
   };
   const sources = Object.fromEntries(SOURCES.map((source) => [source, readable(source)])) as Record<Source, boolean>;
-  return { now, ...read, copies, trials, record: (job, file) => store.readRecord(job, file), sources };
+  return { now, ...read, asleepRecords, copies, trials, record: (job, file) => store.readRecord(job, file), sources };
 }

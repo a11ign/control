@@ -141,6 +141,17 @@ test("a box that does not wake is not deployed to, and is tried again later", as
   assert.deepEqual(s.calls[1]!.slice(2), ["not-started", "fleet:deploy exit 2: REFUSING: a11y-worker-10 is off the network and fleet:wake did not bring it back"]);
 });
 
+test("A11-1108: a box our power-off switched off is woken too, from the asleep refusal alone and beside a hold", async () => {
+  const asleep = (gate: { hold: boolean; off: string[] }): Ran => ({ status: 2,
+    output: linkGate({ chosen: "deploy.yml", gate: { ...gate, unknown: [], asleep: ["a11y-worker-10"] }, allowOffline: [], limitFlag: "a11y-worker-10" }).refusal! });
+  for (const [refused, others] of [[asleep({ hold: false, off: [] }), []], [asleep({ hold: true, off: ["a11y-worker-2"] }), ["--allow-offline=a11y-worker-2"]]] as const) {
+    const s = inTurn(refused, { status: 0, output: "up" }, OK);
+    assert.equal(await endIdle(s.deps), 0);
+    assert.deepEqual(s.deploys[1], ["run", "fleet:wake", "--", "a11y-worker-10"]);
+    assert.deepEqual(s.deploys[2]!.slice(6), [...others]);
+  }
+});
+
 test("a command that could not be run started nothing, whatever it says; a stopped one may be running", () => {
   const unrun: Ran = { status: null, output: STARTED, neverRan: true };
   assert.deepEqual([outcomeOf(unrun), mayStillRun(unrun)], ["not-started", false]);

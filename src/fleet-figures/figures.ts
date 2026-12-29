@@ -3,6 +3,7 @@
  * is null, and what needs it gives NO figure: never a guess. `a11y_fleet_source_read` says which.
  */
 import { booksBox } from "./leased.ts";
+import { asleepSince } from "../fleet-asleep/asleep.ts";
 import type { Inputs, Job } from "./inputs.ts";
 import { SILENT_AFTER_MS } from "./box-watch.ts";
 import { STEPS } from "../checkout-follow/failure.ts";
@@ -14,7 +15,7 @@ import type { CaptureEntry, JobRequest } from "../fleet-jobs/types.ts";
 
 export type Sample = { name: string; labels: Record<string, string>; value: number };
 
-export const BOX_STATES = ["capturing", "held", "idle", "unreachable", "off_on_purpose"] as const;
+export const BOX_STATES = ["capturing", "held", "idle", "unreachable", "off_on_purpose", "asleep"] as const;
 export type BoxStateName = (typeof BOX_STATES)[number];
 export const OUTCOMES = ["done", "failed"] as const;
 
@@ -65,7 +66,14 @@ function stateOf(box: { name: string; parked: boolean }, inputs: Inputs, capturi
   if (box.parked) return "off_on_purpose";
   const silent = unreachable(box.name, inputs, shouldBeOn(box, leased, inputs.offBoxes));
   if (silent === null) return null;
-  return silent ? "unreachable" : "idle";
+  return silent ? "unreachable" : idleOrAsleep(box.name, inputs);
+}
+
+/** A box the power-off stamped answers no `/health` (the stamp is dropped at the first answer). Null when the wake proofs could not be read. */
+function idleOrAsleep(box: string, { offBoxes, asleepRecords }: Inputs): BoxStateName | null {
+  if (!offBoxes?.includes(box)) return "idle";
+  if (!asleepRecords) return null;
+  return asleepSince({ name: box, answered: false, parked: false }, asleepRecords) === null ? "idle" : "asleep";
 }
 
 function boxStates(inputs: Inputs): Sample[] {
@@ -81,11 +89,11 @@ function boxStates(inputs: Inputs): Sample[] {
 /** The figure the sender times (A11-1061): boxes that stand idle while a job waits. */
 export const IDLE_WHILE_WAITING = "a11y_fleet_idle_boxes_while_jobs_wait";
 
-/** How many boxes are `idle` while at least one job is waiting, 0 when none is waiting. Absent when the states or the jobs cannot be told. */
+/** How many boxes are `idle` or `asleep` (a job wakes it) while at least one job is waiting, 0 when none is waiting. Absent when the states or the jobs cannot be told. */
 function idleWhileWaiting(states: Sample[], jobs: Job[] | null): Sample[] {
   if (!jobs || !states.length) return [];
   const waiting = jobs.some(isWaiting);
-  const idle = states.filter((s) => s.labels.state === "idle" && s.value === 1).length;
+  const idle = states.filter((s) => (s.labels.state === "idle" || s.labels.state === "asleep") && s.value === 1).length;
   return [{ name: IDLE_WHILE_WAITING, labels: {}, value: waiting ? idle : 0 }];
 }
 

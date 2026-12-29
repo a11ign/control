@@ -62,6 +62,10 @@ import { requireControlPlaneHost, requireControlPlaneKey } from "./control-plane
 import { readControlPlaneFleet } from "./control-plane-fleet.ts";
 import type { FleetWorker } from "./control-plane-fleet.ts";
 import { parkedLines } from "./fleet-parked.ts";
+// A11-1108: a box our own idle power-off switched off is asleep, not off the network.
+import { asleepLine, asleepSince, asleepUnreadLine, minuteOf } from "./fleet-asleep/asleep.ts";
+import type { AsleepBox, AsleepRead } from "./fleet-asleep/asleep.ts";
+import { readAsleepLive } from "./fleet-asleep/read.ts";
 import type { Parked, ParkedBox } from "./fleet-parked.ts";
 // A11-205: what the fleet RUNS is `deploy-pins.json`, read by `fleet-pins.ts` alone; this file compares every box with it and holds no version of its own.
 import { readExpectedFleet, DRIFT_FIELDS } from "./fleet-pins.ts";
@@ -168,7 +172,7 @@ export async function probeWorker({ name, url }: { name: string; url: string; },
   }
 }
 
-/** `ready`, `busy`, `warming` or `unreachable` — four states, because collapsing any two loses the point. */
+/** `ready`, `busy`, `warming` or `unreachable` — four states, because collapsing any two loses the point. `withAsleep` makes a fifth out of `unreachable`. */
 export function stateOf(probe: WorkerProbe): string {
   if (!probe.reachable) return "unreachable";
   if (probe.health?.busy) return "busy";
@@ -261,6 +265,8 @@ export function summarise(probes: WorkerProbe[]) {
       // the failed check and, for a dialog, its own text -- see `warmingAdvice`, which turns this into the
       // same fault-plus-fix-command shape `degradedAdvice` gives DEGRADED.
       readiness: probe.health?.readiness ?? null,
+      /** When our own power-off switched it off, on an `asleep` row only (A11-1108). */
+      asleepSince: undefined as string | undefined,
     };
   });
 }
@@ -392,8 +398,9 @@ function renderTable(rows: WorkerRow[]) {
     `  ${"-".repeat(nameWidth)}  ${"-".repeat(stateWidth)}  ${"-".repeat(16)}  ${"-".repeat(30)}`,
   ];
   for (const row of rows) {
+    const silentWords = row.asleepSince ? `switched off by us at ${minuteOf(row.asleepSince)}` : (row.error ?? "");
     const vitals = row.captures === null
-      ? (row.error ?? "")
+      ? silentWords
       : `${row.captures} captures, ${row.recoveries} recoveries${row.degraded ? "  DEGRADED" : ""}`;
     // DEGRADED IS THE FAULT THAT PRODUCES ZERO FAILURES, so a reader is least likely to know what to do
     // about it and most likely to read it as noise. The worker's own retry absorbs every recovery, so
@@ -1035,39 +1042,62 @@ export function resolveMovedByMacLive(candidates: { name: string; host: string; 
  * is only PRESENT when non-empty, so every existing caller's `deepEqual` on `{hold, off, unknown}` still
  * holds for the ordinary case where nothing moved.
  *
+ * A box our own power-off switched off (A11-1108) is not among `asked`: it has its own line, never holds, and is in `gate.asleep`, present only as `moved` is.
+ *
  * @param {{ name: string, link: LinkAnswer, movedTo?: string | null }[]} asked the boxes that did not
  *        answer, with their answers
  */
-export function linkLayerReport(asked: { name: string; link: LinkAnswer; movedTo?: string | null; }[]): {
+export function linkLayerReport(asked: { name: string; link: LinkAnswer; movedTo?: string | null; }[], { asleep = [], asleepUnread = null }: { asleep?: AsleepBox[]; asleepUnread?: string | null; } = {}): {
     lines: string[]; gate: {
         hold: boolean; off: string[]; unknown: string[];
         moved?: { name: string; movedTo: string; }[];
+        asleep?: string[];
     } | null;
 } {
-  if (!asked.length) return { lines: [], gate: null };
+  if (!asked.length && !asleep.length) return { lines: [], gate: null };
   const named = asked.map(({ name, link, movedTo }) => ({ name: inventoryName(name), link, movedTo: movedTo ?? null }));
   const moved = named.filter((entry) => entry.movedTo);
   const off = named.filter(({ link, movedTo }) => !movedTo && link.verdict === LINK.OFF).map(({ name }) => name);
   const unknown = named.filter(({ link, movedTo }) => !movedTo && link.verdict !== LINK.OFF && link.verdict !== LINK.ON)
     .map(({ name }) => name);
   const hold = off.length > 0 || unknown.length > 0;
-  const movedNote = moved.length ? `; moved by MAC: ${moved.map((m) => `${m.name} -> ${m.movedTo}`).join(", ")}` : "";
-  const gateLine = hold
-    ? `fleet write: HOLD — off the network: ${off.join(", ") || "none"}; unknown: ${unknown.join(", ") || "none"}${movedNote}`
-    : `fleet write: may proceed — every box that did not answer is ON THE NETWORK, so it is the worker, not the wire${movedNote}`;
+  const asleepNames = asleep.map(({ box }) => box);
+  const gateLine = gateLineOf({ off, unknown, moved, asleep: asleepNames, asked: named.length });
   const movedLines = moved.map(({ name, movedTo }) =>
     `MOVED (${name} answers by MAC at ${movedTo}, not its pinned address -- fix inventory.yml and ask for a DHCP reservation)`);
   return {
-    lines: [...named.filter((entry) => !entry.movedTo).map(({ name, link }) => linkLine(name, link)),
+    lines: [...asleep.map(asleepLine), ...(asleepUnread === null ? [] : [asleepUnreadLine(asleepUnread)]),
+      ...named.filter((entry) => !entry.movedTo).map(({ name, link }) => linkLine(name, link)),
       ...movedLines, ...(off.length ? OFF_ADVICE : []), gateLine],
-    gate: { hold, off, unknown, ...(moved.length ? { moved: moved.map(({ name, movedTo }) => ({ name, movedTo: (movedTo as string) })) } : {}) },
+    gate: { hold, off, unknown, ...(moved.length ? { moved: moved.map(({ name, movedTo }) => ({ name, movedTo: (movedTo as string) })) } : {}),
+      ...(asleepNames.length ? { asleep: asleepNames } : {}) },
   };
 }
 
-/** @param {Map<string, string>} [macByName] declared MAC per inventory name, for the #2752 fallback below */
-async function linkLayerFor(rows: WorkerRow[], linkRead: (rows: { name: string; url: string; }[]) => LinkAnswers | Promise<LinkAnswers>, macByName: Map<string, string> = new Map(), macRead: (candidates: { name: string; host: string; mac: string; }[]) => Map<string, string> | Promise<Map<string, string>> = resolveMovedByMacLive) {
+/** The last line: whether a fleet write may go ahead, and what a reader should know about the silent boxes it names. */
+function gateLineOf({ off, unknown, moved, asleep, asked }: { off: string[]; unknown: string[]; moved: { name: string; movedTo: string | null; }[]; asleep: string[]; asked: number; }): string {
+  const notes = (moved.length ? `; moved by MAC: ${moved.map((m) => `${m.name} -> ${m.movedTo}`).join(", ")}` : "")
+    + (asleep.length ? `; asleep: ${asleep.join(", ")}` : "");
+  if (off.length || unknown.length) return `fleet write: HOLD — off the network: ${off.join(", ") || "none"}; unknown: ${unknown.join(", ") || "none"}${notes}`;
+  return `fleet write: may proceed — ${proceedWords(asked, asleep.length)}${notes}`;
+}
+
+/** Why a write may proceed. An asleep box is not on the network, so the line must not say every silent box is. */
+function proceedWords(asked: number, asleep: number): string {
+  if (!asleep) return "every box that did not answer is ON THE NETWORK, so it is the worker, not the wire";
+  return asked ? "every other box that did not answer is ON THE NETWORK, so it is the worker, not the wire" : "the silent boxes are asleep";
+}
+
+/** The two reads of the wire, and the declared MAC per inventory name for the #2752 fallback below. */
+type WireReads = {
+  linkRead: (rows: { name: string; url: string; }[]) => LinkAnswers | Promise<LinkAnswers>;
+  macRead: (candidates: { name: string; host: string; mac: string; }[]) => Map<string, string> | Promise<Map<string, string>>;
+  macByName: Map<string, string>;
+};
+
+async function linkLayerFor(rows: WorkerRow[], { linkRead, macRead, macByName }: WireReads, known: { asleep: AsleepBox[]; asleepUnread: string | null; }) {
   const silent = rows.filter((row) => row.state === "unreachable");
-  if (!silent.length) return linkLayerReport([]);
+  if (!silent.length) return linkLayerReport([], known);
   const answers = await linkRead(silent);
   const asked = silent.map((row) => ({
     name: row.name,
@@ -1082,7 +1112,7 @@ async function linkLayerFor(rows: WorkerRow[], linkRead: (rows: { name: string; 
     .filter((entry) => entry.link.verdict !== LINK.ON && entry.mac)
     .map((entry) => ({ name: entry.name, host: entry.host, mac: (entry.mac as string) }));
   const movedTo = candidates.length ? await macRead(candidates) : new Map();
-  return linkLayerReport(asked.map((entry) => ({ ...entry, movedTo: movedTo.get(entry.name) ?? null })));
+  return linkLayerReport(asked.map((entry) => ({ ...entry, movedTo: movedTo.get(entry.name) ?? null })), known);
 }
 
 /**
@@ -1374,6 +1404,11 @@ export async function fleetStatus(deps?: {
         probe?: (worker: { name: string; url: string; }) => Promise<WorkerProbe>;
         linkRead?: (rows: { name: string; url: string; }[]) => LinkAnswers | Promise<LinkAnswers>;
         macRead?: (candidates: { name: string; host: string; mac: string; }[]) => Map<string, string> | Promise<Map<string, string>>;
+        /**
+         * The power-off's stamps and the wake proofs (A11-1108), asked only when a box is silent. Absent, a silent box is `unreachable`: the sweep and the
+         * drift watch need that word, because the sweep's wake is what finds a box that no longer comes up.
+         */
+        asleepRead?: () => AsleepRead | Promise<AsleepRead>;
         switchRead?: (workers: { name: string; url: string; mac?: string; }[]) =>
             import("./fleet-switch.ts").SwitchReport | Promise<import("./fleet-switch.ts").SwitchReport>;
         /** What the manifest wants of every box. Absent, it is `deploy-pins.json` and the pinned worker release (`readExpectedFleet`). */
@@ -1392,12 +1427,12 @@ export async function fleetStatus(deps?: {
   const probe = deps?.probe ?? probeWorker;
   // Called with the worker alone: `map` would pass its index as probeWorker's options (#4944).
   const probes = await Promise.all(workers.map((worker) => probe(worker)));
-  const rows = summarise(probes);
+  const { rows, asleep, asleepUnread } = await withAsleep(summarise(probes), workers, deps?.asleepRead);
   // #2752: the inventory NAME (not the `name  address` row shape) is the key both sides agree on --
   // `linkLayerFor` strips the same way via `inventoryName` before it looks a box up here.
   const macByName = new Map(workers.filter((w) => w.mac).map((w) => [inventoryName(w.name), (w.mac as string)]));
   // #1298: only the boxes that did not answer are asked about at LAYER 2, so a healthy fleet pays nothing.
-  const linkLayer = await linkLayerFor(rows, deps?.linkRead ?? readLinkLayer, macByName, deps?.macRead ?? resolveMovedByMacLive);
+  const linkLayer = await linkLayerFor(rows, { linkRead: deps?.linkRead ?? readLinkLayer, macRead: deps?.macRead ?? resolveMovedByMacLive, macByName }, { asleep, asleepUnread });
   // #3242: the switch is asked about EVERY worker, not only the silent ones -- a box that answers /health on a
   // port that is not its own is exactly what the neighbour table cannot say. It never throws and never
   // changes `reachable`, so a switch that does not answer cannot hide the capture-port reading above.
@@ -1438,7 +1473,7 @@ export async function fleetStatus(deps?: {
   // headline through `mismatches` instead.
   const verdict = consistencyVerdict({ consistent, compared, total: workers.length, mismatches, rows,
     fields, reportedOnly });
-  return { rows, linkLayer, switch: switchReading, comparedAgree: consistent, verdict, mismatches, codes, compared, fields,
+  return { rows, asleep, asleepUnread, linkLayer, switch: switchReading, comparedAgree: consistent, verdict, mismatches, codes, compared, fields,
     reportedOnly, windowsBuilds: windowsBuildsOf(guests), browserVersions: browserVersionsOf(guests), buildSplit: buildSplitOf(probes), drift, since, parked, trials: trials.statuses, trialLines: trials.lines, trialsUnread: trials.unread, trialIdleUnread: trials.idleUnread, reachable: guests.length, total: workers.length,
     // DEPRECATED, kept one release for scripts reading `fleet:status --json` from outside this repo.
     //
@@ -1450,11 +1485,30 @@ export async function fleetStatus(deps?: {
     consistent: verdict.state === "CONSISTENT" };
 }
 
+/** The rows with each box our own power-off switched off marked `asleep`, and why that could not be told (A11-1108). */
+async function withAsleep(rows: WorkerRow[], workers: { name: string; parked?: Parked }[], read: (() => AsleepRead | Promise<AsleepRead>) | undefined):
+  Promise<{ rows: WorkerRow[]; asleep: AsleepBox[]; asleepUnread: string | null }> {
+  if (!read || !rows.some((row) => row.state === "unreachable")) return { rows, asleep: [], asleepUnread: null };
+  const records = await read();
+  if ("unreadable" in records) return { rows, asleep: [], asleepUnread: records.unreadable };
+  const parked = new Set(workers.filter((worker) => worker.parked).map((worker) => inventoryName(worker.name)));
+  const asleep: AsleepBox[] = [];
+  const marked = rows.map((row) => {
+    const box = inventoryName(row.name);
+    const since = asleepSince({ name: box, answered: row.state !== "unreachable", parked: parked.has(box) }, records);
+    if (since === null) return row;
+    asleep.push({ box, since });
+    return { ...row, state: "asleep", asleepSince: since };
+  });
+  return { rows: marked, asleep, asleepUnread: null };
+}
+
 /** `fleet:status --json`'s `parked`: every parked box asked, and whether it answered. */
 function parkedBoxes(workers: { name: string; parked?: Parked }[], rows: { name: string; state: string }[]): ParkedBox[] {
   return workers.flatMap(({ name, parked }) => {
     if (!parked) return [];
     const box = inventoryName(name);
+    // A parked box is never `asleep` (`asleepSince`), so `unreachable` is its only silent state.
     const answering = rows.some((row) => inventoryName(row.name) === box && row.state !== "unreachable");
     return [{ box, ...parked, answering }];
   });
@@ -1553,7 +1607,7 @@ export function exitCodeOf(status: { reachable: number; buildSplit: BuildSplit; 
 }
 
 async function main() {
-  const status = await fleetStatus({ trialIdle: readTrialIdleLive });
+  const status = await fleetStatus({ trialIdle: readTrialIdleLive, asleepRead: readAsleepLive });
   if (process.argv.includes("--json")) {
     process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
   } else {

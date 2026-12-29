@@ -26,6 +26,8 @@ export const PLAY_READ_PATHS = [
   "src/control-plane-checkout.ts",
   "src/control-plane-host.ts",
   "src/deploy-read-back.ts",
+  "src/fleet-asleep/asleep.ts",
+  "src/fleet-asleep/wake-failed.ts",
   "src/fleet-deploy-runs/trial-records.ts",
   "src/fleet-jobs/paths.ts",
   "src/fleet-jobs/trial-recap.ts",
