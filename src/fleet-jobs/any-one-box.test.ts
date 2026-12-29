@@ -252,3 +252,42 @@ test("`fleet job status` and `lease list` name as waiting on only what is in the
   assert.deepEqual(listed.find((w) => w.id === id)!.waitingOn, [holderOf("fj-near")]);
   t.done();
 });
+
+test("a job that needs more boxes than its passes waits for a held one it cannot use now, and does not fail", async () => {
+  const t = rig(["w2", "w3", "w4"], ["w4"]);
+  t.hold(["w4"]);
+  const id = t.submit(count(3), { allAtOnce: true, passes: 3 });
+  await t.step();
+  assert.equal(t.stateOf(id), null);
+  t.world.trials = [];
+  t.letGo();
+  await t.later();
+  assert.deepEqual(t.stateOf(id)?.boxes, ["w2", "w3", "w4"]);
+  t.done();
+});
+
+test("`lease list` and `status` still answer when a waiting job can use no box at all", async () => {
+  for (const over of [{}, { allAtOnce: true as const }]) {
+    const t = rig(["w2"], ["w2"]);
+    const id = t.submit(count(1), over);
+    await t.step();
+    const deps = { store: t.store, ledger: t.ledger, known: () => ["w2"], now: () => t.world.at };
+    assert.equal(JSON.parse(remote(["status", id], deps).stdout).queue.estimateReason, "no box it can use is known to come free");
+    assert.equal(remote(["lease-list"], deps).code, 0);
+    t.done();
+  }
+});
+
+test("the inventory is read once a tick for the waiting places, however many jobs wait", async () => {
+  const inner = staticResolver(boxesNamed("w2"));
+  let reads = 0;
+  const t = rig(["w2"], [], { boxes: { ...inner, inventory: async () => { reads += 1; return inner.inventory(); } } });
+  t.hold(["w2"]);
+  t.submit(count(1));
+  t.submit(count(1));
+  await t.step();
+  assert.equal(reads, 1);
+  await t.step();
+  assert.equal(reads, 2);
+  t.done();
+});

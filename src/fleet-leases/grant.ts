@@ -46,7 +46,7 @@ export type Availability = {
   grantable: boolean;
   /** Boxes it cannot have now, and the holders in the way (a lease's holder, or the earlier waiter that reserved the box). */
   excluded: Record<string, string[]>;
-  /** Every holder in the way of a box it could use, while it is not grantable. */
+  /** Every holder in the way of a box it could use, while it can have none of them. */
   waitingOn: string[];
   /** Why it is not grantable, in words. */
   reason: string | null;
@@ -90,6 +90,19 @@ function noBoxLeft(waiter: Waiter, { reservers, of }: Holders, anyBoxAhead: Wait
   return { waitingOn, reason: ahead.length ? `${ahead.join(", ")} is ahead of it in the queue for every box it could use` : "no box it could use is free" };
 }
 
+/** Whether a count or `ready` waiter could use no box of the inventory now: each it can use is held, or reserved by a job ahead. */
+const nothingForIt = (waiter: Waiter, excluded: Record<string, string[]>, only: string[] | null, fleet: string[]): boolean =>
+  fleet.length > 0 && fleet.every((box) => !mayUse(waiter, box) || box in excluded || (only !== null && !only.includes(box)));
+
+/**
+ * Who a waiter that is not blocked waits on all the same: the box left for it may be one it cannot use (`cannotUse` does not decide `grantable`, or a
+ * job whose free box was not ready would never look again), and then what is in the way of its own boxes is still said.
+ */
+function stillInTheWay(waiter: Waiter, excluded: Record<string, string[]>, anyBoxAhead: Waiter[], fleet: string[]): string[] {
+  if (isNamed(waiter) || !nothingForIt(waiter, excluded, leftBy(anyBoxAhead), fleet)) return [];
+  return noBoxLeft(waiter, holdersOf(excluded, anyBoxAhead), anyBoxAhead, fleet).waitingOn;
+}
+
 /** Why the boxes keep a waiter waiting, or null. */
 function blockedOnBoxes(waiter: Waiter, excluded: Record<string, string[]>, anyBoxAhead: Waiter[], fleet: string[]): Block | null {
   const only = leftBy(anyBoxAhead);
@@ -117,7 +130,8 @@ export function availability(ledger: Ledger, waiterId: string, fleet: string[] =
   const excluded = excludedFrom(ledger, waiter, earlier);
   const anyBoxAhead = earlier.filter(takesAnyBox);
   const block = blockedOnBoxes(waiter, excluded, anyBoxAhead, fleet);
-  return { grantable: block === null, excluded, waitingOn: block?.waitingOn ?? [], reason: block?.reason ?? null, only: leftBy(anyBoxAhead) };
+  const waitingOn = block?.waitingOn ?? stillInTheWay(waiter, excluded, anyBoxAhead, fleet);
+  return { grantable: block === null, excluded, waitingOn, reason: block?.reason ?? null, only: leftBy(anyBoxAhead) };
 }
 
 /** A waiter's place, counting from 1, and how many wait. `null` for one that is not in the live queue. */

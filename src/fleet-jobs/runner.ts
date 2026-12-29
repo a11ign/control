@@ -242,6 +242,8 @@ export class Runner {
    * say, forgotten at the next look and once a box is leased. In memory: a restart costs one look.
    */
   private readonly passedOver = new Map<string, Set<string>>();
+  /** The inventory as this tick first read it for the waiting places: it is read over SSH, and every queued job is looked at every tick. */
+  private boxesRead: IdleFleet["boxes"] | null = null;
   private stopping = false;
   private ticking = false;
   private readonly d: Required<RunnerDeps>;
@@ -260,6 +262,7 @@ export class Runner {
   async tick(): Promise<void> {
     if (this.ticking || this.stopping) return;
     this.ticking = true;
+    this.boxesRead = null;
     try {
       this.renewDue = this.d.now() - this.lastRenewAt >= this.d.renewEveryMs;
       if (this.renewDue) { this.lastRenewAt = this.d.now(); this.renewRunning(); }
@@ -408,8 +411,7 @@ export class Runner {
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
     this.passedOver.delete(request.id);
     if ("refusal" in choice) return this.whenChoiceRefused(request, asking.boxes, pool, choice.refusal);
-    // A job that must have its boxes together waits only for a held box it could use.
-    if (!flexible && this.usableBy(request.id, held).length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
+    if (!flexible && shortOfReadyBoxes(request, choice.chosen) && this.waitsForHeld(request, held, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
     const { boxes, dropped, short } = choice.chosen;
     if (flexible && short) await this.passOver(request, [...unusable, ...[...boxes, ...dropped].map((b) => b.name)]);
     return this.takeChosen(request, choice.chosen);
@@ -492,12 +494,21 @@ export class Runner {
   private async passOver(request: JobRequest, except: string[]): Promise<void> {
     if (request.boxes.kind !== "count") return;
     let inventory: IdleFleet["boxes"];
-    try { inventory = await this.d.boxes.inventory(); } catch (error) {
+    try { inventory = await this.inventory(); } catch (error) {
       this.d.log(`${request.id}: the fleet could not be read: ${(error as Error).message}`);
       return;
     }
     this.passedOver.set(request.id, new Set(inventory.filter((box) => !box.parked && !except.includes(box.name)).map((box) => box.name)));
     await this.refreshPlaces();
+  }
+
+  /**
+   * Whether a job short of boxes, that must have them together, waits for the `held` ones: for one it could use. With too few boxes for its passes it
+   * cannot start short, so it waits for any, since one that is on a trial or drifting under a deploy comes back.
+   */
+  private waitsForHeld(request: JobRequest, held: string[], { boxes, dropped }: Chosen): boolean {
+    if (this.usableBy(request.id, held).length) return true;
+    return held.length > 0 && passesRefusal(boxes.length + dropped.length, request.passes) !== null;
   }
 
   /** Of `boxes`, those the job's place does not say it cannot use. */
@@ -506,13 +517,17 @@ export class Runner {
     return out ? boxes.filter((box) => !out.includes(box)) : boxes;
   }
 
+  private async inventory(): Promise<IdleFleet["boxes"]> {
+    return this.boxesRead ??= await this.d.boxes.inventory();
+  }
+
   /**
    * KEEP EVERY WAITING PLACE RIGHT (A11-1114): each says which boxes its job cannot use, from one reading of the records, so it reserves no other job's
    * box and loses none when a box is put back. Records that cannot be read change nothing: they are not proof that a box is unusable.
    */
   private async refreshPlaces(): Promise<void> {
     let records: IdleFleet;
-    try { records = idleFleetOf(await this.d.boxes.inventory(), this.d.drift(), this.d.trials()); } catch (error) {
+    try { records = idleFleetOf(await this.inventory(), this.d.drift(), this.d.trials()); } catch (error) {
       this.d.log(`what waiting jobs cannot use is not refreshed: ${(error as Error).message}`);
       return;
     }

@@ -209,3 +209,13 @@ test("a count job waits on what is in the way of the boxes it can use; without t
   assert.deepEqual(availability(free, "mine", ["w1", "w2"]).waitingOn, ["h:near"], "far may use only w2 of these, which mine cannot");
   assert.deepEqual(availability(free, "mine").waitingOn, ["h:near", "h:far"]);
 });
+
+test("a count waiter left only a box it cannot use still says who is in the way of its own", () => {
+  const big = waiter("big", { count: 2 }, 1, { cannotUse: ["w4"] });
+  const l = ledger([lease("c", "capture", ["w2"])], [big, waiter("one", { count: 1 }, 2, { partial: true, cannotUse: ["w4"] })]);
+  const a = availability(l, "one", ["w2", "w4"]);
+  assert.deepEqual([a.grantable, a.waitingOn], [true, ["h:c", "h:big"]]);
+  assert.deepEqual(availability(l, "one", ["w2", "w4", "w5"]).waitingOn, ["h:c", "h:big"], "w5 is big's too");
+  const alone = ledger([], [waiter("one", { count: 1 }, 2, { cannotUse: ["w4"] })]);
+  assert.deepEqual(availability(alone, "one", ["w2", "w4"]).waitingOn, [], "w2 is free for it");
+});
