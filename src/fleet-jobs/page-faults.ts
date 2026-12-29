@@ -23,6 +23,7 @@ export const EITHERS_FAULT = {
   PAGE_NOT_CALMED: "page-not-calmed",
   BROWSE_MODE_NOT_PROVEN: "browse-mode-not-proven",
   PAGE_TYPED_INTO: "page-typed-into",
+  PAGE_NEVER_ANSWERED: "page-never-answered",
 } as const;
 
 /**
