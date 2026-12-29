@@ -75,8 +75,8 @@ test("an unknown code, no code, and a missing or malformed body are the box's", 
   assert.equal(causedByPage(skipped(null, 7)), false);
 });
 
-test("a walk past its limit, a page not calmed, browse mode not proven and a page typed into may be the page's or the box's (A11-1071)", () => {
-  for (const fault of ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into"]) {
+test("a walk past its limit, a page not calmed, browse mode not proven, a page typed into and a page that never answered may be the page's or the box's (A11-1071)", () => {
+  for (const fault of ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into", "page-never-answered"]) {
     assert.equal(mayBeThePages({ fault }), true, fault);
     assert.equal(causedByPage({ fault }), false, fault);
   }
