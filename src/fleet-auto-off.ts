@@ -127,7 +127,7 @@
  * `lease-pending`. `tick` without a `booking` reads neither signal, as before, so a test needs no ledger.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, renameSync, realpathSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sandboxGitEnv } from "./git-safe-env.ts";
@@ -280,7 +280,13 @@ export function readState(path: string, read: (path: string, encoding: "utf8") =
   }
 }
 
-export function writeState(path: string, state: Partial<AutoOffState> & { idleSince: SinceState; shutdownRequestedAt: SinceState; }, write: (path: string, data: string) => void = writeFileSync) {
+/** Written whole and renamed into place: a reader that caught half a file would take every stamp as unread (A11-1118). */
+function writeWhole(path: string, data: string): void {
+  writeFileSync(`${path}.tmp`, data);
+  renameSync(`${path}.tmp`, path);
+}
+
+export function writeState(path: string, state: Partial<AutoOffState> & { idleSince: SinceState; shutdownRequestedAt: SinceState; }, write: (path: string, data: string) => void = writeWhole) {
   write(path, `${JSON.stringify(state, null, 2)}\n`);
 }
 
@@ -785,9 +791,10 @@ export const realBooking = (): Booking => {
 /**
  * Dispatch `sleep.yml` at every worker decided `off`, stamping each success into `shutdownRequestedAt`. With a `booking`, each shutdown is made under a
  * `maintain` lease on its box; a box whose lease cannot be taken is not dispatched and reads `keep lease-pending` in the report that is returned.
+ * `stamped` writes the stamps while the lease is still held (A11-1118), so a box is leased or stamped from the start of its shutdown on.
  */
-function dispatchOff<T extends { worker: { name: string; }; decision: Decision; }>(decisions: T[], { dispatch, shutdownRequestedAt, now, booking }: {
-        dispatch: typeof dispatchShutdown; shutdownRequestedAt: SinceState; now: number; booking?: Booking; }): T[] {
+function dispatchOff<T extends { worker: { name: string; }; decision: Decision; }>(decisions: T[], { dispatch, shutdownRequestedAt, now, booking, stamped }: {
+        dispatch: typeof dispatchShutdown; shutdownRequestedAt: SinceState; now: number; booking?: Booking; stamped: () => void; }): T[] {
   return decisions.map((entry) => {
     const { worker, decision } = entry;
     if (decision.action !== "off") return entry;
@@ -810,6 +817,7 @@ function dispatchOff<T extends { worker: { name: string; }; decision: Decision; 
           + `(status=${dispatched.status}): ${dispatched.log}\n`);
       } else {
         shutdownRequestedAt[worker.name] = now;
+        stamped();
       }
     } finally {
       lease.release();
@@ -935,9 +943,10 @@ export async function tick(deps: {
     ? holdBackIfStale(decided, { now, fetchedAt: previous.fetchedAt, previousRefusal: previous.refusal, checkout })
     : { decisions: decided, refusal: null, fetchedAt: previous.fetchedAt };
 
-  const decisions = apply ? dispatchOff(held, { dispatch, shutdownRequestedAt, now, booking: deps.booking }) : held;
+  const save = () => writeState(statePath, { idleSince, shutdownRequestedAt, fetchedAt, refusal }, deps.write);
+  const decisions = apply ? dispatchOff(held, { dispatch, shutdownRequestedAt, now, booking: deps.booking, stamped: save }) : held;
 
-  writeState(statePath, { idleSince, shutdownRequestedAt, fetchedAt, refusal }, deps.write);
+  save();
   return { decisions, refusal, proofPath };
 }
 

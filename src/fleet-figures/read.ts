@@ -98,6 +98,7 @@ export type ReadOptions = {
 export function readInputs({ storeDir, ledgerPath, now, since, inventory, checkout = CONTROL_PLANE_CHECKOUT_PATH, sinceRecord = SINCE_RECORD, plays = readPlayFailures,
   copyStates = { control: controlStatePath("control"), jobs: controlStatePath("fleet-jobs") }, trialIdle }: ReadOptions): Inputs {
   const store = new JobStore(storeDir);
+  // The ledger is read before the power-off's state: the power-off stamps a box before it lets the lease go, so a reader that finds no lease finds the stamp.
   const ledger = attempt(() => new LeaseLedger(ledgerPath, { now: () => now }).live());
   const read = {
     inventory: attempt(() => inventory().map((box) => ({ name: box.name, parked: Boolean(box.parked) }))),

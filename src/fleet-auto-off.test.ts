@@ -1739,3 +1739,56 @@ test("A11-1094 readPlaysInFlight: a box deploy's own unit is a play, beside the 
   assert.equal(says("running"), "running");
   assert.equal(says("exited"), "none");
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-1118: a box is leased or stamped from the start of its shutdown on.
+// ---------------------------------------------------------------------------------------------------------
+
+const TWO = [...WORKERS, { name: "a11y-worker-3", host: "192.0.2.13", mac: "aa:bb:cc:dd:ee:00" }];
+
+/** One `--apply` tick over two idle, proven boxes and a real state file; `stampedAt` reads that file back. */
+async function twoBoxTick(statuses: number[]) {
+  const t = ledgerAtNow();
+  const dir = mkdtempSync(join(tmpdir(), "auto-off-stamps-"));
+  const statePath = join(dir, "state.json");
+  writeFileSync(statePath, JSON.stringify({ idleSince: { "a11y-worker-2": 0, "a11y-worker-3": 0 }, shutdownRequestedAt: {} }));
+  const stampedAt = () => Object.keys(readState(statePath).shutdownRequestedAt);
+  const atDispatch: string[][] = [];
+  const atRelease: string[][] = [];
+  const booking = { signals: t.booking.signals, shutdown: (box: string) => {
+    const lease = t.booking.shutdown(box);
+    return lease.held ? { ...lease, release: () => { atRelease.push(stampedAt()); lease.release(); } } : lease;
+  } };
+  try {
+    await tick({ workers: TWO, probe: async () => ({ outcome: "idle" }), now: () => IDLE_THRESHOLD_MS, statePath, booking, apply: true, checkout: PROCEED,
+      proofTransport: ledgerSays(JSON.stringify({ provenAt: { "a11y-worker-2": 0, "a11y-worker-3": 0 } })), capturesPath: join(dir, "captures.json"),
+      dispatch: () => { atDispatch.push(stampedAt()); return { status: statuses[atDispatch.length - 1]!, log: "" }; } });
+    return { atDispatch, atRelease, after: stampedAt() };
+  } finally { rmSync(dir, { recursive: true, force: true }); t.done(); }
+}
+
+test("A11-1118 each box's stamp is in the state file when its lease is let go, so before the next box is switched off", async () => {
+  const { atDispatch, atRelease, after } = await twoBoxTick([0, 0]);
+  assert.deepEqual(atDispatch, [[], ["a11y-worker-2"]]);
+  assert.deepEqual(atRelease, [["a11y-worker-2"], ["a11y-worker-2", "a11y-worker-3"]]);
+  assert.deepEqual(after, ["a11y-worker-2", "a11y-worker-3"]);
+});
+
+test("A11-1118 a failed dispatch writes no stamp", async () => {
+  const { atRelease, after } = await twoBoxTick([1, 0]);
+  assert.deepEqual(atRelease, [[], ["a11y-worker-3"]]);
+  assert.deepEqual(after, ["a11y-worker-3"]);
+});
+
+test("A11-1118 the state file is renamed into place, so a reader never catches half of it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auto-off-whole-"));
+  const statePath = join(dir, "state.json");
+  const held = join(dir, "held-open");
+  writeFileSync(statePath, "the earlier record");
+  linkSync(statePath, held);
+  writeState(statePath, { idleSince: {}, shutdownRequestedAt: { "a11y-worker-2": 1 } });
+  assert.equal(readFileSync(held, "utf8"), "the earlier record", "the earlier file was replaced, not written over");
+  assert.deepEqual(readState(statePath).shutdownRequestedAt, { "a11y-worker-2": 1 });
+  assert.deepEqual(readdirSync(dir).sort(), ["held-open", "state.json"], "and no part file is left");
+  rmSync(dir, { recursive: true, force: true });
+});

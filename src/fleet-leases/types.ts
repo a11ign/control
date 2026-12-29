@@ -5,6 +5,9 @@
  */
 export const LEDGER_VERSION = 1;
 
+/** The label of the lease the idle power-off holds across one shutdown: what a reader knows it by. */
+export const POWER_OFF_LEASE_LABEL = "fleet-auto-off";
+
 /** `capture` (a job) and `maintain` (the freeze, a shutdown) are exclusive; `read` (the drift check) is shared with `capture` and refused by `maintain`. */
 export type LeaseKind = "capture" | "maintain" | "read";
 

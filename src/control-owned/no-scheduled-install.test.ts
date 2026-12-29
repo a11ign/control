@@ -242,7 +242,7 @@ test("the figures sender (A11-1061) can start ssh or a shell to ask two read-onl
     "src/checkout-follow/failure.ts", "src/checkout-follow/state.ts",
     "src/control-plane-checkout.ts", "src/control-plane-fleet.ts", "src/control-plane-host.ts", "src/fleet-asleep/asleep.ts", "src/fleet-figures/box-watch.ts", "src/fleet-figures/errors.ts",
     "src/fleet-figures/figures.ts", "src/fleet-figures/kinds.ts", "src/fleet-figures/leased.ts", "src/fleet-figures/outbox.ts", "src/fleet-figures/push.ts",
-    "src/fleet-figures/remote-write.ts", "src/fleet-jobs/paths.ts", "src/fleet-jobs/route.ts", "src/fleet-jobs/store.ts", "src/fleet-jobs/types.ts",
+    "src/fleet-figures/remote-write.ts", "src/fleet-figures/silence.ts", "src/fleet-jobs/paths.ts", "src/fleet-jobs/route.ts", "src/fleet-jobs/store.ts", "src/fleet-jobs/types.ts", "src/fleet-leases/types.ts",
     "src/fleet-parked.ts", "src/worker-fleet-carried.ts",
   ], "no module beyond these");
   const code = [...sources.values()].join("\n");
