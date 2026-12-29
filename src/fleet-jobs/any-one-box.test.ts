@@ -334,3 +334,22 @@ test("an unreadable ledger has no places to refresh", () => {
   assert.deepEqual(ledgerClaims(t.ledger).places(), { queued: [], leased: [] });
   t.done();
 });
+
+test("with nothing held, a job that has too few boxes for its passes fails as it did", async () => {
+  const t = rig(["w2", "w3", "w4"], ["w4"]);
+  const id = t.submit(count(3), { allAtOnce: true, passes: 3 });
+  await t.step();
+  assert.equal(t.stateOf(id)?.state, "failed");
+  t.done();
+});
+
+test("the place an ended job has left behind is left as it is", async () => {
+  const t = rig(["w2", "w3"], ["w3"]);
+  const id = t.submit(count(1));
+  t.ledger.enqueue({ id, holder: holderOf(id), kind: "capture", label: "A11-243", want: { count: 1 }, enqueuedAt: 1 });
+  t.store.writeState(id, { version: 1, state: "failed", boxes: [], readings: {}, dropped: [], captures: [], notes: [], startedAt: null });
+  t.submit(count(1));
+  await t.step();
+  assert.equal(t.cannotUseOf(id), undefined);
+  t.done();
+});
