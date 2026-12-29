@@ -602,7 +602,7 @@ test("a second job whose box does not answer yet asks for it again no sooner tha
 test("a box put back while the second job woke it goes to the older job that could not use it before", async () => {
   const inner = staticResolver(boxesNamed("w2"));
   let putBack = () => {};
-  const t = rig(["w2"], { boxes: { ...inner, choose: (...args) => { putBack(); return inner.choose(...args); } } });
+  const t = rig(["w2"], { boxes: { ...inner, choose: (...args) => { if (args[0].kind === "named") putBack(); return inner.choose(...args); } } });
   const first = t.submit(named("w2"), { pages: pages(1) });
   await t.step();
   await t.finishAll([first]);
@@ -615,5 +615,46 @@ test("a box put back while the second job woke it goes to the older job that cou
   await t.step();
   assert.deepEqual(t.captures.busy(), ["w2"]);
   assert.equal(t.state(older).state, "running");
+  t.done();
+});
+
+test("a second job of a `ready` job goes on to the box it could not have at its start", async () => {
+  const t = rig(["w2", "w3"]);
+  const first = t.submit({ kind: "ready" }, { pages: pages(4) });
+  await t.step();
+  await t.finishAll([first]);
+  assert.ok(t.ledger.tryTake({ id: "fj-holder", holder: holderOf("fj-holder"), kind: "capture", label: "another job", boxes: ["w3"] }).taken);
+  const second = t.follow(first);
+  await t.step();
+  await t.step();
+  assert.equal(t.ledger.queued().find((w) => w.id === second)!.partial, true, "its place for w3 stays a partial one");
+  t.ledger.releaseAll("fj-holder");
+  await t.step();
+  await t.finishAll([second]);
+  assert.equal(t.state(second).state, "done", t.state(second).reason ?? "");
+  assert.deepEqual(placed(t, second), placed(t, first));
+  t.done();
+});
+
+test("a box that does not answer while the first job still runs is waited for, however long", async () => {
+  let now = Date.UTC(2026, 9, 25, 9);
+  let silent = false;
+  const t = rig(["w2", "w3", "w4"], { now: () => now, noBoxWaitMs: 1000, health: async (box) => silent && box.name === "w3" ? null : { busy: false, code: "c", environment: {}, policy: {} } });
+  const first = t.submit(named(...ALL), { pages: pages(3) });
+  const second = t.follow(first, { trial: { code: "c" } as unknown as JobRequest["trial"] });
+  await t.step();
+  await t.captures.finish("w2");
+  await t.step();
+  await t.captures.finish("w2");
+  await t.step();
+  assert.equal(t.state(second).state, "running");
+  silent = true;
+  await t.captures.finish("w3");
+  for (let i = 0; i < 4; i++) { now += 60_000; await t.step(); }
+  assert.deepEqual([t.state(second).state, t.state(second).dropped], ["running", []]);
+  silent = false;
+  now += 60_000;
+  await t.finishAll([first, second]);
+  assert.deepEqual(placed(t, second), placed(t, first));
   t.done();
 });

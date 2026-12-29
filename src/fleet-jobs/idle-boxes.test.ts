@@ -356,3 +356,15 @@ test("boxes passed over for the same reason share one line, in number order", ()
   assert.deepEqual(t.lines(), ["3 boxes are idle and no waiting job can use them: w2, w3, w10 (the waiting jobs name other boxes)"]);
   t.done();
 });
+
+test("an idle box a --same-box-as job has had and let go is said to be one it does not name, since it takes a box again when it has work there", () => {
+  const t = rig({}, ["w2", "w3"]);
+  t.hold(["w3"]);
+  const follower = t.queue(named("w2", "w3"), { sameBoxAs: "fj-20261229T100000Z-000001" });
+  assert.ok(t.ledger.take(follower, ["w2"]).taken);
+  t.store.writeState(follower, { version: 1, state: "running", boxes: ["w2"], readings: {}, dropped: [], captures: [], notes: [], startedAt: null });
+  t.ledger.releaseBoxes(follower, ["w2"]);
+  t.claims.enqueue(t.requestOf(follower), { want: { named: ["w3"] } });
+  assert.deepEqual(t.lines(), ["1 box is idle and no waiting job can use it: w2 (the waiting jobs name other boxes)"]);
+  t.done();
+});

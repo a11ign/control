@@ -1,7 +1,8 @@
 /** THE RULE OF `--same-box-as` (A11-1119), pure: which captures may go where, which boxes are still wanted, and when none can come. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { followerCaptures, putOn, sameBox, takeBack } from "./same-box.ts";
+import { harness } from "./runner.fixture.ts";
+import { followerCaptures, putOn, sameBox, sourceOf, takeBack } from "./same-box.ts";
 import type { Source } from "./same-box.ts";
 import type { CaptureEntry, CaptureStatus, JobStateFile } from "./types.ts";
 
@@ -73,4 +74,18 @@ test("a box that leaves takes back only what it had not sent", () => {
   const captures = [entry(A, "w2", "done"), entry(B, "w2", "pending")];
   takeBack(captures, "w2");
   assert.deepEqual(captures.map((c) => c.box), ["w2", ""]);
+});
+
+test("a moved pass goes to the box with no other pass of its page, although that box has more to do", () => {
+  const captures = [entry(A, "w2"), entry(A, "w3", "done", 2), entry(B, "w4"), entry(B, "w4", "done", 2)];
+  const s = source(captures, { boxes: ["w2", "w3", "w4"], dropped: [{ box: "w3", reason: "failing" }] });
+  assert.ok(said(s, follower([A, B], 2)).ready.includes(`${A} 2 w4 from w3`));
+});
+
+test("a source whose request is gone or unreadable has ended, so its follower does not wait for it", () => {
+  const t = harness();
+  assert.deepEqual(sourceOf(t.store, "fj-20250101T000000Z-000000"), { id: "fj-20250101T000000Z-000000", named: [], state: null, ended: true });
+  const unreadable = t.submit({ kind: "named", names: ["w2"] }, { version: 99 as never });
+  assert.equal(sourceOf(t.store, unreadable).ended, true);
+  t.done();
 });
