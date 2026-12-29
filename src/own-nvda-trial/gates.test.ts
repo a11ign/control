@@ -111,6 +111,14 @@ test("A11-1134: another ticket's record on a box refuses both plays' preflight",
   }
 }));
 
+test("A11-1134: trial records that cannot be read refuse the preflight", () => onControl(async (control) => {
+  seed(control, []);
+  control.sh("echo 'not json' > /var/lib/a11y-fleet-trials/trials.json");
+  const refused = await preflight(control, {});
+  assert.equal(refused.status, 2, refused.said);
+  assert.match(refused.said, /REFUSING own-nvda\.yml: .*Nothing was changed/s);
+}));
+
 test("A11-1134: a play running on a named box refuses; one on another box does not", () => onControl(async (control) => {
   control.setUnit("a11y-fleet-deploy-other.service", { description: "a11y-deploy:trial:2026-12-29T00:00:00Z:w4" });
   assert.equal((await preflight(control, {})).status, 0);

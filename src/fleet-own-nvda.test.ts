@@ -89,6 +89,7 @@ function observed(args: string[], given: Given = {}) {
     gh: (ghArgs, into) => {
       gh.push(ghArgs[1]!);
       if (into) {
+        assert.ok(ghArgs.includes("-H"), "a download with no flag is answered empty by a caching gh wrapper");
         writeFileSync(into, DOWNLOAD);
         return "";
       }

@@ -91,7 +91,8 @@ function download(runId: string, repository: string, scratch: string, { gh, unzi
   const found = listed.artifacts.filter((artifact) => /^nvda-.*-a11ign$/.test(artifact.name) && !artifact.expired);
   if (found.length !== 1) throw new Error(`run ${runId} of ${repository} holds ${found.length} unexpired nvda-*-a11ign artifacts, not one`);
   const archive = join(scratch, "artifact.zip");
-  gh(["api", `repos/${repository}/actions/artifacts/${found[0]!.id}/zip`], archive);
+  // The header is GitHub's default. A `gh` wrapper that caches a bare `gh api <path>` by ETag answered this one with nothing and exit 0 (A11-1134).
+  gh(["api", `repos/${repository}/actions/artifacts/${found[0]!.id}/zip`, "-H", "Accept: application/vnd.github+json"], archive);
   if (`sha256:${sha256(archive)}` !== found[0]!.digest) throw new Error(`the download of run ${runId} is not the artifact: its sha256 is not ${found[0]!.digest ?? "given by GitHub"}`);
   const unpacked = join(scratch, "unpacked");
   mkdirSync(unpacked);
