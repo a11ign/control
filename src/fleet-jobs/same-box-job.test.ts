@@ -88,6 +88,7 @@ test("two jobs over three boxes with one slow page: no box is idle while it has 
   assert.equal(quick.length, 8);
   assert.deepEqual([...new Set(quick.map((c) => c.status))], ["done"]);
   assert.deepEqual(statuses(t, first).sort(), ["dispatched", "done", "pending"]);
+  assert.equal(view(t, second).estimate, `unknown: 4 captures wait for the box that reads each in ${first}`);
   await t.finishAll([first, second], { check: noneIdle });
   assert.deepEqual([statuses(t, first), statuses(t, second)], [["done"], ["done"]]);
   assert.deepEqual(placed(t, second), placed(t, first));
@@ -499,5 +500,120 @@ test("the status and the manifest show why a job was submitted with --all-at-onc
   assert.ok(renderView(view(t, plain)).every((line) => !line.startsWith("all at once") && !line.startsWith("same box")));
   assert.equal((t.store.readManifest(told) as { allAtOnceReason: string }).allAtOnceReason, "one reading of every box");
   assert.ok(!("allAtOnceReason" in t.store.readManifest(plain)!));
+  t.done();
+});
+
+/** The first job on w2 and w3, the second on w2 with a page in flight, and the first still on w3 with a page to go. */
+async function shared() {
+  const t = rig(["w2", "w3"]);
+  const first = t.submit(named("w2", "w3"), { pages: pages(4) });
+  const second = t.follow(first);
+  await t.step();
+  await t.captures.finish("w2");
+  await t.captures.finish("w2");
+  await t.step();
+  assert.deepEqual(t.captures.busy(), ["w2", "w3"]);
+  return { t, first, second };
+}
+
+test("a restart with a box of the first job gone while the second holds its other: the first waits for it and is not failed", async () => {
+  const { t, first, second } = await shared();
+  const stopped = t.runner.stop();
+  t.drifting.w3 = "off the manifest";
+  // What was in flight ends; the page w3 still had is moved by the service that comes next.
+  await t.captures.finish();
+  await stopped;
+  const state = t.state(first);
+  state.dropped.push({ box: "w3", reason: "off the manifest" });
+  state.captures.find((c) => c.box === "w3" && c.status === "pending")!.box = "w3";
+  t.store.writeState(first, state);
+  assert.ok(t.ledger.tryTake({ id: second, holder: holderOf(second), kind: "capture", label: "A11-243", boxes: ["w2"] }).taken);
+  const next = new Runner(t.deps);
+  await t.step(next);
+  assert.equal(t.state(first).state, "running", t.state(first).reason ?? "");
+  await t.finishAll([first, second], { runner: next });
+  assert.deepEqual([t.state(first).state, statuses(t, first)], ["done", ["done"]]);
+  assert.deepEqual([t.state(second).state, statuses(t, second)], ["done", ["done"]]);
+  t.done();
+});
+
+test("a box that leaves the first job while a second job of the second holds its others: the first waits and loses no page", async () => {
+  const t = rig(["w2", "w3"]);
+  const first = t.submit(named("w2", "w3"), { pages: pages(4) });
+  const second = t.follow(first);
+  const third = t.follow(second);
+  await t.step();
+  for (let i = 0; i < 4; i++) { await t.captures.finish("w2"); await t.step(); }
+  assert.equal(t.state(third).boxes[0], "w2");
+  assert.deepEqual(t.captures.busy(), ["w2", "w3"]);
+  t.drifting.w3 = "off the manifest";
+  await t.step();
+  delete t.drifting.w3;
+  await t.finishAll([first, second, third]);
+  assert.deepEqual([first, second, third].map((id) => [t.state(id).state, statuses(t, id)]), [["done", ["done"]], ["done", ["done"]], ["done", ["done"]]]);
+  t.done();
+});
+
+test("a free box the first job had let go of is given its pages although the second job holds another", async () => {
+  const t = rig(["w2", "w3", "w4"]);
+  const first = t.submit(named(...ALL), { pages: pages(6) });
+  await t.step();
+  for (const box of ["w2", "w4", "w2", "w4"]) await t.captures.finish(box);
+  await t.step();
+  assert.ok(t.ledger.tryTake({ id: "fj-other", holder: holderOf("fj-other"), kind: "capture", label: "another job", boxes: ["w2"] }).taken);
+  t.drifting.w3 = "off the manifest";
+  await t.step();
+  assert.deepEqual(t.captures.busy(), ["w3", "w4"]);
+  assert.deepEqual(t.state(first).captures.filter((c) => c.status === "failed"), []);
+  t.done();
+});
+
+test("a second job whose source read everything on one box of those it named uses another of them when that box is lost", async () => {
+  const t = rig();
+  assert.ok(t.ledger.tryTake({ id: "fj-holder", holder: holderOf("fj-holder"), kind: "capture", label: "another job", boxes: ["w3", "w4"] }).taken);
+  const first = t.submit(named(...ALL), { pages: pages(2) });
+  await t.step();
+  await t.finishAll([first]);
+  t.ledger.releaseAll("fj-holder");
+  t.drifting.w2 = "off the manifest";
+  const second = t.follow(first);
+  await t.step();
+  await t.finishAll([second]);
+  assert.equal(t.state(second).state, "done", t.state(second).reason ?? "");
+  assert.deepEqual(t.state(second).captures.map((c) => c.box).sort(), ["w3", "w4"]);
+  t.done();
+});
+
+test("a second job whose box does not answer yet asks for it again no sooner than the retry time", async () => {
+  let looks = 0;
+  const inner = staticResolver(boxesNamed("w2"));
+  const t = rig(["w2"], { now: () => Date.UTC(2026, 9, 25, 9), retryQueuedMs: 60_000, health: async () => null,
+    boxes: { ...inner, choose: (...args) => { looks += 1; return inner.choose(...args); } } });
+  const first = t.submit(named("w2"), { pages: pages(1) });
+  await t.step();
+  await t.finishAll([first]);
+  looks = 0;
+  t.follow(first, { trial: { code: "c" } as unknown as JobRequest["trial"] });
+  for (let i = 0; i < 5; i++) await t.step();
+  assert.equal(looks, 1);
+  t.done();
+});
+
+test("a box put back while the second job woke it goes to the older job that could not use it before", async () => {
+  const inner = staticResolver(boxesNamed("w2"));
+  let putBack = () => {};
+  const t = rig(["w2"], { boxes: { ...inner, choose: (...args) => { putBack(); return inner.choose(...args); } } });
+  const first = t.submit(named("w2"), { pages: pages(1) });
+  await t.step();
+  await t.finishAll([first]);
+  t.drifting.w2 = "off the manifest";
+  const older = t.submit(count(1), { pages: ["https://x.test/older"] });
+  const second = t.follow(first, { trial: { code: "c" } as unknown as JobRequest["trial"] });
+  putBack = () => { delete t.drifting.w2; };
+  await t.step();
+  assert.equal(t.store.readState(second), null);
+  await t.step();
+  assert.deepEqual(t.captures.busy(), ["w2"]);
+  assert.equal(t.state(older).state, "running");
   t.done();
 });

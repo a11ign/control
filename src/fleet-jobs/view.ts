@@ -111,13 +111,13 @@ const boxProgress = (captures: CaptureEntry[]): BoxProgress[] => [...new Set(cap
 });
 
 /** The estimate as `status` states it: nothing once the job has ended, "unknown" before a first capture has, otherwise a time. */
-const estimateText = (ended: boolean, eta: number | null, waiting: number): string => {
+const estimateText = (ended: boolean, eta: number | null, waiting: number, source: string | undefined): string => {
   if (ended) return "ended";
-  if (waiting) return `unknown: ${waitForBox(waiting)}`;
+  if (waiting) return `unknown: ${waitForBox(waiting, source)}`;
   return eta === null ? "unknown until the first capture ends" : new Date(eta).toISOString();
 };
 
-const waitForBox = (captures: number): string => `${captures} ${captures === 1 ? "capture waits" : "captures wait"} for another box`;
+const waitForBox = (captures: number, source: string | undefined): string => `${captures} ${captures === 1 ? "capture waits" : "captures wait"} for ${source === undefined ? "another box" : `the box that reads each in ${source}`}`;
 
 /** The boxes a job has: those it was given and has not dropped. */
 const holdingOf = (request: JobRequest, state: JobStateFile | null): JobView["holding"] => ({
@@ -159,10 +159,10 @@ function tallyOf(request: JobRequest, captures: CaptureEntry[]): Pick<JobView, "
 }
 
 /** When the job should end, and how many of its captures wait for a box: an end that leaves those out would read as the job's, so none is said. */
-function endOf(over: boolean, captures: CaptureEntry[], now: number): Pick<JobView, "unplaced" | "estimatedFinish" | "estimate"> {
+function endOf(over: boolean, captures: CaptureEntry[], now: number, source?: string): Pick<JobView, "unplaced" | "estimatedFinish" | "estimate"> {
   const waiting = over ? 0 : unplaced(captures).length;
   const eta = over || waiting ? null : estimateFinish(captures, now);
-  return { unplaced: waiting, estimatedFinish: isoOrNull(eta), estimate: estimateText(over, eta, waiting) };
+  return { unplaced: waiting, estimatedFinish: isoOrNull(eta), estimate: estimateText(over, eta, waiting, source) };
 }
 
 /** What the view says of `--all-at-once` and `--same-box-as`. */
@@ -191,7 +191,7 @@ export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE
     failedCaptures: failedCapturesOf(captures),
     dropped,
     stampMismatches: state ? stampMismatches(state) : [],
-    ...endOf(isTerminal(jobState), captures, now),
+    ...endOf(isTerminal(jobState), captures, now, request.sameBoxAs),
     queue: jobState === "queued" && !cancelled ? queue : null,
     results: { location: resultsLocation(request.id, storeDir), fetch: `fleet job fetch ${request.id} --to <dir>` },
     service: serviceOf(beat, now),
@@ -219,9 +219,9 @@ export function waitsFor(awaiting: Awaiting | null | undefined): string | null {
   return `${what}${awaiting.heldBy.length ? `, held by ${awaiting.heldBy.join(", ")}` : ""}`;
 }
 
-function awaitingLines(view: Pick<JobView, "awaiting" | "unplaced">): string[] {
+function awaitingLines(view: Pick<JobView, "awaiting" | "unplaced" | "sameBoxAs">): string[] {
   const waits = waitsFor(view.awaiting);
-  return [...(waits ? [`waits for: ${waits}`] : []), ...(view.unplaced ? [waitForBox(view.unplaced)] : [])];
+  return [...(waits ? [`waits for: ${waits}`] : []), ...(view.unplaced ? [waitForBox(view.unplaced, view.sameBoxAs?.job)] : [])];
 }
 
 const boxesWord = (count: number): string => count === 1 ? "box" : "boxes";

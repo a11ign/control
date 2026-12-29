@@ -9,6 +9,7 @@ import { followerCaptures, putOn, sameBox, sourceOf, takeBack } from "./same-box
 import type { SameBox } from "./same-box.ts";
 import { captureSent, idleFrom, waitOutIdle } from "./idle.ts";
 import type { Holding } from "./idle.ts";
+import { holderOf } from "./claims.ts";
 import type { Availability, BoxClaims, Queued, Waiting } from "./claims.ts";
 import { cannotUse } from "./cannot-use.ts";
 import { idleFleetOf } from "./idle-boxes.ts";
@@ -137,6 +138,8 @@ type Run = {
    * as `streak` is.
    */
   unproven: Map<string, CaptureEntry[]>;
+  /** Whether the last look for a box to hand pages to found one that a `--same-box-as` job following this one holds (A11-1119). */
+  followerHasBoxes?: boolean;
   /** Ends the loop's wait for a capture: the tick may have changed the job. */
   wake?: () => void;
 };
@@ -302,6 +305,9 @@ export class Runner {
     if (state.value.state === "running") return this.resumeRunning(request.value, state.value);
   }
 
+  /** Whether job `id` asked for boxes too recently to ask again: every ask can wake boxes. */
+  private notYet(id: string): boolean { return (this.retryAt.get(id) ?? 0) > this.d.now(); }
+
   private later(id: string): void { this.retryAt.set(id, this.d.now() + this.d.retryQueuedMs); }
 
   /** A queued job takes its place, or is ended without one: true when it may go on to ask for boxes. */
@@ -367,15 +373,19 @@ export class Runner {
     const held = await this.heldFrom(this.d.claims.availability(id));
     if (held === null) return;
     const candidates = [...new Set(plan.ready.map((p) => p.box))].filter((box) => !held.includes(box));
-    if (!candidates.length) return;
+    if (!candidates.length || this.notYet(id)) return;
+    this.later(id);
     const found = await this.followerJoiners(request, candidates, held);
     if (found === null) return;
     this.giveUpQueued(id, found.dropped);
+    // Waking them takes minutes, in which a box may have been put back that an older job now reserves.
+    await this.refreshPlaces();
     const onTrial = this.onTrialFor(request);
     // A stop came while the boxes woke: this service starts no job (A11-1068).
     if (this.stopping) return this.letGo(id);
     const taking = found.boxes.filter((box) => !onTrial?.[box.name]);
     if (onTrial === null || !taking.length || !this.d.claims.take(id, taking.map((b) => b.name)).claimed) return;
+    this.retryAt.delete(id);
     this.launchFollower(request, source, taking, found.readings);
   }
 
@@ -820,7 +830,7 @@ export class Runner {
     if (startsOnAny(request) && released.size) this.d.claims.releaseBoxes(id, [...released]);
     // Asked before `retake`, which takes a lapsed lease again and would hide that the boxes were free in between.
     const stillHeld = this.d.claims.holds(id);
-    const claim = needed.length ? this.d.claims.retake(request, needed) : { claimed: true as const };
+    const claim = this.retakeAroundFollowers(request, state, needed, released);
     if (!claim.claimed) {
       this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), refusals: new Map(), unproven: new Map(), released }, `could not resume: ${heldByWords(claim.heldBy)}`);
       this.letGo(id);
@@ -829,6 +839,33 @@ export class Runner {
     if (!stillHeld) this.restartIdle(id, state);
     this.d.store.writeState(id, state);
     this.launch({ id, request, state, boxes: new Map(found.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), unproven: new Map(), released });
+  }
+
+  /**
+   * A restarted job takes the boxes it has work on. Such work may have just moved to a box the job had let go of, which a job following it now holds: that
+   * page waits for the box, as it would in a service that had not restarted.
+   */
+  private retakeAroundFollowers(request: JobRequest, state: JobStateFile, needed: string[], released: Set<string>): ReturnType<BoxClaims["retake"]> {
+    const take = (boxes: string[]): ReturnType<BoxClaims["retake"]> => boxes.length ? this.d.claims.retake(request, boxes) : { claimed: true };
+    const claim = take(needed);
+    if (claim.claimed || !Object.values(claim.heldBy).flat().every((holder) => this.follows(holder, request.id))) return claim;
+    for (const box of Object.keys(claim.heldBy)) {
+      takeBack(state.captures, box);
+      released.add(box);
+    }
+    return take(needed.filter((box) => !(box in claim.heldBy)));
+  }
+
+  /** Whether `holder` is a job that follows job `source` with `--same-box-as`, directly or through another follower. */
+  private follows(holder: string, source: string): boolean {
+    const prefix = holderOf("");
+    let id = holder.startsWith(prefix) ? holder.slice(prefix.length) : undefined;
+    while (id !== undefined) {
+      const request = this.d.store.readRequest(id);
+      id = request?.ok ? request.value.sameBoxAs : undefined;
+      if (id === source) return true;
+    }
+    return false;
   }
 
   /**
@@ -1057,7 +1094,8 @@ export class Runner {
     const held = await this.heldFrom(standing);
     if (held === null) return void this.noBoxSince.delete(run.id);
     const candidates = [...new Set(this.sameBoxOf(run).ready.map((p) => p.box))].filter((box) => wanted.includes(box) && !held.includes(box));
-    if (!candidates.length) return;
+    if (!candidates.length || this.notYet(run.id)) return;
+    this.later(run.id);
     const found = await this.followerJoiners(run.request, candidates, held);
     if (found === null) return;
     await this.refreshPlaces();
@@ -1077,6 +1115,7 @@ export class Runner {
     const taking = boxes.filter((box) => !onTrial[box.name] && ready.has(box.name));
     if (!taking.length || !this.d.claims.take(run.id, taking.map((b) => b.name)).claimed) return;
     this.noBoxSince.delete(run.id);
+    this.retryAt.delete(run.id);
     const at = this.iso();
     for (const box of taking) {
       run.boxes.set(box.name, box);
@@ -1488,7 +1527,7 @@ export class Runner {
   private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
     if (run.request.sameBoxAs !== undefined) return takeBack(run.state.captures, name);
     const live = this.handOnTo(run, name);
-    const waiting = this.boxesToCome(run) > 0 || this.followerHasItsBoxes(run, name);
+    const waiting = this.boxesToCome(run) > 0 || run.followerHasBoxes === true;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { only: entry, noBoxApart: waiting ? "unplace" : "share" });
     else this.failUnsent(run.id, entry, leftTheFleet(name, why));
   }
@@ -1498,6 +1537,7 @@ export class Runner {
    * is taken again (with the boxes it still holds), and is given pages only if the ledger grants it, so a page is never sent to a box another job may hold.
    */
   private handOnTo(run: Run, name: string): string[] {
+    run.followerHasBoxes = false;
     // An each-box job has no page to give another box, and a follower's pages are placed by `same-box.ts`, so neither takes one back.
     if (run.request.eachBox || run.request.sameBoxAs !== undefined) return [];
     const others = this.liveBoxes(run).filter((box) => box !== name);
@@ -1506,23 +1546,29 @@ export class Runner {
     const back = others.filter((box) => run.released.has(box));
     if (!back.length) return [];
     try {
-      const claim = this.d.claims.retake(run.request, [...run.state.boxes.filter((box) => !run.released.has(box)), ...back]);
-      if (!claim.claimed) return [];
+      return this.takeAgain(run, back);
     } catch (error) {
       this.d.log(`${run.id}: boxes not taken again, will not be handed pages: ${(error as Error).message}`);
       return [];
     }
-    for (const box of back) run.released.delete(box);
-    return back;
   }
 
-  /**
-   * Whether a box this job let go of is with a `--same-box-as` job that follows it (A11-1119). That job lets it go when its share there is done, so a page
-   * with no box to go to now waits for it, and is not failed for the sake of a job that exists to read the same pages.
-   */
-  private followerHasItsBoxes(run: Run, leaving: string): boolean {
-    const letGo = this.liveBoxes(run).filter((box) => box !== leaving && run.released.has(box));
-    return [...this.running.values()].some((other) => other.request.sameBoxAs === run.id && this.heldNow(other).some((box) => letGo.includes(box)));
+  /** Those of the boxes `back`, which the job let go of, that the ledger grants it again. */
+  private takeAgain(run: Run, back: string[]): string[] {
+    const mine = run.state.boxes.filter((box) => !run.released.has(box));
+    let taking = back;
+    let claim = this.d.claims.retake(run.request, [...mine, ...taking]);
+    if (!claim.claimed) {
+      const { heldBy } = claim;
+      // A follower lets a box go when its share there is done, so a page with no box to go to now waits for it and is not failed.
+      run.followerHasBoxes = Object.values(heldBy).flat().some((holder) => this.follows(holder, run.id));
+      taking = back.filter((box) => !(box in heldBy));
+      if (!taking.length) return [];
+      claim = this.d.claims.retake(run.request, [...mine, ...taking]);
+      if (!claim.claimed) return [];
+    }
+    for (const box of taking) run.released.delete(box);
+    return taking;
   }
 
   private async leaveRefusing(run: Run, name: string, row: Refusal[]): Promise<void> {
@@ -1622,7 +1668,7 @@ export class Runner {
     this.skipMatching(run.id, run.request, run.state, name);
     if (run.request.sameBoxAs !== undefined) takeBack(run.state.captures, name);
     const live = this.handOnTo(run, name);
-    const waiting = this.boxesToCome(run) > 0 || this.followerHasItsBoxes(run, name);
+    const waiting = this.boxesToCome(run) > 0 || run.followerHasBoxes === true;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { noBoxApart: waiting ? "unplace" : "share" });
     else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);

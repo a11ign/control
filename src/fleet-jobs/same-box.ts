@@ -56,8 +56,12 @@ const readBy = (capture: CaptureEntry | undefined): string | null => capture?.st
 const lostReasons = (source: Source, follower: Follower): Map<string, string> =>
   new Map([...(source.state?.dropped ?? []), ...follower.dropped].map((d) => [d.box, d.reason]));
 
-/** The boxes a follower may use: those its source has had (or named, before it has any), but the lost ones. */
-const poolOf = (source: Source, lost: Map<string, string>): string[] => (source.state?.boxes.length ? source.state.boxes : source.named).filter((box) => !lost.has(box));
+/** The boxes a follower may use, but the lost ones: those its source has had and, when none of those is left, the others it named. */
+function poolOf(source: Source, lost: Map<string, string>): string[] {
+  const left = (boxes: string[]): string[] => boxes.filter((box) => !lost.has(box));
+  const had = left(source.state?.boxes ?? []);
+  return had.length ? had : left(source.named);
+}
 
 /** Why a capture does not go to the box that read it: that box is lost, or no box read it. */
 function whyMoved(source: Source, was: CaptureEntry | undefined, lost: Map<string, string>): string {
