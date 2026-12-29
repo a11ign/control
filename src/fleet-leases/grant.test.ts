@@ -219,3 +219,10 @@ test("a count waiter left only a box it cannot use still says who is in the way 
   const alone = ledger([], [waiter("one", { count: 1 }, 2, { cannotUse: ["w4"] })]);
   assert.deepEqual(availability(alone, "one", ["w2", "w4"]).waitingOn, [], "w2 is free for it");
 });
+
+test("a count waiter with a box free for it waits on nobody, and neither does one asked about without the inventory", () => {
+  const big = waiter("big", { count: 2 }, 1, { cannotUse: ["w2", "w4"] });
+  const l = ledger([lease("c", "capture", ["w3"])], [big, waiter("one", { count: 1 }, 2, { cannotUse: ["w4"] })]);
+  assert.deepEqual(availability(l, "one", ["w2", "w3", "w4"]).waitingOn, []);
+  assert.deepEqual(availability(l, "one").waitingOn, []);
+});

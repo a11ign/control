@@ -5,7 +5,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { holderOf } from "./claims.ts";
+import { writeFileSync } from "node:fs";
+import { holderOf, ledgerClaims } from "./claims.ts";
 import { staticResolver } from "./fake-fleet.ts";
 import { remote } from "./remote.ts";
 import { flush, harness, heldCaptures } from "./runner.fixture.ts";
@@ -291,5 +292,45 @@ test("the inventory is read once a tick for the waiting places, however many job
   assert.equal(reads, 1);
   await t.step();
   assert.equal(reads, 2);
+  t.done();
+});
+
+test("a place that already says the right thing is not written again, and one that is only not partial is", async () => {
+  const t = rig(["w2", "w3"], ["w3"]);
+  t.hold(["w2"]);
+  const id = t.submit(count(1));
+  await t.step();
+  const written = () => t.ledger.queued().find((w) => w.id === id)!;
+  const { expiresAt } = written();
+  t.world.at += 1_000;
+  await t.step();
+  assert.equal(written().expiresAt, expiresAt);
+  t.ledger.enqueue({ id, holder: holderOf(id), kind: "capture", label: "A11-243", want: { count: 1 }, cannotUse: ["w3"], enqueuedAt: written().enqueuedAt });
+  await t.step();
+  assert.equal(written().partial, true);
+  t.done();
+});
+
+test("the place of a cancelled job is left as it is until it is let go", async () => {
+  const inner = staticResolver(boxesNamed("w2", "w3"));
+  const seen: (string[] | undefined)[] = [];
+  let cancelled = "";
+  const t = rig(["w2", "w3"], ["w3"], { boxes: { ...inner, choose: async (...args) => {
+    seen.push(t.cannotUseOf(cancelled));
+    return inner.choose(...args);
+  } } });
+  t.submit(count(1));
+  cancelled = t.submit(count(1));
+  t.ledger.enqueue({ id: cancelled, holder: holderOf(cancelled), kind: "capture", label: "A11-243", want: { count: 1 }, partial: true, enqueuedAt: Date.UTC(2026, 9, 25, 9, 0, 2) });
+  t.store.markCancelled(cancelled, new Date(t.world.at).toISOString());
+  await t.step();
+  assert.deepEqual(seen, [undefined]);
+  t.done();
+});
+
+test("an unreadable ledger has no places to refresh", () => {
+  const t = rig(["w2"]);
+  writeFileSync(t.ledger.path, "{ not json");
+  assert.deepEqual(ledgerClaims(t.ledger).places(), { queued: [], leased: [] });
   t.done();
 });

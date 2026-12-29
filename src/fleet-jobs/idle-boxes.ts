@@ -99,7 +99,7 @@ function whyNotTaken(waiter: Waiter, boxes: Box[], inputs: IdleInputs, idle: Box
   const names = boxes.map((box) => box.name).join(", ");
   if (!request) return `${waiter.holder} is ahead of the jobs for ${names}`;
   const who = `${waiter.id} (${request.label})`;
-  const { grantable, excluded, reason } = availability(inputs.ledger, waiter.id, inputs.boxes.map((box) => box.name));
+  const { grantable, excluded, reason } = availability(inputs.ledger, waiter.id);
   const short = shortWords({ waiter, excluded, inputs, idle });
   if (short) return `${who} ${short}`;
   if (!grantable) return `${who} waits: ${reason}`;
