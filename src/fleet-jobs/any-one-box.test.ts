@@ -130,11 +130,13 @@ test("a running job that waits for more has a box put back out of its cannotUse,
   const id = t.submit(count(2));
   await t.step();
   assert.deepEqual(t.stateOf(id)?.boxes, ["w2"]);
+  // Its look for another box, after which the next is not due for a while.
+  await t.step();
   assert.deepEqual(t.cannotUseOf(id), ["w2", "w3"]);
   t.world.trials = [];
-  t.ledger.tryTake({ id: "fj-wake", holder: holderOf("fj-wake"), kind: "capture", label: "another job", boxes: ["w3"] });
   await t.step();
   assert.deepEqual(t.cannotUseOf(id), ["w2"]);
+  assert.deepEqual(t.stateOf(id)?.boxes, ["w2"], "before its next look takes w3");
   t.done();
 });
 
