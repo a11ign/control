@@ -81,3 +81,8 @@ test("a moved box's second address is in neither a named refusal nor a count's",
     assert.doesNotMatch(choice.refusal, ADDRESS);
   }
 });
+
+test("A11-1114: the inventory gives each box its parked mark, and no address", async () => {
+  const both = () => [...inventory(), { name: "a11y-worker-3", url: "http://127.0.0.1:1" }];
+  assert.deepEqual(await inventoryResolver({ inventory: both }).inventory(), [{ name: "a11y-worker-2", parked }, { name: "a11y-worker-3" }]);
+});

@@ -73,9 +73,13 @@ function startOf(waiter: Waiter, free: Map<string, When>, now: number): When {
     const boxes = want.named.map((box): [string, When] => [box, free.get(box) ?? now]);
     start = waiter.partial ? nthEarliest(boxes, 1).when : latest(boxes.map(([, when]) => when));
   } else if (free.size === 0) start = "the inventory could not be read, so the boxes a count can use are not known";
-  else start = nthEarliest(usableBy(waiter, free), waiter.partial || !("count" in want) ? 1 : want.count).when;
+  else start = firstUsable(usableBy(waiter, free), waiter.partial || !("count" in want) ? 1 : want.count);
   return start;
 }
+
+/** When the `n`-th box it can use is free. A waiter that can use none now (A11-1114) has no start to tell. */
+const firstUsable = (usable: [string, When][], n: number): When =>
+  usable.length ? nthEarliest(usable, n).when : "no box it can use is known to come free";
 
 /** After a waiter starts, its boxes are busy until it ends, or unknown when its start or its length is. */
 function hold(waiter: Waiter, start: When, duration: number | string, free: Map<string, When>): void {

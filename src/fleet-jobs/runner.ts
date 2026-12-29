@@ -7,7 +7,10 @@ import { hadBoxes, roomFor, shareWith, startsOnAny, unplaced, wantedAfter, wante
 import type { Wanted } from "./partial-start.ts";
 import { captureSent, idleFrom, waitOutIdle } from "./idle.ts";
 import type { Holding } from "./idle.ts";
-import type { Availability, BoxClaims, Waiting } from "./claims.ts";
+import type { Availability, BoxClaims, Queued, Waiting } from "./claims.ts";
+import { cannotUse } from "./cannot-use.ts";
+import { idleFleetOf } from "./idle-boxes.ts";
+import type { IdleFleet } from "./idle-boxes.ts";
 import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
 import { trialBoxRefusal } from "./trial.ts";
@@ -189,6 +192,8 @@ function namedUnfit({ boxes }: JobRequest, onTrial: Record<string, string>, drif
 const shortOfReadyBoxes = ({ boxes: asked }: JobRequest, { boxes, dropped, short }: Chosen): boolean =>
   short && !(asked.kind === "count" && boxes.length + dropped.length >= asked.count);
 
+const sameBoxes = (a: string[], b: string[]): boolean => a.length === b.length && a.every((box) => b.includes(box));
+
 /** `trialBoxRefusal` of one box from its drift fields and its own `/health` reading. */
 function trialRefusalOf(box: string, fields: Record<string, string[]>, reading: BoxReading | null | undefined, trial: Trial): string | null {
   return trialBoxRefusal({ box, fields: fields[box] ?? [], code: reading?.code ?? null, nvda: reading?.environment?.screenReaderVersion, trial });
@@ -232,6 +237,13 @@ export class Runner {
   private readonly noBoxSince = new Map<string, number>();
   /** The named boxes a queued job found free and could not wake, with why, while it waits for others (A11-1065). In memory: a restart costs one more wake. */
   private readonly unwoken = new Map<string, Map<string, string>>();
+  /**
+   * The free boxes each count job's last look could have had and did not get: not ready, busy or warming (A11-1114). Kept apart from what the records
+   * say, forgotten at the next look and once a box is leased. In memory: a restart costs one look.
+   */
+  private readonly passedOver = new Map<string, Set<string>>();
+  /** The inventory as this tick first read it for the waiting places: it is read over SSH, and every queued job is looked at every tick. */
+  private boxesRead: IdleFleet["boxes"] | null = null;
   private stopping = false;
   private ticking = false;
   private readonly d: Required<RunnerDeps>;
@@ -250,6 +262,7 @@ export class Runner {
   async tick(): Promise<void> {
     if (this.ticking || this.stopping) return;
     this.ticking = true;
+    this.boxesRead = null;
     try {
       this.renewDue = this.d.now() - this.lastRenewAt >= this.d.renewEveryMs;
       if (this.renewDue) { this.lastRenewAt = this.d.now(); this.renewRunning(); }
@@ -301,6 +314,7 @@ export class Runner {
       return this.endUnstarted(request, "failed", `request.json is ${isFactsJob(request) ? "a facts job" : "not a facts job"} at store version ${request.version}: a facts job is version ${FACTS_STORE_VERSION}`);
     }
     this.keepQueued(request);
+    await this.refreshPlaces();
     const standing = this.d.claims.availability(id);
     if (!standing.grantable) { this.noBoxSince.delete(id); return; }
     if ((this.retryAt.get(id) ?? 0) > this.d.now()) return;
@@ -395,10 +409,11 @@ export class Runner {
     const asking = flexible ? this.freeNamesOf(request, held) : request;
     const choice = await this.whileRenewing(() => this.chooseBoxes(asking, unusable));
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
+    this.passedOver.delete(request.id);
     if ("refusal" in choice) return this.whenChoiceRefused(request, asking.boxes, pool, choice.refusal);
-    if (!flexible && held.length && shortOfReadyBoxes(request, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
+    if (!flexible && shortOfReadyBoxes(request, choice.chosen) && this.waitsForHeld(request, held, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
     const { boxes, dropped, short } = choice.chosen;
-    if (flexible && short) await this.cannotUseFree(request, [...held, ...[...boxes, ...dropped].map((b) => b.name)]);
+    if (flexible && short) await this.passOver(request, [...unusable, ...[...boxes, ...dropped].map((b) => b.name)]);
     return this.takeChosen(request, choice.chosen);
   }
 
@@ -423,10 +438,10 @@ export class Runner {
   }
 
   /** No box could be chosen. A job that starts on any of its boxes leaves out the named ones that did not wake, or says which a count cannot use. */
-  private async whenChoiceRefused(request: JobRequest, asked: JobRequest["boxes"], { held, trialNotes }: Pool, reason: string): Promise<{ wait: true } | { fail: string }> {
+  private async whenChoiceRefused(request: JobRequest, asked: JobRequest["boxes"], { held, unusable, trialNotes }: Pool, reason: string): Promise<{ wait: true } | { fail: string }> {
     const flexible = startsOnAny(request);
     if (flexible && request.boxes.kind === "named") return this.noneWoke(request, asked, held, reason);
-    if (flexible) await this.cannotUseFree(request, held);
+    if (flexible) await this.passOver(request, [...unusable]);
     return this.whenNoBoxChosen(request, holdsItBack(request, held), `${reason}${trialNotes}`);
   }
 
@@ -475,15 +490,63 @@ export class Runner {
     return { wait: true };
   }
 
-  /**
-   * Write on a count job's entry the boxes it looked at and did not get, so that a job behind it may use them: every box but `except`. A job with no
-   * entry by now, ended while its boxes woke, gets none back.
-   */
-  private async cannotUseFree(request: JobRequest, except: string[]): Promise<void> {
+  /** Note the boxes a count job's look could have had and did not get: every one but `except` and the parked ones, so a job behind it may use them. */
+  private async passOver(request: JobRequest, except: string[]): Promise<void> {
     if (request.boxes.kind !== "count") return;
-    const cannotUse = await this.knownBut(except);
-    const entry = this.d.claims.waiting(request.id);
-    if (cannotUse && entry) this.d.claims.enqueue(request, { want: entry.want, cannotUse });
+    let inventory: IdleFleet["boxes"];
+    try { inventory = await this.inventory(); } catch (error) {
+      this.d.log(`${request.id}: the fleet could not be read: ${(error as Error).message}`);
+      return;
+    }
+    this.passedOver.set(request.id, new Set(inventory.filter((box) => !box.parked && !except.includes(box.name)).map((box) => box.name)));
+    await this.refreshPlaces();
+  }
+
+  /**
+   * Whether a job short of boxes, that must have them together, waits for the `held` ones: for one it could use. With too few boxes for its passes it
+   * cannot start short, so it waits for any, since one that is on a trial or drifting under a deploy comes back.
+   */
+  private waitsForHeld(request: JobRequest, held: string[], { boxes, dropped }: Chosen): boolean {
+    if (this.usableBy(request.id, held).length) return true;
+    return held.length > 0 && passesRefusal(boxes.length + dropped.length, request.passes) !== null;
+  }
+
+  /** Of `boxes`, those the job's place does not say it cannot use. */
+  private usableBy(id: string, boxes: string[]): string[] {
+    const out = this.d.claims.waiting(id)?.cannotUse;
+    return out ? boxes.filter((box) => !out.includes(box)) : boxes;
+  }
+
+  private async inventory(): Promise<IdleFleet["boxes"]> {
+    return this.boxesRead ??= await this.d.boxes.inventory();
+  }
+
+  /**
+   * KEEP EVERY WAITING PLACE RIGHT (A11-1114): each says which boxes its job cannot use, from one reading of the records, so it reserves no other job's
+   * box and loses none when a box is put back. Records that cannot be read change nothing: they are not proof that a box is unusable.
+   */
+  private async refreshPlaces(): Promise<void> {
+    let records: IdleFleet;
+    try { records = idleFleetOf(await this.inventory(), this.d.drift(), this.d.trials()); } catch (error) {
+      this.d.log(`what waiting jobs cannot use is not refreshed: ${(error as Error).message}`);
+      return;
+    }
+    const { queued, leased } = this.d.claims.places();
+    for (const entry of queued) {
+      for (const box of leased) this.passedOver.get(entry.jobId)?.delete(box);
+      this.refreshPlace(entry, records);
+    }
+  }
+
+  /** One place, written only when it says something else than it should. A job that is cancelled or has ended is only waiting to be let go. */
+  private refreshPlace({ jobId, want, partial, cannotUse: was }: Queued, records: IdleFleet): void {
+    const request = this.d.store.readRequest(jobId);
+    const state = this.d.store.readState(jobId);
+    if (!request?.ok || this.d.store.isCancelled(jobId) || (state?.ok && isTerminal(state.value.state))) return;
+    // A count job takes no box twice. A place for named boxes reserves those and no others.
+    const had = state?.ok ? hadBoxes(state.value) : [];
+    const out = "named" in want ? [] : [...new Set([...cannotUse(request.value, records), ...(this.passedOver.get(jobId) ?? []), ...had])];
+    if (partial !== startsOnAny(request.value) || !sameBoxes(was, out)) this.d.claims.enqueue(request.value, { want, cannotUse: out });
   }
 
   /** The chosen boxes, judged and TAKEN in the ledger, the ones that did not wake included: a named waiter takes exactly what it named. */
@@ -497,6 +560,8 @@ export class Runner {
     const refusal = passesRefusal(boxes.length + dropped.length + wanted, request.passes);
     if (refusal) return { fail: refusal };
     const taken = isFactsJob(request) ? boxes : [...boxes, ...dropped];
+    // A box put back while these woke may be one an older job now reserves.
+    await this.refreshPlaces();
     // Read again with no await before the take: a deploy may have booked, run and let go while the boxes woke, and its records are all that says so.
     const onTrial = this.onTrialFor(request);
     if (onTrial === null || taken.some((box) => onTrial[box.name])) return { wait: true };
@@ -640,6 +705,7 @@ export class Runner {
   private endUnstarted(request: JobRequest, state: "failed" | "cancelled", reason: string): void {
     this.noBoxSince.delete(request.id);
     this.unwoken.delete(request.id);
+    this.passedOver.delete(request.id);
     const ended: JobStateFile = {
       version: request.version, state, reason, boxes: [], readings: {}, dropped: [], captures: [], notes: [],
       startedAt: null, finishedAt: this.iso(),
@@ -879,8 +945,9 @@ export class Runner {
   private say(run: Run, standing: Availability | null): void {
     const { wanted, room } = this.joinable(run);
     const holders = (names: string[]): string[] => [...new Set(names.flatMap((name) => standing?.excluded[name] ?? []))];
+    const usable = (): string[] => this.usableBy(run.id, Object.keys(standing?.excluded ?? {}));
     const awaiting: Awaiting | undefined = room
-      ? { count: wanted.count, boxes: wanted.names, heldBy: holders(wanted.names.length ? wanted.names : Object.keys(standing?.excluded ?? {})) }
+      ? { count: wanted.count, boxes: wanted.names, heldBy: holders(wanted.names.length ? wanted.names : usable()) }
       : undefined;
     if (JSON.stringify(run.state.awaiting) === JSON.stringify(awaiting)) return;
     run.state.awaiting = awaiting;
@@ -896,6 +963,8 @@ export class Runner {
     if (!run || !startsOnAny(run.request) || !this.stillGoing(run)) return;
     this.keepPlace(run);
     if (!this.joinable(run).room) return this.say(run, null);
+    await this.refreshPlaces();
+    if (!this.stillGoing(run)) return;
     const standing = this.d.claims.availability(run.id);
     this.say(run, standing);
     if (!standing.grantable) { this.noBoxSince.delete(run.id); return; }
@@ -904,7 +973,10 @@ export class Runner {
     if (reserved === null) return;
     const held = [...Object.keys(standing.excluded), ...reserved];
     const found = await this.joinersFor(run, held);
-    if (found === null || !this.stillGoing(run)) return;
+    if (found === null) return;
+    // Waking them takes minutes, in which a box may have been put back that an older job now reserves.
+    await this.refreshPlaces();
+    if (!this.stillGoing(run)) return;
     this.admit(run, found);
     this.keepPlace(run);
     this.say(run, standing);
@@ -960,8 +1032,8 @@ export class Runner {
     if (choice === null) return null;
     this.later(run.id);
     const chosen = "refusal" in choice ? [] : [...choice.chosen.boxes, ...choice.chosen.dropped].map((b) => b.name);
-    // The boxes it has had are listed too: it takes none of them again.
-    if ("refusal" in choice || choice.chosen.short) await this.cannotUseFree(request, [...held.filter((box) => !had.includes(box)), ...chosen]);
+    this.passedOver.delete(run.id);
+    if ("refusal" in choice || choice.chosen.short) await this.passOver(request, [...excluded, ...chosen]);
     if ("refusal" in choice) {
       this.d.log(`${run.id}: no box joins: ${choice.refusal}`);
       return { boxes: [], dropped: [] };
@@ -1385,6 +1457,7 @@ export class Runner {
     run.state.finishedAt = this.iso();
     delete run.state.awaiting;
     this.noBoxSince.delete(run.id);
+    this.passedOver.delete(run.id);
     if (reason) run.state.reason = reason;
     this.persist(run);
     const selfAgreement = selfAgreementField({ request: run.request, state: run.state, readRecord: (file) => this.d.store.readRecord(run.id, file) });

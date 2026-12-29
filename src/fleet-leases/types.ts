@@ -38,7 +38,10 @@ export type Waiter = {
   label: string;
   /** It may take some of its boxes now and the rest later (A11-1065). `want` is then what it still wants. */
   partial?: boolean;
-  /** Free boxes a partial count waiter looked at and could not use (drifting, on trial, not ready): it does not reserve them. */
+  /**
+   * Boxes a count or `ready` waiter cannot use (parked, drifting, on trial; for a partial one also free boxes it looked at and did not get, or has had):
+   * it does not reserve them (A11-1114).
+   */
   cannotUse?: string[];
 };
 

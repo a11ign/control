@@ -8,13 +8,13 @@ import type { CaptureEntry, JobRequest, JobStateFile } from "./types.ts";
 export type Flexibility = Pick<JobRequest, "boxes"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore">>;
 
 /**
- * Whether a job starts on any of its boxes: a page job (trial jobs included) that names two or more, or asks for a count of two or more. Not one that
+ * Whether a job starts on any of its boxes: a page job (trial jobs included) that names two or more, or asks for a count. Not one that
  * says it needs them all (`--all-at-once`, `--every-box`), one whose proof is about the whole set (`--each-box`, `--idle-before`), a job of cases (a
  * group goes whole) or a facts read. THE ONLY PLACE THAT DECIDES THIS.
  */
 export function startsOnAny({ boxes, kind, cases, allAtOnce, everyBox, eachBox, idleBefore }: Flexibility): boolean {
   if (kind === "facts" || cases !== undefined || allAtOnce || everyBox || eachBox || idleBefore !== undefined) return false;
-  return boxes.kind === "named" ? boxes.names.length >= 2 : boxes.kind === "count" && boxes.count >= 2;
+  return boxes.kind === "named" ? boxes.names.length >= 2 : boxes.kind === "count" && boxes.count >= 1;
 }
 
 /** The boxes a job waits for: how many, and their names when it named them. */

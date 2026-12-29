@@ -16,7 +16,9 @@ import { storeDirFromEnv } from "./paths.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerDirFromEnv, ledgerPathIn } from "../fleet-leases/paths.ts";
 import { availability, inOrder } from "../fleet-leases/grant.ts";
-import { ledgerClaims } from "./claims.ts";
+import { ledgerClaims, wantOf } from "./claims.ts";
+import type { Waiting } from "./claims.ts";
+import { cannotUse } from "./cannot-use.ts";
 import { bodyRefusal, casesRefusal } from "./cases.ts";
 import { passesRefusal } from "./plan.ts";
 import { idleRefusal } from "./idle.ts";
@@ -209,15 +211,24 @@ function withoutTrialSpec(payload: SubmitPayload): Omit<SubmitPayload, "trialSpe
 }
 
 /**
+ * What the new job's place says it cannot use, so that it holds up no other box from the start (A11-1114). Records that cannot be read refuse no job: the
+ * place then reserves every box until the service's next look.
+ */
+function waitingAtSubmit(request: JobRequest, idleFleet: RemoteDeps["idleFleet"]): Waiting | undefined {
+  if (!idleFleet) return undefined;
+  try { return { want: wantOf(request.boxes), cannotUse: cannotUse(request, idleFleet()) }; } catch { return undefined; }
+}
+
+/**
  * A new job joins the ledger's queue BEFORE its request is written (A11-834): from here on auto-off sees which boxes it wants, though the service may not look
  * for minutes. Written the other way round, the service could take the lease first and the late entry would stay beside it. A ledger that is busy or unreadable
  * does not refuse the job, since the service queues it on its next look; the words say so, and are empty otherwise.
  */
-export function queueAndWrite({ store, ledger }: Pick<RemoteDeps, "store" | "ledger">, request: JobRequest): string {
+export function queueAndWrite({ store, ledger, idleFleet }: Pick<RemoteDeps, "store" | "ledger" | "idleFleet">, request: JobRequest): string {
   const claims = ledger ? ledgerClaims(ledger) : null;
   let unqueued = "";
   try {
-    claims?.enqueue(request);
+    claims?.enqueue(request, waitingAtSubmit(request, idleFleet));
     if (claims && claims.place(request.id) === null) unqueued = "the lease ledger is unreadable";
   } catch (cause) { unqueued = (cause as Error).message; }
   try { store.writeRequest(request); } catch (error) {
@@ -413,7 +424,7 @@ function leaseList(deps: RemoteDeps, now: number): RemoteResult {
   const queue = inOrder(read.ledger.queue).map((w, i) => {
     const estimate = estimateFor(at, w.id);
     return { ...w, place: i + 1, of: read.ledger.queue.length, estimatedStart: estimate.estimatedStart === null ? null : new Date(estimate.estimatedStart).toISOString(),
-      estimateReason: estimate.reason, waitingOn: availability(read.ledger, w.id).waitingOn };
+      estimateReason: estimate.reason, waitingOn: availability(read.ledger, w.id, at.fleet).waitingOn };
   });
   return ok({ at: new Date(now).toISOString(), leases: read.ledger.leases, queue, ...boxesOf(deps) });
 }

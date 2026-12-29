@@ -282,11 +282,20 @@ test("a job that takes some of its boxes is not said to need all of them", () =>
   t.done();
 });
 
-test("a trial job behind a job that holds the whole line is said to wait for it", () => {
+test("a trial job behind a job that has not said what it cannot use is said to wait for it", () => {
   const t = rig({ drifting: { w3: "off the manifest: Worker code" } });
   const head = t.queue(count(2), { allAtOnce: true });
   const trial = t.queue(named("w3"), { trial: { layer: "nvda-worker", package: "p", version: "1.0.0", code: "c" } });
-  assert.ok(t.lines().includes(`${trial} (A11-243) waits: fleet-jobs:${head} is ahead of it in the queue, waiting for 2 boxes (this holds back w3)`), t.lines().join("\n"));
+  assert.ok(t.lines().includes(`${trial} (A11-243) waits: w3 is held by fleet-jobs:${head} (this holds back w3)`), t.lines().join("\n"));
+  t.done();
+});
+
+test("a job that needs all its boxes at once does not say it waits for a held box it cannot use (A11-1114)", () => {
+  const t = rig({ drifting: { w4: "off the manifest: Worker code" } });
+  t.hold(["w3", "w4"]);
+  const id = t.queue(count(2), { allAtOnce: true });
+  t.claims.enqueue(t.requestOf(id), { want: { count: 2 }, cannotUse: ["w4"] });
+  assert.equal(t.lines()[1], `${id} (A11-243) needs all 2 boxes at once and 1 is free; waits for w3, held by ${HOLDER}`);
   t.done();
 });
 
