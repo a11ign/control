@@ -104,7 +104,7 @@ export function controlMachine() {
   const ledger = new LeaseLedger(ledgerPathIn(root));
   const lockFile = FLEET_LOCK_PATH.replace(CONTROL_PLANE_CHECKOUT_PATH, `${root}/checkout`);
   return {
-    ledger, units, setUnit,
+    ledger, units, setUnit, sh,
     held: () => ledger.held(),
     claims: (): { operation: string; holder: string; boxes?: string[]; waiting?: boolean; endedAt?: number }[] =>
       (existsSync(lockFile) ? (JSON.parse(readFileSync(lockFile, "utf8")) as { claims: [] }).claims : []),

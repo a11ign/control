@@ -297,8 +297,9 @@ export function idleWords(holder: string, { idleSince, waiting = [], ask = "none
 /** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
 /** The commands that undo what a box's record names: the worker's trial, our own NVDA, or both. */
 function putBackAdvice({ release, ownNvda, owner, box }: TrialStatus): string {
-  const ownOff = ownNvda === undefined ? null : `pnpm run fleet:own-nvda -- --off --owner=${owner} --limit=${box}`;
-  return [release === NO_WORKER_TRIAL ? null : "pnpm run fleet:deploy", ownOff].filter(Boolean).join(" and ");
+  if (ownNvda === undefined) return "pnpm run fleet:deploy";
+  const own = `--owner=${owner} --limit=${box}`;
+  return release === NO_WORKER_TRIAL ? `pnpm run fleet:own-nvda -- --off ${own}` : `pnpm run fleet:own-nvda -- --put-back ${own} --allow-protocol-change`;
 }
 
 export function trialLines(statuses: TrialStatus[], now: number): string[] {

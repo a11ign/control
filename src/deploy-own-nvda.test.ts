@@ -29,7 +29,7 @@ const CODE = "d27e9c0806f878a2";
 const SHA = "0123456789012345678901234567890123456789";
 
 /** Runs the check and then the Report over one box per entry, dropping a box that fails, as the trial play does. */
-function deployRead(boxes: Record<string, object | null>) {
+function deployRead(boxes: Record<string, object | null>, vars: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-own-nvda-"));
   try {
     const modules = join(dir, "collections/ansible_collections/ansible/windows/plugins/modules");
@@ -42,7 +42,7 @@ function deployRead(boxes: Record<string, object | null>) {
     writeFileSync(join(dir, "hosts.ini"), `[boxes]\n${Object.keys(boxes).map((name) => `${name} ansible_connection=local a11y_repo_path=${join(dir, name)}\n`).join("")}`);
     writeFileSync(join(dir, "play.json"), JSON.stringify([{
       hosts: "boxes", gather_facts: false, any_errors_fatal: false,
-      vars: { guest_head: { stdout: SHA }, served_code: CODE, expected_code: { stdout: CODE } },
+      vars: { guest_head: { stdout: SHA }, served_code: CODE, expected_code: { stdout: CODE }, ...vars },
       tasks: [{ "ansible.builtin.import_tasks": "tasks/verify-own-nvda.yml" }],
       post_tasks: PLAYS[0]!.post_tasks,
     }]));
@@ -78,6 +78,15 @@ test("boxes that pass leave the run a success", SKIP, () => {
   const run = deployRead({ right: RIGHT_BUILD, guidepup: NOT_INSTALLED });
   assert.equal(run.status, 0, run.log);
   assert.deepEqual(run.readBack.sort(), ["guidepup", "right"]);
+});
+
+test("A11-1134: with own_nvda_follows a build the release refuses is warned about, not failed: the next play replaces it", SKIP, () => {
+  const followed = deployRead({ older: OLDER_BUILD }, { own_nvda_follows: "true" });
+  assert.equal(followed.status, 0, followed.log);
+  assert.deepEqual(followed.readBack, ["older"]);
+  assert.match(followed.said, /WARNING: older: our NVDA on this box is run 51221135139 .* The next play replaces or removes it\./, followed.log);
+  const alone = deployRead({ older: OLDER_BUILD }, { own_nvda_follows: "false" });
+  assert.notEqual(alone.status, 0, alone.log);
 });
 
 test("a checker that cannot answer fails the box with its own words", SKIP, () => {

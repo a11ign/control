@@ -146,7 +146,7 @@ test("A11-205: --preflight is the upgrade's gates and nothing else: only patch.y
   for (const args of [["--playbook=deploy.yml", "--preflight"], ["--playbook=patch.yml", "--preflight"]]) {
     const run = spawnSync(process.execPath, [WRAPPER, ...args], { encoding: "utf8", env });
     assert.equal(run.status, 2, args.join(" "));
-    assert.match(run.stderr, /refusing --preflight: it asks patch\.yml's gates for an --apply run, and nothing else/, args.join(" "));
+    assert.match(run.stderr, /refusing --preflight: it asks the gates of patch\.yml --apply, or of a deploy\.yml or own-nvda\.yml of named boxes/, args.join(" "));
   }
   // negative control: with --apply on patch.yml the flag is accepted, and the next thing to refuse is something else (the ref)
   const accepted = spawnSync(process.execPath, [WRAPPER, "--playbook=patch.yml", "--apply", "--preflight", "--ref=not a ref"], { encoding: "utf8", env });

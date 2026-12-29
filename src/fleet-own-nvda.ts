@@ -1,72 +1,202 @@
 /**
- * `pnpm run fleet:own-nvda` (A11-1094): put our NVDA on named boxes, or take it off (`--off`), for a ticket that `--owner` names. It is `fleet-playbook.ts`
- * running `ansible/own-nvda.yml`, which leases the boxes, refuses one that another ticket holds, and records the build in the box's trial record.
+ * `pnpm run fleet:own-nvda` (A11-1094, A11-1134): put our NVDA on named boxes, or take it off, for a ticket that `--owner` names.
  *
  * With `--trial` it does both halves of a trial under ONE lease: the trial worker (`deploy.yml --trial`), then our NVDA, so no other ticket gets the boxes
- * in between.
+ * in between. `--put-back` undoes both: the manifest's worker, then our NVDA off, then the ticket's own folder on the control machine.
  *
  * ```
+ * pnpm run fleet:own-nvda -- --owner=A11-932 --limit=a11y-worker-7 --trial=nvda-worker@0.30.7 --trial-core=<sha> --own-nvda-run=<run id> --allow-protocol-change
+ * pnpm run fleet:own-nvda -- --put-back --owner=A11-932 --limit=a11y-worker-7 --allow-protocol-change
  * pnpm run fleet:own-nvda -- --owner=A11-932 --limit=a11y-worker-7
- * pnpm run fleet:own-nvda -- --owner=A11-932 --limit=a11y-worker-7 --trial=@a11ign/screenreader-worker@0.30.7
  * pnpm run fleet:own-nvda -- --off --owner=A11-932 --limit=a11y-worker-7
  * ```
+ *
+ * ORDER: what the command line shows, the lease, the build on the control machine with its fingerprint, both plays' gates (`--preflight`), and only then a
+ * play that changes a box.
  */
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { flagValue } from "./worker-fleet-carried.ts";
-import { parseOwner } from "./fleet-jobs/trial.ts";
-import { ownNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
+import { parseTrialSpec } from "./fleet-jobs/trial.ts";
+import { ownNvdaRun, type OwnNvdaPin, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
 import { deployLeaseId, deployLeaseTtlMs, releaseDeployLease, takeOverSsh } from "./fleet-leases/deploy-lease.ts";
-import { sshToControlPlane } from "./control-plane-fleet.ts";
+import { controlPlaneInvocation, sshToControlPlane } from "./control-plane-fleet.ts";
+import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
+import { DEFAULT_DIR, findOrFetch, removeMade, type BuildDeps } from "./own-nvda-trial/build.ts";
+import { addOnLines, askRelease, type Verdict } from "./own-nvda-trial/release.ts";
+import { removeTicketFolder, type Lease } from "./own-nvda-trial/remove.ts";
+import { commandRefusal, deployArgs, modeOf, ownNvdaPlayArgs } from "./own-nvda-trial/play-args.ts";
 
 const DISPATCHER = fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url));
 /** Both plays, each watched for its own half hour. */
 const BOTH_PLAYS_MS = 60 * 60_000;
 /** Exit statuses after which no play is left on the boxes: it succeeded, was refused, or ended having failed on some or all of them. */
 const NO_PLAY_LEFT = [0, 1, 2, 3, 6];
+/** How long the second play waits for a checkout or a fleet claim that another run took after the gates were asked. */
+const SECOND_PLAY_WAIT_MINUTES = 10;
+const SEND_TIMEOUT_MS = 10 * 60_000;
 
-const DEPLOY_ONLY = ["--trial=", "--trial-core=", "--trial-nvda="];
-const OWN_NVDA_ONLY = ["--off", "--own-nvda-pin="];
-
-const without = (args: string[], flags: string[]): string[] => args.filter((arg) => !flags.some((flag) => (flag.endsWith("=") ? arg.startsWith(flag) : arg === flag)));
-
-export type OwnNvdaDeps = {
+export type OwnNvdaDeps = BuildDeps & {
   /** `fleet-playbook.ts` with these arguments; its exit status. */
   play: (args: string[]) => number;
-  remote: (command: string, options?: { capture?: boolean; timeoutMs?: number }) => unknown;
   say: (line: string) => void;
+  askRelease: (version: string, lines: string[]) => Verdict | null;
+  leases: () => Lease[];
+  /** `ansible/files/own-nvda.json`. */
+  production: () => OwnNvdaPin;
 };
+
+/** A file of this machine, written to `path` on the control machine over the same route every command takes. */
+function sendToControlPlane(local: string, path: string): void {
+  const { file, args } = controlPlaneInvocation(`cat > '${path}'`);
+  const input = openSync(local, "r");
+  try { execFileSync(file, args, { stdio: [input, "ignore", "inherit"], timeout: SEND_TIMEOUT_MS }); } finally { closeSync(input); }
+}
+
+function gh(args: string[], into?: string): string {
+  if (!into) return execFileSync("gh", args, { encoding: "utf8" });
+  const output = openSync(into, "w");
+  try { execFileSync("gh", args, { stdio: ["ignore", output, "inherit"] }); } finally { closeSync(output); }
+  return "";
+}
+
+function liveLeases(): Lease[] {
+  const reply = callJobService(controlPlaneTransport, ["lease-list"]);
+  if (!reply.reached || reply.code !== 0) throw new Error(`could not learn which boxes are leased (${reply.stderr.trim() || `exit ${reply.code}`})`);
+  return (JSON.parse(reply.stdout) as { leases: Lease[] }).leases;
+}
 
 const REAL_DEPS: OwnNvdaDeps = {
   // A play stopped by a signal has no status, and may still be running: it reads as ssh's failure does.
   play: (args) => spawnSync(process.execPath, [DISPATCHER, ...args], { stdio: "inherit" }).status ?? 255,
-  remote: (command, options) => sshToControlPlane(command, { capture: true, ...options }),
+  remote: (command) => sshToControlPlane(command, { capture: true }),
   say: (line) => process.stderr.write(line),
+  send: sendToControlPlane,
+  gh,
+  unzip: (archive, directory) => { execFileSync("python3", ["-I", "-m", "zipfile", "-e", archive, directory]); },
+  askRelease,
+  leases: liveLeases,
+  production: () => (ownNvdaRun({ owner: "", off: false, pinPath: undefined }) as OwnNvdaRun).pin,
 };
 
 /** What refuses the command before anything is leased. */
 function refusalOf(args: string[]): string | null {
-  if (args.some((arg) => arg === "--wait" || arg.startsWith("--wait="))) return "refusing --wait: our NVDA is put on boxes that are free now.";
-  if (flagValue(args, "trial") === undefined) return null;
-  if (args.includes("--off")) return "refusing --off with --trial: a trial is put back with `pnpm run fleet:deploy`, our NVDA taken off with `--off` alone.";
-  if (flagValue(args, "lease") !== undefined) return "refusing --lease with --trial: this command takes the one lease both plays run under.";
-  const owner = parseOwner(flagValue(args, "owner"));
-  if ("refusal" in owner) return `refusing ${owner.refusal}`;
-  const boxes = flagValue(args, "limit");
-  if (!boxes || boxes === "a11y_workers") return "refusing without --limit=<boxes>: the lease is taken on each box named.";
-  // The second play would refuse it only after the trial worker had been deployed.
-  const run = ownNvdaRun({ owner: owner.owner, off: false, pinPath: flagValue(args, "own-nvda-pin") });
+  const refusal = commandRefusal(args);
+  if (refusal) return refusal;
+  if (modeOf(args) === "put-back" || modeOf(args) === "off") return null;
+  const run = ownNvdaRun({ owner: flagValue(args, "owner")!, off: false, pinPath: flagValue(args, "own-nvda-pin") });
   return "refusal" in run ? run.refusal : null;
 }
 
-export function ownNvdaCommand(args: string[], { play, remote, say }: OwnNvdaDeps = REAL_DEPS): number {
-  const refusal = refusalOf(args);
-  if (refusal) {
-    say(`${refusal}\n`);
-    return 2;
+const putBackCommand = (args: string[]): string =>
+  `pnpm run fleet:own-nvda -- --put-back --owner=${flagValue(args, "owner")} --limit=${flagValue(args, "limit")} --allow-protocol-change`;
+
+/** `status` is the command's exit; `playLeft` whether a play may still be on the boxes. */
+type Ended = { status: number; playLeft?: boolean };
+
+const afterPlay = (status: number): Ended => ({ status, playLeft: !NO_PLAY_LEFT.includes(status) });
+
+type Built = { pinPath: string | undefined; dir: string | undefined; made: string | null };
+
+/** The release is asked what it makes of the build: a refusal stops the production pin, and a build named by hand goes on with a warning. */
+function judgeBuild(trial: string, fileList: string, named: boolean, { askRelease: ask, say }: OwnNvdaDeps): string | null {
+  const spec = parseTrialSpec(trial) as { version: string }; // `commandRefusal` refused any other
+  const verdict = ask(spec.version, addOnLines(fileList));
+  if (verdict === null) say(`  WARNING: worker release ${spec.version} does not say which build of our NVDA it needs, so none was checked.\n`);
+  if (verdict === null || verdict.accepted) return null;
+  const said = `the build is ${verdict.found}, and worker release ${spec.version} needs ${verdict.needed}`;
+  if (!named) return `REFUSING: ${said}.`;
+  say(`  WARNING: ${said}. It is installed because it was named.\n`);
+  return null;
+}
+
+/** The build on the control machine, as the play is to be told of it; a pin that is not the caller's own file is written to `scratch`. */
+function readyBuild(args: string[], scratch: string, deps: OwnNvdaDeps): Built | { refusal: string } {
+  const owner = flagValue(args, "owner")!;
+  const given = flagValue(args, "own-nvda-pin");
+  let made: string | null = null;
+  try {
+    const build = findOrFetch({ owner, runId: flagValue(args, "own-nvda-run"), pinPath: given, production: deps.production() }, deps);
+    made = build.made;
+    const trial = flagValue(args, "trial");
+    const refusal = trial === undefined ? null : judgeBuild(trial, deps.remote(`cat '${build.dir}/${build.pin.fileList}'`), build.named, deps);
+    if (refusal) {
+      if (made) removeMade(made, deps.remote);
+      return { refusal };
+    }
+    const asGiven = given !== undefined && JSON.stringify((ownNvdaRun({ owner, off: false, pinPath: given }) as OwnNvdaRun).pin) === JSON.stringify(build.pin);
+    let pinPath = asGiven ? given : undefined;
+    if (build.named && !asGiven) {
+      pinPath = join(scratch, "pin.json");
+      writeFileSync(pinPath, JSON.stringify(build.pin));
+    }
+    return { pinPath, dir: build.dir === DEFAULT_DIR ? undefined : build.dir, made };
+  } catch (cause) {
+    if (made) removeMade(made, deps.remote);
+    return { refusal: `REFUSING: the build could not be made ready: ${(cause as Error).message}. Nothing was started.` };
   }
-  const ownNvdaArgs = ["--playbook=own-nvda.yml", ...without(args, DEPLOY_ONLY)];
-  if (flagValue(args, "trial") === undefined) return play(ownNvdaArgs);
+}
+
+/** Both plays' gates, before either changes a box. The first refusal ends the run. */
+function preflight(plays: string[][], { play }: OwnNvdaDeps): number {
+  for (const args of plays) {
+    const status = play(args);
+    if (status !== 0) return status;
+  }
+  return 0;
+}
+
+function putOn(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
+  const scratch = mkdtempSync(join(tmpdir(), "own-nvda-pin-"));
+  try {
+    const built = readyBuild(args, scratch, deps);
+    if ("refusal" in built) {
+      deps.say(`${built.refusal}\n`);
+      return { status: 2 };
+    }
+    const trial = modeOf(args) === "trial";
+    const addOn = { pinPath: built.pinPath, dir: built.dir, lease };
+    const refused = preflight([...(trial ? [deployArgs(args, { lease, preflight: true })] : []), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], deps);
+    if (refused !== 0) {
+      if (built.made) removeMade(built.made, deps.remote);
+      return { status: refused };
+    }
+    if (trial) {
+      const deployed = deps.play(deployArgs(args, { lease }));
+      if (deployed !== 0) {
+        deps.say(`  our NVDA was NOT put on: the trial worker's deploy exited ${deployed}. Put the boxes back with: ${putBackCommand(args)}\n`);
+        return afterPlay(deployed);
+      }
+    }
+    const status = deps.play(ownNvdaPlayArgs(args, { ...addOn, ...(trial ? { waitMinutes: SECOND_PLAY_WAIT_MINUTES } : {}) }));
+    if (status !== 0 && trial) deps.say(`  our NVDA was NOT put on (exit ${status}). Put the boxes back with: ${putBackCommand(args)}\n`);
+    return afterPlay(status);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function putBack(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
+  const addOn = { off: true, lease };
+  const refused = preflight([deployArgs(args, { lease, preflight: true }), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], deps);
+  if (refused !== 0) return { status: refused };
+  // The worker first: a box whose trial worker no longer answers can then still be put back, since own-nvda.yml needs /health.
+  const deployed = deps.play(deployArgs(args, { lease }));
+  const status = deployed === 0 ? deps.play(ownNvdaPlayArgs(args, { ...addOn, waitMinutes: SECOND_PLAY_WAIT_MINUTES })) : deployed;
+  if (status !== 0) {
+    deps.say(`  the boxes are NOT all back (exit ${status}). Run this again: ${putBackCommand(args)}\n`);
+    return afterPlay(status);
+  }
+  return { status: removeTicketFolder({ owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say) };
+}
+
+/** `body` under the caller's lease, or one taken for both plays and released unless a play may still be on the boxes. */
+function underLease(args: string[], body: (lease: string) => Ended, { remote, say }: OwnNvdaDeps): number {
+  const given = flagValue(args, "lease");
+  if (given !== undefined) return body(given).status;
   const owner = flagValue(args, "owner")!;
   const id = deployLeaseId(owner);
   const lease = takeOverSsh({ id, owner, boxes: flagValue(args, "limit")!.split(","), ttlMs: deployLeaseTtlMs(BOTH_PLAYS_MS) }, remote);
@@ -74,12 +204,29 @@ export function ownNvdaCommand(args: string[], { play, remote, say }: OwnNvdaDep
     say(`REFUSING: the boxes could not all be leased: ${lease.reason}. Nothing was started.\n`);
     return 2;
   }
-  const deployed = play(["--playbook=deploy.yml", ...without(args, OWN_NVDA_ONLY), `--lease=${id}`]);
-  const status = deployed === 0 ? play([...ownNvdaArgs, `--lease=${id}`]) : deployed;
-  if (deployed !== 0) say(`  our NVDA was NOT put on: the trial worker's deploy exited ${deployed}. Run this again without --trial for the boxes that took it.\n`);
-  if (NO_PLAY_LEFT.includes(status)) releaseDeployLease(id, remote, say);
-  else say(`  a play may still be on the boxes (exit ${status}): the lease ${id} is left to lapse.\n`);
-  return status;
+  let ended: Ended = { status: 1 };
+  try {
+    ended = body(id);
+  } finally {
+    if (ended.playLeft) say(`  a play may still be on the boxes (exit ${ended.status}): the lease ${id} is left to lapse.\n`);
+    else releaseDeployLease(id, remote, say);
+  }
+  return ended.status;
+}
+
+export function ownNvdaCommand(args: string[], deps: OwnNvdaDeps = REAL_DEPS): number {
+  const refusal = refusalOf(args);
+  if (refusal) {
+    deps.say(`${refusal}\n`);
+    return 2;
+  }
+  const mode = modeOf(args);
+  if (mode === "off") {
+    const lease = flagValue(args, "lease");
+    const status = deps.play(ownNvdaPlayArgs(args, { off: true, lease }));
+    return status === 0 ? removeTicketFolder({ owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say) : status;
+  }
+  return underLease(args, (lease) => (mode === "put-back" ? putBack(args, lease, deps) : putOn(args, lease, deps)), deps);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = ownNvdaCommand(process.argv.slice(2).filter((arg) => arg !== "--"));
