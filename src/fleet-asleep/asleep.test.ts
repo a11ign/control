@@ -21,6 +21,7 @@ import { readInputs } from "../fleet-figures/read.ts";
 import { figuresFrom, IDLE_WHILE_WAITING } from "../fleet-figures/figures.ts";
 import { fleet } from "../fleet-figures/fleet.fixture.ts";
 import { AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE } from "./records.ts";
+import { parseProofs, parseStamps } from "./asleep.ts";
 import type { Times } from "./asleep.ts";
 import { readAsleepHere } from "./here.ts";
 import { readAsleepLive } from "./read.ts";
@@ -310,7 +311,7 @@ function runWakePlay(checkout: string): { status: number | null; output: string 
   symlinkSync(join(repo, "src"), join(checkout, "src"));
   writeFileSync(join(checkout, "hosts.yml"), `a11y_workers:\n  hosts:\n    ${BOX}:\n      ansible_host: 127.0.0.1\n      mac: "02:00:00:00:00:01"\n`);
   const done = spawnSync("ansible-playbook", ["-i", "hosts.yml", "ansible/wake.yml", "-e", JSON.stringify({ a11y_port: 1, a11y_wol_broadcast: "127.0.0.1", a11y_wake_retries: 1, a11y_wake_delay: 0 })],
-    { cwd: checkout, encoding: "utf8", timeout: 120_000, env: { ...process.env, ANSIBLE_CONFIG: "" } });
+    { cwd: checkout, encoding: "utf8", timeout: 120_000, env: { ...process.env, ANSIBLE_CONFIG: "", ANSIBLE_HOME: join(checkout, ".ansible"), ANSIBLE_REMOTE_TEMP: join(checkout, ".ansible/tmp") } });
   return { status: done.status, output: `${done.stdout}${done.stderr}` };
 }
 
@@ -361,3 +362,14 @@ test("`pnpm run fleet:status`, as a process, reads the records over the control 
   const done = spawnSync(process.execPath, [fileURLToPath(new URL("../fleet-status.ts", import.meta.url)), "--json"], { env, encoding: "utf8", timeout: 60_000 });
   assert.equal(JSON.parse(done.stdout).rows[0].state, "asleep", done.stderr);
 }));
+
+test("a record that holds `null` or a list where the times should be is not one", () => {
+  for (const held of ["null", "[1]", "7"]) {
+    assert.equal(parseStamps(`{"shutdownRequestedAt":${held}}`), null, held);
+    assert.equal(parseProofs(`{"provenAt":${held}}`), null, held);
+  }
+});
+
+test("--allow-offline when no box was silent is refused by name, not thrown", () => {
+  assert.match(linkGate({ chosen: "deploy.yml", gate: null, allowOffline: [BOX] }).refusal!, /refusing --allow-offline=a11y-worker-12: no box is held/);
+});
