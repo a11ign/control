@@ -69,7 +69,8 @@ const usableBy = (waiter: Waiter, free: Map<string, When>): [string, When][] => 
 function startOf(waiter: Waiter, free: Map<string, When>, now: number): When {
   const want = waiter.want;
   let start: When;
-  if ("named" in want) {
+  if ("named" in want && !want.named.length) start = "which boxes it will use is not known yet";
+  else if ("named" in want) {
     const boxes = want.named.map((box): [string, When] => [box, free.get(box) ?? now]);
     start = waiter.partial ? nthEarliest(boxes, 1).when : latest(boxes.map(([, when]) => when));
   } else if (free.size === 0) start = "the inventory could not be read, so the boxes a count can use are not known";

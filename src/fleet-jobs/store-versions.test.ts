@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +31,10 @@ for (const name of jobs) {
     try {
       const { id } = stored<JobRequest>(name, "request.json");
       const before = stored<JobStateFile>(name, "state.json");
-      cpSync(join(STORED, name), resumed.store.jobDir(id), { recursive: true });
+      cpSync(join(STORED, name), resumed.store.jobDir(id), { recursive: true, filter: (from) => !from.endsWith("/source") });
+      // A `--same-box-as` job (version 5) is read with the job it names, which its folder holds under `source/`.
+      const source = join(name, "source");
+      if (existsSync(join(STORED, source))) cpSync(join(STORED, source), resumed.store.jobDir(stored<JobRequest>(source, "request.json").id), { recursive: true });
       assert.deepEqual(unreadableJobs(resumed.store), [], "what the install play asks before it moves");
       // A job that waits for a box takes it on a later look than the one that resumed it, and its run ends only when it has.
       for (let look = 0; look < 20 && resumed.state(id).state === "running"; look++) { await resumed.runner.tick(); await flush(); }

@@ -8,8 +8,10 @@ export const CASE_STORE_VERSION = 2;
 export const FACTS_STORE_VERSION = 3;
 /** A job with `--idle-before` or `--each-box` is written as version 4 (A11-1002): an older service fails it by name and never captures at once on boxes meant to be idle. */
 export const IDLE_STORE_VERSION = 4;
-export type StoreVersion = typeof STORE_VERSION | typeof CASE_STORE_VERSION | typeof FACTS_STORE_VERSION | typeof IDLE_STORE_VERSION;
-export const READABLE_VERSIONS: readonly number[] = [STORE_VERSION, CASE_STORE_VERSION, FACTS_STORE_VERSION, IDLE_STORE_VERSION];
+/** A job with `--same-box-as` is written as version 5 (A11-1119): an older service fails it by name and never places its pages anywhere. */
+export const SAME_BOX_STORE_VERSION = 5;
+export type StoreVersion = typeof STORE_VERSION | typeof CASE_STORE_VERSION | typeof FACTS_STORE_VERSION | typeof IDLE_STORE_VERSION | typeof SAME_BOX_STORE_VERSION;
+export const READABLE_VERSIONS: readonly number[] = [STORE_VERSION, CASE_STORE_VERSION, FACTS_STORE_VERSION, IDLE_STORE_VERSION, SAME_BOX_STORE_VERSION];
 
 /** The `page` of a facts job's entries: one read of one box, which is not a page and is left out of the capture estimate. */
 export const FACTS_PAGE = "facts";
@@ -58,6 +60,10 @@ export type JobRequest = {
   everyBox?: true;
   /** `--all-at-once`: the job starts only when it has every box it asked for, where it would otherwise start on the free ones (A11-1065). */
   allAtOnce?: true;
+  /** Why `--all-at-once` was asked for. Absent from a job stored before a reason was required (A11-1119). */
+  allAtOnceReason?: string;
+  /** `--same-box-as`: the job whose boxes each page and pass of this one goes to (A11-1119). `boxes` is then a copy of that job's, and nothing books from it. */
+  sameBoxAs?: string;
   /** `--idle-before`: the minutes the job holds its boxes and sends them nothing before its first capture (A11-1002). */
   idleBefore?: number;
   /** `--each-box`: every page is captured once on each of the job's boxes, and a capture never moves to another box (A11-1002). */
@@ -118,6 +124,9 @@ export type IdleWindow = { minutes: number; from: string; until: string };
 /** `count` boxes are waited for; `boxes` names them for a job that named its boxes, and is empty for a count. */
 export type Awaiting = { count: number; boxes: string[]; heldBy: string[] };
 
+/** A capture of a `--same-box-as` job that is not on the box that read it in the other job; `from` is null when no box had. */
+export type Moved = { page: string; pass: number; from: string | null; to: string; reason: string };
+
 /** `state.json`: written only by the service. A job with a `request.json` and no `state.json` is `queued`. */
 export type JobStateFile = {
   version: StoreVersion;
@@ -129,6 +138,8 @@ export type JobStateFile = {
   dropped: { box: string; reason: string }[];
   captures: CaptureEntry[];
   notes: string[];
+  /** The captures of a `--same-box-as` job that went to another box than the one that read them. */
+  moved?: Moved[];
   /** When each box that joined a running job did so (A11-1065). */
   joinedAt?: Record<string, string>;
   /** The boxes a running job still waits for, and who holds them; absent when it waits for none. */

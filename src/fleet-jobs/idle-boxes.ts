@@ -122,8 +122,10 @@ function heldBackLines(firsts: Map<Waiter, Box[]>, inputs: IdleInputs, idle: Box
 const PASSED_OVER = ["name other boxes", "have had", "could not use"] as const;
 
 function passedOver(waiter: Waiter, box: string, inputs: IdleInputs): (typeof PASSED_OVER)[number] {
+  const { boxes, sameBoxAs } = inputs.requests.get(waiter.id)!;
+  // A follower takes a box it has had again when it has work there, so one it does not ask for is only one it has none on.
+  if (sameBoxAs !== undefined) return "name other boxes";
   if (inputs.had.get(waiter.id)?.includes(box)) return "have had";
-  const { boxes } = inputs.requests.get(waiter.id)!;
   return boxes.kind === "named" && !boxes.names.includes(box) ? "name other boxes" : "could not use";
 }
 

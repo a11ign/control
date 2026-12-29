@@ -9,7 +9,7 @@ import { holderOf, ledgerClaims } from "./claims.ts";
 import { EXIT, main, realDeps } from "./cli.ts";
 import { idleBoxLines, idleFleetOf } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
-import { remote, submitRefusal } from "./remote.ts";
+import { remote, ALL_AT_ONCE_NEEDS_REASON, submitRefusal } from "./remote.ts";
 import type { SubmitPayload } from "./remote.ts";
 import { harness } from "./runner.fixture.ts";
 import type { BoxRequest, JobRequest } from "./types.ts";
@@ -241,9 +241,17 @@ test("a submit's `allAtOnce` is true or absent, and not beside `ready`", () => {
   const payload: SubmitPayload = { label: "A11-1", pages: ["https://x.test/a"], boxes: count(2), passes: 1, body: {}, freeze: null, submittedBy: "t@h" };
   const refusal = (over: Partial<Record<keyof SubmitPayload, unknown>>) => submitRefusal({ ...payload, ...over } as SubmitPayload, { now: NOW, known: null });
   assert.equal(refusal({}), null);
-  assert.equal(refusal({ allAtOnce: true }), null);
+  assert.equal(refusal({ allAtOnce: true, allAtOnceReason: "one reading of every box" }), null);
   assert.equal(refusal({ allAtOnce: false }), "allAtOnce is true or absent");
-  assert.match(refusal({ allAtOnce: true, boxes: { kind: "ready" } })!, /^--all-at-once is for a number of boxes/);
+  assert.match(refusal({ allAtOnce: true, allAtOnceReason: "why", boxes: { kind: "ready" } })!, /^--all-at-once is for a number of boxes/);
+});
+
+test("the control plane refuses `allAtOnce` with no reason, as an older `fleet` sends it, and names --same-box-as", () => {
+  const payload: SubmitPayload = { label: "A11-1", pages: ["https://x.test/a"], boxes: count(2), passes: 1, body: {}, freeze: null, submittedBy: "t@h", allAtOnce: true };
+  for (const allAtOnceReason of [undefined, "", "   ", "--boxes", "https://x.test/a"]) {
+    assert.equal(submitRefusal({ ...payload, allAtOnceReason }, { now: NOW, known: null }), ALL_AT_ONCE_NEEDS_REASON, String(allAtOnceReason));
+  }
+  assert.match(ALL_AT_ONCE_NEEDS_REASON, /use --same-box-as <job>, which holds no box idle\.$/);
 });
 
 test("a count job that needs all its boxes counts only those it could be given, and is not short when enough are free", () => {

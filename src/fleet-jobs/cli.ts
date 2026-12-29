@@ -2,7 +2,10 @@
  * THE `fleet` COMMAND: submit fleet work, and follow it by job ID (A11-243, ADR `A11-243-adr-0001`).
  *
  *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--every-box] [--passes N] [--steps N] [--trial nvda-worker@<version> [--trial-nvda <version>]]
- *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>] [--idle-before <minutes>] [--each-box] [--all-at-once]
+ *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>] [--idle-before <minutes>] [--each-box] [--all-at-once "<why>"]
+ *     fleet capture submit --pages <file>|<url>... --same-box-as <job> --label <ticket key> [--passes N] [--steps N] [--trial ...] [--probe ...] [--body-json <file>] [--freeze <freeze.json>]
+ *       --same-box-as <job>   to compare two jobs: each page and pass on the box that read it there; no box waits for another
+ *       --all-at-once "<why>" only when the proof is about the whole set of boxes: the job starts when every box is free
  *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>] [--every-box] [--idle-before <minutes>]
  *     fleet job recapture <id> --cases <case id,case id> --label <ticket key>
  *     fleet job status <id> [--json]
@@ -48,7 +51,7 @@ import { statusCommand } from "../fleet-box-status/command.ts";
 import { controlPlaneTransport, controlPlaneTransportFor, loadFleetEnv, parseFleetEnv } from "./route.ts";
 import type { Transport } from "./route.ts";
 import type { Invocation } from "../control-plane-fleet.ts";
-import { REMOTE_EXIT } from "./remote.ts";
+import { ALL_AT_ONCE_NEEDS_REASON, REMOTE_EXIT, besideSameBoxRefusal, isReason } from "./remote.ts";
 import type { RecapturePayload, SubmitPayload } from "./remote.ts";
 import { JOB_ID } from "./store.ts";
 import { entryNoun, leftLines, renderView, standingLine } from "./view.ts";
@@ -232,8 +235,23 @@ const refused = <T extends object>(value: T | { refusal: string }): value is { r
 const CASE_CONFLICTS = ["pages", "passes", "steps", "probe", "body-json", "trial", "trial-nvda"] as const;
 
 /** `--every-box` and `--all-at-once` as the fields a submit sends: none without the flag. */
-const boxFields = (values: { "every-box"?: unknown; "all-at-once"?: unknown }): { everyBox?: true; allAtOnce?: true } =>
-  ({ ...(values["every-box"] ? { everyBox: true as const } : {}), ...(values["all-at-once"] ? { allAtOnce: true as const } : {}) });
+const boxFields = (values: { "every-box"?: unknown; "all-at-once"?: unknown }): { everyBox?: true; allAtOnce?: true; allAtOnceReason?: string } =>
+  ({ ...(values["every-box"] ? { everyBox: true as const } : {}), ...(values["all-at-once"] ? { allAtOnce: true as const, allAtOnceReason: values["all-at-once"] as string } : {}) });
+
+/** Asked before `parseArgs`, whose own error for a missing value does not name `--same-box-as`, and which would take a page URL for the reason. */
+function lacksReason(args: string[]): boolean {
+  return args.some((arg, i) => (arg === "--all-at-once" && !isReason(args[i + 1])) || (arg.startsWith("--all-at-once=") && !isReason(arg.slice("--all-at-once=".length))));
+}
+
+/** What `--same-box-as` cannot stand beside, checked here too: `--boxes` and the rest would be parsed into fields the control plane never sees. */
+const BESIDE_SAME_BOX = ["boxes", "cases", "all-at-once", "every-box", "each-box", "idle-before"] as const;
+
+/** Why `--boxes` or `--same-box-as` is wrong or missing, or null. */
+function boxOptionRefusal(values: Record<string, string | string[] | boolean | undefined>): string | null {
+  if (values["same-box-as"] === undefined) return values.boxes ? null : "--boxes is required: a number of boxes, `ready`, or box names separated by commas";
+  const beside = BESIDE_SAME_BOX.find((flag) => values[flag] !== undefined);
+  return beside ? besideSameBoxRefusal(`--${beside}`) : null;
+}
 
 type SubmitOptions = { idleBefore?: number; eachBox?: true };
 
@@ -277,18 +295,21 @@ function trialFieldsOf({ trial, nvda, boxes }: { trial: string | undefined; nvda
 }
 
 function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: string } {
+  if (lacksReason(args)) return { refusal: ALL_AT_ONCE_NEEDS_REASON };
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
     pages: { type: "string", multiple: true }, boxes: { type: "string" }, passes: { type: "string" }, steps: { type: "string" }, probe: { type: "string" },
-    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" }, "idle-before": { type: "string" }, "each-box": { type: "boolean" }, "all-at-once": { type: "boolean" } } });
+    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" }, "idle-before": { type: "string" }, "each-box": { type: "boolean" }, "all-at-once": { type: "string" }, "same-box-as": { type: "string" } } });
   if (!values.label) return { refusal: "--label is required: the ticket key" };
-  if (!values.boxes) return { refusal: "--boxes is required: a number of boxes, `ready`, or box names separated by commas" };
+  const boxOption = boxOptionRefusal(values);
+  if (boxOption) return { refusal: boxOption };
   if (values["all-at-once"] && values.boxes === "ready") return { refusal: "--all-at-once is for a number of boxes or box names: `ready` names no number to wait for" };
   const options = submitOptionsOf(values);
   if ("refusal" in options) return options;
   if (values.cases !== undefined) return casesPayload(values, positionals, options, deps);
-  const trial = trialFieldsOf({ trial: values.trial, nvda: values["trial-nvda"], boxes: values.boxes });
+  const source = values["same-box-as"];
+  const trial = trialFieldsOf({ trial: values.trial, nvda: values["trial-nvda"], boxes: values.boxes ?? "ready" });
   if ("refusal" in trial) return trial;
-  const boxes = parseBoxes(values.boxes);
+  const boxes = parseBoxes(values.boxes ?? "ready");
   const pages = pagesOf([...(values.pages ?? []), ...positionals], deps.readFile);
   const numbers = numbersOf(values);
   const probes = probeFlags(values.probe);
@@ -297,11 +318,19 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   const { passes, steps } = numbers as { passes: number; steps: number };
   const { extra, freeze } = files as { extra: Record<string, unknown>; freeze: Freeze | null };
   const body = { ...DEFAULT_BODY, steps, ...probes as Record<string, true>, ...extra };
-  return { label: values.label, pages: (pages as { pages: string[] }).pages, boxes: boxes as BoxRequest, passes, body, freeze, submittedBy: deps.submitter(), ...trial, ...boxFields(values), ...options };
+  const where = whereOf(source, boxes as BoxRequest, { passes, asked: values.passes !== undefined });
+  return { label: values.label, pages: (pages as { pages: string[] }).pages, ...where, body, freeze, submittedBy: deps.submitter(), ...trial, ...boxFields(values), ...options } as SubmitPayload;
+}
+
+/** A follower has no boxes of its own, and its passes are the source's unless it says: the control plane fills both. */
+function whereOf(source: string | undefined, boxes: BoxRequest, { passes, asked }: { passes: number; asked: boolean }) {
+  if (source === undefined) return { boxes, passes };
+  return { sameBoxAs: source, ...(asked ? { passes } : {}) };
 }
 
 /** What a submit asked for, in words. */
-function submittedWhat({ cases, pages, passes, eachBox, idleBefore }: SubmitPayload): string {
+function submittedWhat({ cases, pages, passes, eachBox, idleBefore, sameBoxAs }: SubmitPayload): string {
+  if (sameBoxAs !== undefined) return `${pages.length} pages on the same boxes as ${sameBoxAs}`;
   const count = cases ? `${cases.length} ${cases.length === 1 ? "case" : "cases"}` : `${pages.length} pages ${eachBox ? "on each box" : `x ${passes} ${passes === 1 ? "pass" : "passes"}`}`;
   return idleBefore === undefined ? count : `${count} after ${idleBefore} min idle`;
 }
@@ -544,7 +573,9 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
     deps.err(`${(error as Error).message}\n`);
     return EXIT.USAGE;
   }
-  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ... | fleet trial wait|told|keep|idle ... | fleet status [--json]  (see the header of src/fleet-jobs/cli.ts)\n");
+  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ... | fleet trial wait|told|keep|idle ... | fleet status [--json]  (see the header of src/fleet-jobs/cli.ts)\n" +
+    "  --same-box-as <job>   to compare two jobs: each page and pass on the box that read it there; no box waits for another\n" +
+    "  --all-at-once \"<why>\" only when the proof is about the whole set of boxes: the job starts when every box is free\n");
   return EXIT.USAGE;
 }
 

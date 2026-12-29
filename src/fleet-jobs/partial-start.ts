@@ -5,14 +5,15 @@
 import { UNPLACED } from "./plan.ts";
 import type { CaptureEntry, JobRequest, JobStateFile } from "./types.ts";
 
-export type Flexibility = Pick<JobRequest, "boxes"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore">>;
+export type Flexibility = Pick<JobRequest, "boxes"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore" | "sameBoxAs">>;
 
 /**
  * Whether a job starts on any of its boxes: a page job (trial jobs included) that names two or more, or asks for a count. Not one that
  * says it needs them all (`--all-at-once`, `--every-box`), one whose proof is about the whole set (`--each-box`, `--idle-before`), a job of cases (a
- * group goes whole) or a facts read. THE ONLY PLACE THAT DECIDES THIS.
+ * group goes whole) or a facts read. A `--same-box-as` job always takes its boxes one at a time (`same-box.ts`). THE ONLY PLACE THAT DECIDES THIS.
  */
-export function startsOnAny({ boxes, kind, cases, allAtOnce, everyBox, eachBox, idleBefore }: Flexibility): boolean {
+export function startsOnAny({ boxes, kind, cases, allAtOnce, everyBox, eachBox, idleBefore, sameBoxAs }: Flexibility): boolean {
+  if (sameBoxAs !== undefined) return true;
   if (kind === "facts" || cases !== undefined || allAtOnce || everyBox || eachBox || idleBefore !== undefined) return false;
   return boxes.kind === "named" ? boxes.names.length >= 2 : boxes.kind === "count" && boxes.count >= 1;
 }
@@ -24,7 +25,8 @@ export const NOTHING: Wanted = { count: 0, names: [] };
 
 /** What a job still waits for when `had` are the boxes it has had or has given up on. A job that does not start on any box waits for none here. */
 export function wantedAfter(request: Flexibility, had: Iterable<string>): Wanted {
-  if (!startsOnAny(request)) return NOTHING;
+  // A `--same-box-as` job's boxes are not the ones it asked for: `same-box.ts` says which it wants.
+  if (!startsOnAny(request) || request.sameBoxAs !== undefined) return NOTHING;
   const { boxes } = request;
   const gone = new Set(had);
   if (boxes.kind === "named") {
