@@ -35,7 +35,7 @@ export type Waiting = { want: Want; cannotUse?: string[] };
 /** A job's entry as it stands in the queue. */
 export type Queued = Required<Waiting> & { jobId: string; partial: boolean };
 
-export type Enqueued = Pick<JobRequest, "id" | "label" | "boxes" | "submittedAt"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore">>;
+export type Enqueued = Pick<JobRequest, "id" | "label" | "boxes" | "submittedAt"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore" | "sameBoxAs">>;
 
 export interface BoxClaims {
   /**

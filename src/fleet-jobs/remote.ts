@@ -22,6 +22,7 @@ import { cannotUse } from "./cannot-use.ts";
 import { bodyRefusal, casesRefusal } from "./cases.ts";
 import { passesRefusal } from "./plan.ts";
 import { idleRefusal } from "./idle.ts";
+import { followerCaptures, sameBox, sourceOf } from "./same-box.ts";
 import { idleBoxNotes } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
 import { leaseBoxes } from "./lease-boxes.ts";
@@ -48,7 +49,7 @@ import { errorsFrom, LOOKBACK_MS } from "../fleet-figures/errors.ts";
 import { figuresFrom } from "../fleet-figures/figures.ts";
 import { readInputs } from "../fleet-figures/read.ts";
 import type { Inputs } from "../fleet-figures/inputs.ts";
-import { CASE_STORE_VERSION, IDLE_STORE_VERSION, STORE_VERSION, isTerminal } from "./types.ts";
+import { CASE_STORE_VERSION, IDLE_STORE_VERSION, SAME_BOX_STORE_VERSION, STORE_VERSION, isFactsJob, isTerminal } from "./types.ts";
 import type { BoxRequest, CaseSpec, Freeze, GroupSpec, JobRequest, JobState, JobStateFile } from "./types.ts";
 
 /** The remote half's exit codes. `cli.ts` maps them; 1 is left to Node's own "could not run". */
@@ -93,6 +94,10 @@ export type SubmitPayload = {
   everyBox?: true;
   /** `--all-at-once`: the job starts only when it has every box. */
   allAtOnce?: true;
+  /** Why it must have them all together; `submit` refuses `allAtOnce` without it (A11-1119). */
+  allAtOnceReason?: string;
+  /** `--same-box-as`: the source job. Such a submit gives no `boxes`, and `passes` only when asked for: `followerPayload` fills both from the source. */
+  sameBoxAs?: string;
   /** `--idle-before`, in minutes. */
   idleBefore?: number;
   /** `--each-box`: no cases, and one pass. */
@@ -165,10 +170,17 @@ function trialRefusal(p: SubmitPayload): string | null {
   return trialOf(p.trial) === null ? "the trial in this submit is not a layer, package, exact version and worker code" : null;
 }
 
-/** `--all-at-once` waits for a number of boxes, which `ready` does not name. */
-function allAtOnceRefusal({ allAtOnce, boxes }: SubmitPayload): string | null {
+export const ALL_AT_ONCE_NEEDS_REASON = "--all-at-once needs its reason: --all-at-once \"<why the proof needs every box together>\". " +
+  "For the same box for the same page as another job, use --same-box-as <job>, which holds no box idle.";
+
+/** Whether `text` says why: not blank, and not the next option or a page that `--all-at-once` would otherwise swallow. */
+export const isReason = (text: unknown): text is string => typeof text === "string" && text.trim() !== "" && !/^(-|https?:\/\/)/.test(text.trim());
+
+/** `--all-at-once` says why, and waits for a number of boxes, which `ready` does not name. */
+function allAtOnceRefusal({ allAtOnce, allAtOnceReason, boxes }: SubmitPayload): string | null {
   if (allAtOnce === undefined) return null;
   if (allAtOnce !== true) return "allAtOnce is true or absent";
+  if (!isReason(allAtOnceReason)) return ALL_AT_ONCE_NEEDS_REASON;
   return boxes?.kind === "ready" ? "--all-at-once is for a number of boxes or box names: `ready` names no number to wait for" : null;
 }
 
@@ -185,7 +197,8 @@ function submitOptionsRefusal(payload: SubmitPayload): string | null {
 }
 
 /** A request with an option an older service would ignore is written at a version that service refuses. */
-function versionOf({ idleBefore, eachBox, cases }: SubmitPayload): JobRequest["version"] {
+function versionOf({ idleBefore, eachBox, cases, sameBoxAs }: SubmitPayload): JobRequest["version"] {
+  if (sameBoxAs !== undefined) return SAME_BOX_STORE_VERSION;
   if (idleBefore !== undefined || eachBox) return IDLE_STORE_VERSION;
   return cases ? CASE_STORE_VERSION : STORE_VERSION;
 }
@@ -199,7 +212,43 @@ export function submitRefusal(p: SubmitPayload, { now, known }: { now: number; k
   if (p.cases !== undefined) return caseJobRefusal(p, known) ?? freezeRefusal(p.freeze, now);
   if (!Array.isArray(p.pages) || !p.pages.length) return "no pages were given";
   if (!Number.isInteger(p.passes) || p.passes < 1 || p.passes > MAX_PASSES) return `--passes is a whole number from 1 to ${MAX_PASSES}`;
-  return everyBoxRefusal(p) ?? boxesRefusal(p, known) ?? bodyRefusal(p.body) ?? freezeRefusal(p.freeze, now);
+  // A follower's boxes and passes are its source's, which were checked when that job was submitted.
+  const boxes = p.sameBoxAs === undefined ? everyBoxRefusal(p) ?? boxesRefusal(p, known) : null;
+  return boxes ?? bodyRefusal(p.body) ?? freezeRefusal(p.freeze, now);
+}
+
+/** What `--same-box-as` cannot stand beside: each says which boxes, or how they are booked, and the source says that. */
+const BESIDE_SAME_BOX: [keyof SubmitPayload, string][] = [["boxes", "--boxes"], ["cases", "--cases"], ["allAtOnce", "--all-at-once"], ["everyBox", "--every-box"],
+  ["eachBox", "--each-box"], ["idleBefore", "--idle-before"]];
+
+export const besideSameBoxRefusal = (option: string): string => `--same-box-as cannot be used with ${option}: the job it names decides the boxes`;
+
+/** Why the job named by `--same-box-as` cannot be followed, or null. */
+function sourceRefusal(store: JobStore, id: string, source: JobRequest, state: JobStateFile | null): string | null {
+  if (source.cases) return `--same-box-as ${id} is a job of cases: capture them again with fleet job recapture`;
+  if (isFactsJob(source)) return `--same-box-as ${id} is a facts job, which captures no page`;
+  if (source.eachBox) return `--same-box-as ${id} is an --each-box job: submit it again with --each-box and the same box names`;
+  const ended = state ? isTerminal(state.state) : store.isCancelled(id);
+  const captured = state?.captures.some((c) => c.startedAt !== undefined && (c.status === "done" || c.status === "failed"));
+  return ended && !captured ? `--same-box-as ${id} ended without capturing any page` : null;
+}
+
+/** A `--same-box-as` submit with the source's boxes, and its passes where none were asked for; or the first thing wrong with it, in words. */
+function followerPayload(p: SubmitPayload, store: JobStore): SubmitPayload | string {
+  const id = p.sameBoxAs!;
+  const beside = BESIDE_SAME_BOX.find(([field]) => p[field] !== undefined);
+  if (beside) return besideSameBoxRefusal(beside[1]);
+  if (!JOB_ID.test(id)) return `--same-box-as takes a job ID (fj-<time>-<hex>), not ${JSON.stringify(id)}`;
+  const source = store.readRequest(id);
+  const state = store.readState(id);
+  if (!source) return `--same-box-as ${id}: there is no such job`;
+  if (!source.ok || (state && !state.ok)) return `--same-box-as ${id} cannot be read`;
+  const refusal = sourceRefusal(store, id, source.value, state?.ok ? state.value : null);
+  if (refusal) return refusal;
+  const passes = p.passes ?? source.value.passes;
+  if (passes > source.value.passes) return `--passes ${passes} is more than the ${source.value.passes} of ${id}`;
+  const missing = (p.pages ?? []).find((page) => !source.value.pages.includes(page));
+  return missing === undefined ? { ...p, boxes: source.value.boxes, passes } : `--same-box-as ${id} has no page ${missing}`;
 }
 
 /** The payload as the request keeps it: the CLI's `trialSpec` was resolved to `trial` before `submit`, so it is not stored. */
@@ -219,6 +268,10 @@ function waitingAtSubmit(request: JobRequest, idleFleet: RemoteDeps["idleFleet"]
   try { return { want: wantOf(request.boxes), cannotUse: cannotUse(request, idleFleet()) }; } catch { return undefined; }
 }
 
+/** A new follower's place names the boxes its source is known to use. */
+const followerWaiting = (store: JobStore, { pages, passes }: JobRequest, source: string): Waiting =>
+  ({ want: { named: sameBox(sourceOf(store, source), { captures: followerCaptures(pages, passes), dropped: [] }).wanted } });
+
 /**
  * A new job joins the ledger's queue BEFORE its request is written (A11-834): from here on auto-off sees which boxes it wants, though the service may not look
  * for minutes. Written the other way round, the service could take the lease first and the late entry would stay beside it. A ledger that is busy or unreadable
@@ -228,7 +281,7 @@ export function queueAndWrite({ store, ledger, idleFleet }: Pick<RemoteDeps, "st
   const claims = ledger ? ledgerClaims(ledger) : null;
   let unqueued = "";
   try {
-    claims?.enqueue(request, waitingAtSubmit(request, idleFleet));
+    claims?.enqueue(request, request.sameBoxAs === undefined ? waitingAtSubmit(request, idleFleet) : followerWaiting(store, request, request.sameBoxAs));
     if (claims && claims.place(request.id) === null) unqueued = "the lease ledger is unreadable";
   } catch (cause) { unqueued = (cause as Error).message; }
   try { store.writeRequest(request); } catch (error) {
@@ -243,6 +296,11 @@ function submit(deps: Required<Pick<RemoteDeps, "store" | "now">> & RemoteDeps):
   let payload: SubmitPayload;
   try { payload = JSON.parse(deps.stdin?.() ?? "") as SubmitPayload; } catch (cause) { return refuse(`submit reads a JSON request on stdin: ${(cause as Error).message}`); }
   const now = deps.now();
+  if (payload.sameBoxAs !== undefined) {
+    const followed = followerPayload(payload, deps.store);
+    if (typeof followed === "string") return refuse(followed);
+    payload = followed;
+  }
   const why = submitRefusal(payload, { now, known: deps.known ?? null });
   if (why) return refuse(why);
   const down = serviceRefusal(deps.store, now);
@@ -327,7 +385,15 @@ function viewOf(deps: Pick<RemoteDeps, "store" | "ledger" | "known">, id: string
     cancelled: store.isCancelled(id),
     beat: readBeat(store), now, storeDir: store.dir, queue,
     selfAgreement: selfAgreementOfManifest(store.readManifest(id)),
+    sourceState: sourceStateOf(store, request?.ok ? request.value.sameBoxAs : undefined),
   });
+}
+
+function sourceStateOf(store: JobStore, id: string | undefined): string | undefined {
+  if (id === undefined) return undefined;
+  const state = store.readState(id);
+  if (!state) return store.readRequest(id) ? "queued" : "gone";
+  return state.ok ? state.value.state : "unreadable";
 }
 
 /** What the manifest of an ended job says of its self-agreement; null for a job with no manifest yet. */

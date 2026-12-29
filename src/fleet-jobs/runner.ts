@@ -5,8 +5,11 @@ import { HANDED_ON_FAULT, causedByPage, mayBeThePages, metForeignWindow } from "
 import { UNPLACED, passesRefusal, planCaptures, planCases, planEachBox, planFacts, reassign, staysOnItsBox } from "./plan.ts";
 import { hadBoxes, roomFor, shareWith, startsOnAny, unplaced, wantedAfter, wantedBy } from "./partial-start.ts";
 import type { Wanted } from "./partial-start.ts";
+import { followerCaptures, putOn, sameBox, sourceOf, takeBack } from "./same-box.ts";
+import type { SameBox } from "./same-box.ts";
 import { captureSent, idleFrom, waitOutIdle } from "./idle.ts";
 import type { Holding } from "./idle.ts";
+import { holderOf } from "./claims.ts";
 import type { Availability, BoxClaims, Queued, Waiting } from "./claims.ts";
 import { cannotUse } from "./cannot-use.ts";
 import { idleFleetOf } from "./idle-boxes.ts";
@@ -125,6 +128,10 @@ const capturedOnAnotherBox = (captures: CaptureEntry[], failed: CaptureEntry): b
 
 /** Consecutive refusals, timeouts or foreign windows after which a box leaves its job. */
 const REFUSED_LIMIT = 2;
+
+/** Where a job's pages can go now. `followerHasBoxes`: a job following this one holds one of its boxes, so a page may wait for it (A11-1119). */
+type HandOn = { live: string[]; followerHasBoxes: boolean };
+const onTo = (live: string[], followerHasBoxes = false): HandOn => ({ live, followerHasBoxes });
 
 type Run = {
   id: string; request: JobRequest; state: JobStateFile; boxes: Map<string, Box>; streak: Map<string, number>; released: Set<string>;
@@ -296,11 +303,27 @@ export class Runner {
       return;
     }
     if (!request) return;
-    if (!state) return this.startQueued(request.value);
+    if (!state) return request.value.sameBoxAs === undefined ? this.startQueued(request.value) : this.startFollower(request.value, request.value.sameBoxAs);
     if (state.value.state === "running") return this.resumeRunning(request.value, state.value);
   }
 
+  /** Whether job `id` asked for boxes too recently to ask again: every ask can wake boxes. */
+  private notYet(id: string): boolean { return (this.retryAt.get(id) ?? 0) > this.d.now(); }
+
   private later(id: string): void { this.retryAt.set(id, this.d.now() + this.d.retryQueuedMs); }
+
+  /** A queued job takes its place, or is ended without one: true when it may go on to ask for boxes. */
+  private async enterQueue(request: JobRequest): Promise<boolean> {
+    if (this.d.store.isCancelled(request.id)) { this.endUnstarted(request, "cancelled", "cancelled before it started"); return false; }
+    // `kind` is the submit's to set: a facts job is store version 3 and a version-3 request is a facts job. One that says otherwise is not run as either.
+    if (isFactsJob(request) !== (request.version === FACTS_STORE_VERSION)) {
+      this.endUnstarted(request, "failed", `request.json is ${isFactsJob(request) ? "a facts job" : "not a facts job"} at store version ${request.version}: a facts job is version ${FACTS_STORE_VERSION}`);
+      return false;
+    }
+    this.keepQueued(request);
+    await this.refreshPlaces();
+    return true;
+  }
 
   /**
    * A queued job joins the ledger's queue at its submission time, and starts only when the ledger says it holds the turn for boxes it can have. A job
@@ -308,13 +331,7 @@ export class Runner {
    */
   private async startQueued(request: JobRequest): Promise<void> {
     const id = request.id;
-    if (this.d.store.isCancelled(id)) return this.endUnstarted(request, "cancelled", "cancelled before it started");
-    // `kind` is the submit's to set: a facts job is store version 3 and a version-3 request is a facts job. One that says otherwise is not run as either.
-    if (isFactsJob(request) !== (request.version === FACTS_STORE_VERSION)) {
-      return this.endUnstarted(request, "failed", `request.json is ${isFactsJob(request) ? "a facts job" : "not a facts job"} at store version ${request.version}: a facts job is version ${FACTS_STORE_VERSION}`);
-    }
-    this.keepQueued(request);
-    await this.refreshPlaces();
+    if (!(await this.enterQueue(request))) return;
     const standing = this.d.claims.availability(id);
     if (!standing.grantable) { this.noBoxSince.delete(id); return; }
     if ((this.retryAt.get(id) ?? 0) > this.d.now()) return;
@@ -340,6 +357,81 @@ export class Runner {
     for (const { box, reason } of state.dropped) this.d.log(`${id}: ${box} dropped: ${reason}`);
     this.d.store.writeState(id, state);
     this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), unproven: new Map(), released: new Set() });
+  }
+
+  /** What a queued follower can do now, without the boxes it has given up on. */
+  private followerPlan(request: JobRequest, source: string): SameBox {
+    const gone = [...(this.unwoken.get(request.id) ?? [])].map(([box, reason]) => ({ box, reason }));
+    return sameBox(sourceOf(this.d.store, source), { captures: followerCaptures(request.pages, request.passes), dropped: gone });
+  }
+
+  /** A `--same-box-as` job stays queued until it can take a first box on which the other job is done. */
+  private async startFollower(request: JobRequest, source: string): Promise<void> {
+    const id = request.id;
+    if (!(await this.enterQueue(request))) return;
+    const plan = this.followerPlan(request, source);
+    if (plan.stranded) return this.endUnstarted(request, "failed", `no box was left to capture it (${plan.stranded})`);
+    this.nameInPlace(request, plan.wanted);
+    const held = await this.heldFrom(this.d.claims.availability(id));
+    if (held === null) return;
+    const candidates = [...new Set(plan.ready.map((p) => p.box))].filter((box) => !held.includes(box));
+    if (!candidates.length || this.notYet(id)) return;
+    this.later(id);
+    const found = await this.followerJoiners(request, candidates, held);
+    if (found === null) return;
+    this.giveUpQueued(id, found.dropped);
+    // Waking them takes minutes, in which a box may have been put back that an older job now reserves.
+    await this.refreshPlaces();
+    const onTrial = this.onTrialFor(request);
+    // A stop came while the boxes woke: this service starts no job (A11-1068).
+    if (this.stopping) return this.letGo(id);
+    const taking = found.boxes.filter((box) => !onTrial?.[box.name]);
+    if (onTrial === null || !taking.length || !this.d.claims.take(id, taking.map((b) => b.name)).claimed) return;
+    this.retryAt.delete(id);
+    this.launchFollower(request, source, taking, found.readings);
+  }
+
+  private giveUpQueued(id: string, dropped: { box: string; reason: string }[]): void {
+    if (!dropped.length) return;
+    this.unwoken.set(id, new Map([...(this.unwoken.get(id) ?? []), ...dropped.map((d) => [d.box, d.reason] as const)]));
+  }
+
+  /** A follower's place names `wanted`, written only when it says something else. */
+  private nameInPlace(request: JobRequest, wanted: string[]): void {
+    const entry = this.d.claims.waiting(request.id);
+    if (!entry || !("named" in entry.want) || !sameBoxes(entry.want.named, wanted)) this.d.claims.enqueue(request, { want: { named: wanted } });
+  }
+
+  private launchFollower(request: JobRequest, source: string, boxes: Box[], readings: Record<string, BoxReading | null>): void {
+    const id = request.id;
+    const names = boxes.map((b) => b.name);
+    const dropped = this.takeGivenUp(id, names);
+    const state: JobStateFile = {
+      version: request.version, state: "running", boxes: names, readings: Object.fromEntries(names.map((name) => [name, readings[name] ?? null])),
+      dropped, notes: [], captures: followerCaptures(request.pages, request.passes), startedAt: this.iso(),
+    };
+    putOn(state, sameBox(sourceOf(this.d.store, source), state).ready.filter((p) => names.includes(p.box)));
+    for (const { box, reason } of dropped) this.d.log(`${id}: ${box} dropped: ${reason}`);
+    this.d.store.writeState(id, state);
+    this.launch({ id, request, state, boxes: new Map(boxes.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), unproven: new Map(), released: new Set() });
+  }
+
+  /** The boxes a job may not have now, or null when the fleet cannot be read or the job is not the one to take any. */
+  private async heldFrom(standing: Availability): Promise<string[] | null> {
+    if (!standing.grantable) return null;
+    const reserved = await this.reservedFrom(standing);
+    return reserved === null ? null : [...Object.keys(standing.excluded), ...reserved];
+  }
+
+  /** The boxes of `candidates` a follower could take now, woken and judged, and the ones it gives up on. Nothing is taken. */
+  private async followerJoiners(request: JobRequest, candidates: string[], held: string[]): Promise<ReadJoiners | null> {
+    const drifting = this.driftFor(request);
+    const onTrial = this.onTrialFor(request);
+    if (drifting === null || onTrial === null) return null;
+    // A trial job's boxes differ from the manifest in the code it came to try: `judgeJoiners` judges them against the release.
+    if (request.trial) for (const name of candidates) delete drifting[name];
+    const found = await this.namedJoiners(request, candidates, held, { unfit: { ...drifting, ...onTrial } });
+    return found && this.readJoiners(request, found);
   }
 
   /** The boxes a queued job gave up on that it does not start with, forgotten as it starts. */
@@ -371,6 +463,7 @@ export class Runner {
 
   /** What a queued job's entry asks for when it is written again: everything, but the named boxes it has given up on. */
   private queuedWaiting(request: JobRequest): Waiting | undefined {
+    if (request.sameBoxAs !== undefined) return { want: { named: this.followerPlan(request, request.sameBoxAs).wanted } };
     const gone = this.unwoken.get(request.id);
     const { boxes } = request;
     return gone && boxes.kind === "named" ? { want: { named: boxes.names.filter((name) => !gone.has(name)) } } : undefined;
@@ -739,7 +832,7 @@ export class Runner {
     if (startsOnAny(request) && released.size) this.d.claims.releaseBoxes(id, [...released]);
     // Asked before `retake`, which takes a lapsed lease again and would hide that the boxes were free in between.
     const stillHeld = this.d.claims.holds(id);
-    const claim = needed.length ? this.d.claims.retake(request, needed) : { claimed: true as const };
+    const claim = this.retakeAroundFollowers(request, state, needed, released);
     if (!claim.claimed) {
       this.failRun({ id, request, state, boxes: new Map(), streak: new Map(), refusals: new Map(), unproven: new Map(), released }, `could not resume: ${heldByWords(claim.heldBy)}`);
       this.letGo(id);
@@ -748,6 +841,33 @@ export class Runner {
     if (!stillHeld) this.restartIdle(id, state);
     this.d.store.writeState(id, state);
     this.launch({ id, request, state, boxes: new Map(found.map((b) => [b.name, b])), streak: new Map(), refusals: new Map(), unproven: new Map(), released });
+  }
+
+  /**
+   * A restarted job takes the boxes it has work on. Such work may have just moved to a box the job had let go of, which a job following it now holds: that
+   * page waits for the box, as it would in a service that had not restarted.
+   */
+  private retakeAroundFollowers(request: JobRequest, state: JobStateFile, needed: string[], released: Set<string>): ReturnType<BoxClaims["retake"]> {
+    const take = (boxes: string[]): ReturnType<BoxClaims["retake"]> => boxes.length ? this.d.claims.retake(request, boxes) : { claimed: true };
+    const claim = take(needed);
+    if (claim.claimed || !Object.values(claim.heldBy).flat().every((holder) => this.follows(holder, request.id))) return claim;
+    for (const box of Object.keys(claim.heldBy)) {
+      takeBack(state.captures, box);
+      released.add(box);
+    }
+    return take(needed.filter((box) => !(box in claim.heldBy)));
+  }
+
+  /** Whether `holder` is a job that follows job `source` with `--same-box-as`, directly or through another follower. */
+  private follows(holder: string, source: string): boolean {
+    const prefix = holderOf("");
+    let id = holder.startsWith(prefix) ? holder.slice(prefix.length) : undefined;
+    while (id !== undefined) {
+      const request = this.d.store.readRequest(id);
+      id = request?.ok ? request.value.sameBoxAs : undefined;
+      if (id === source) return true;
+    }
+    return false;
   }
 
   /**
@@ -760,6 +880,7 @@ export class Runner {
       for (const entry of state.captures.filter((c) => c.box === box && c.status === "pending")) this.failFactsUnsent(request.id, entry, leftTheFleet(box, "it is no longer in the inventory"));
       return;
     }
+    if (request.sameBoxAs !== undefined) return takeBack(state.captures, box);
     if (!staysOnItsBox(request)) { reassign(state.captures, box, live, { noBoxApart: wantedBy(request, state).count ? "unplace" : "share" }); return; }
     if (request.eachBox) {
       const why = state.dropped.find((d) => d.box === box)!.reason;
@@ -780,7 +901,11 @@ export class Runner {
     this.d.store.writeManifest(run.id, buildManifest({ request: run.request, state: run.state, pins: this.d.pins() }));
     this.running.set(run.id, run);
     // Its place for the boxes it did not get is there before any younger job is looked at.
-    if (startsOnAny(run.request)) {
+    if (run.request.sameBoxAs !== undefined) {
+      const wanted = this.followerWants(run);
+      this.keepFollowerPlace(run, wanted);
+      this.sayFollower(run, wanted, this.d.claims.availability(run.id));
+    } else if (startsOnAny(run.request)) {
       this.keepPlace(run);
       this.say(run, this.d.claims.availability(run.id));
     }
@@ -879,6 +1004,8 @@ export class Runner {
     const inflight = new Map<string, Promise<void>>();
     try {
       while (!this.stopping && !this.d.store.isCancelled(run.id)) {
+        // Before the release, so that a box with more of the other job's pages to take is not let go and asked for again.
+        this.placeSameBox(run);
         this.releaseFinished(run, inflight);
         this.placeUnplaced(run);
         // A finished box is let go first, so a drift record cannot take it out of a job it has no more work in; a box that leaves now is let go at once.
@@ -905,18 +1032,128 @@ export class Runner {
 
   /** Whether captures wait for a box: one that is still to come, or one of the job's own that another job holds for now. */
   private waitsForBox(run: Run): boolean {
+    if (run.request.sameBoxAs !== undefined) return unplaced(run.state.captures).length > 0 && !this.sameBoxOf(run).stranded;
     return unplaced(run.state.captures).length > 0 && (this.boxesToCome(run) > 0 || this.liveBoxes(run).length > 0);
   }
 
   /** No other box is to come, so what was held back goes to the boxes there are, and two passes of a page can share one. */
   private placeUnplaced(run: Run): void {
-    if (!unplaced(run.state.captures).length || this.boxesToCome(run)) return;
-    const live = this.handOnTo(run, UNPLACED);
+    if (run.request.sameBoxAs !== undefined || !unplaced(run.state.captures).length || this.boxesToCome(run)) return;
+    const { live } = this.handOnTo(run, UNPLACED);
     if (!live.length) return;
     const moved = reassign(run.state.captures, UNPLACED, live);
     const shared = moved.filter((m) => run.state.captures.some((c) => c !== m && c.page === m.page && c.box === m.box));
     if (shared.length) run.state.notes.push(`no other box can come, so two passes of ${shared.length} ${shared.length === 1 ? "page" : "pages"} share a box`);
     this.persist(run);
+  }
+
+  private sameBoxOf(run: Run): SameBox {
+    return sameBox(sourceOf(this.d.store, run.request.sameBoxAs!), run.state);
+  }
+
+  /** The boxes a running job holds now: its live ones that it has not let go of. */
+  private heldNow(run: Run): string[] {
+    return this.liveBoxes(run).filter((box) => !run.released.has(box));
+  }
+
+  /** Put on the boxes a follower holds what may go to them now. Nothing for another job. */
+  private placeSameBox(run: Run): void {
+    if (run.request.sameBoxAs === undefined) return;
+    const held = this.heldNow(run);
+    const ready = this.sameBoxOf(run).ready.filter((p) => held.includes(p.box));
+    if (!ready.length) return;
+    putOn(run.state, ready);
+    this.persist(run);
+  }
+
+  /** The boxes a running follower still has to take. */
+  private followerWants(run: Run): string[] {
+    const held = this.heldNow(run);
+    return this.sameBoxOf(run).wanted.filter((box) => !held.includes(box));
+  }
+
+  /** A follower's place names the boxes it has still to take; it has none while there is no such box. */
+  private keepFollowerPlace(run: Run, wanted: string[]): void {
+    if (wanted.length) this.nameInPlace(run.request, wanted);
+    else if (this.d.claims.waiting(run.id)) this.d.claims.unqueue(run.id);
+  }
+
+  private sayFollower(run: Run, wanted: string[], standing: Availability | null): void {
+    const heldBy = [...new Set(wanted.flatMap((box) => standing?.excluded[box] ?? []))];
+    this.sayAwaiting(run, wanted.length ? { count: wanted.length, boxes: wanted, heldBy } : undefined);
+  }
+
+  /** A running follower takes the boxes the other job is done with: woken and checked, then TAKEN, then given their captures. */
+  private async joinFollower(run: Run): Promise<void> {
+    this.placeSameBox(run);
+    let wanted = this.followerWants(run);
+    this.keepFollowerPlace(run, wanted);
+    if (!wanted.length) return this.sayFollower(run, wanted, null);
+    await this.refreshPlaces();
+    if (!this.stillGoing(run)) return;
+    const standing = this.d.claims.availability(run.id);
+    this.sayFollower(run, wanted, standing);
+    const held = await this.heldFrom(standing);
+    if (held === null) return void this.noBoxSince.delete(run.id);
+    const candidates = [...new Set(this.sameBoxOf(run).ready.map((p) => p.box))].filter((box) => wanted.includes(box) && !held.includes(box));
+    if (!candidates.length || this.notYet(run.id)) return;
+    this.later(run.id);
+    const found = await this.followerJoiners(run.request, candidates, held);
+    if (found === null) return;
+    await this.refreshPlaces();
+    if (!this.stillGoing(run)) return;
+    this.admitFollower(run, found);
+    wanted = this.followerWants(run);
+    this.keepFollowerPlace(run, wanted);
+    this.sayFollower(run, wanted, standing);
+    if (!found.boxes.length && !found.dropped.length) this.followerFoundNone(run, candidates);
+  }
+
+  private admitFollower(run: Run, { boxes, dropped, readings }: ReadJoiners): void {
+    for (const { box, reason } of dropped) this.dropFromFollower(run, box, reason);
+    const onTrial = this.onTrialFor(run.request);
+    if (onTrial === null) return;
+    const ready = new Set(this.sameBoxOf(run).ready.map((p) => p.box));
+    const taking = boxes.filter((box) => !onTrial[box.name] && ready.has(box.name));
+    if (!taking.length || !this.d.claims.take(run.id, taking.map((b) => b.name)).claimed) return;
+    this.noBoxSince.delete(run.id);
+    this.retryAt.delete(run.id);
+    const at = this.iso();
+    for (const box of taking) {
+      run.boxes.set(box.name, box);
+      run.released.delete(box.name);
+      // A box the other job took back and gave a late page is taken a second time.
+      if (!run.state.boxes.includes(box.name)) {
+        run.state.boxes.push(box.name);
+        run.state.joinedAt = { ...run.state.joinedAt, [box.name]: at };
+      }
+      run.state.readings[box.name] = readings[box.name] ?? null;
+      this.d.log(`${run.id}: ${box.name} joined`);
+    }
+    this.placeSameBox(run);
+    this.persist(run);
+    this.d.store.writeManifest(run.id, buildManifest({ request: run.request, state: run.state, pins: this.d.pins() }));
+  }
+
+  private dropFromFollower(run: Run, box: string, reason: string): void {
+    run.state.dropped.push({ box, reason });
+    takeBack(run.state.captures, box);
+    this.persist(run);
+    this.d.log(`${run.id}: ${box} dropped: ${reason}`);
+  }
+
+  /**
+   * While the other job runs, a follower waits however long it takes, since its boxes are certain to come free. Once that job has ended, boxes that nothing
+   * holds and that still cannot be had for `noBoxWaitMs` are given up on, and their pages move.
+   */
+  private followerFoundNone(run: Run, candidates: string[]): void {
+    const idle = !run.state.captures.some((c) => c.status === "dispatched");
+    if (!idle || !sourceOf(this.d.store, run.request.sameBoxAs!).ended) return void this.noBoxSince.delete(run.id);
+    const since = this.noBoxSince.get(run.id) ?? this.d.now();
+    this.noBoxSince.set(run.id, since);
+    if (this.d.now() - since <= this.d.noBoxWaitMs) return;
+    this.noBoxSince.delete(run.id);
+    for (const box of candidates) this.dropFromFollower(run, box, `it could not be had for ${formatDuration(this.d.noBoxWaitMs)}`);
   }
 
   /** How many boxes a running job could use now, and which it waits for. */
@@ -949,6 +1186,10 @@ export class Runner {
     const awaiting: Awaiting | undefined = room
       ? { count: wanted.count, boxes: wanted.names, heldBy: holders(wanted.names.length ? wanted.names : usable()) }
       : undefined;
+    this.sayAwaiting(run, awaiting);
+  }
+
+  private sayAwaiting(run: Run, awaiting: Awaiting | undefined): void {
     if (JSON.stringify(run.state.awaiting) === JSON.stringify(awaiting)) return;
     run.state.awaiting = awaiting;
     this.persist(run);
@@ -961,6 +1202,7 @@ export class Runner {
   /** A running job that still waits for boxes takes the ones it can have now: woken and checked, then TAKEN, then given its share of the unsent pages. */
   private async join(run: Run | undefined): Promise<void> {
     if (!run || !startsOnAny(run.request) || !this.stillGoing(run)) return;
+    if (run.request.sameBoxAs !== undefined) return this.joinFollower(run);
     this.keepPlace(run);
     if (!this.joinable(run).room) return this.say(run, null);
     await this.refreshPlaces();
@@ -990,15 +1232,23 @@ export class Runner {
     const onTrial = this.onTrialFor(request);
     if (drifting === null || onTrial === null) return null;
     const unfit = { ...drifting, ...onTrial };
-    const found = request.boxes.kind === "named" ? await this.namedJoiners(run, held, unfit) : await this.countedJoiners(run, held, drifting, unfit);
-    const judged = found && await this.judgeJoiners(request, found);
+    const found = request.boxes.kind === "named" ? await this.namedWaitedFor(run, held, unfit) : await this.countedJoiners(run, held, drifting, unfit);
+    return found && this.readJoiners(request, found);
+  }
+
+  private async readJoiners(request: JobRequest, found: Joiners): Promise<ReadJoiners | null> {
+    const judged = await this.judgeJoiners(request, found);
     if (!judged) return null;
     return { ...judged, readings: Object.fromEntries(await Promise.all(judged.boxes.map(async (box) => [box.name, await this.read(box)] as const))) };
   }
 
-  private async namedJoiners(run: Run, held: string[], unfit: Record<string, string>): Promise<Joiners | null> {
+  private namedWaitedFor(run: Run, held: string[], unfit: Record<string, string>): Promise<Joiners | null> {
     const { wanted, room } = this.joinable(run);
-    const free = wanted.names.filter((name) => !held.includes(name));
+    return this.namedJoiners(run.request, wanted.names.filter((name) => !held.includes(name)), held, { unfit, room });
+  }
+
+  /** Of the boxes `free`, which nothing holds, up to `room` that woke, and the ones the job gives up on. */
+  private async namedJoiners(request: JobRequest, free: string[], held: string[], { unfit, room = free.length }: { unfit: Record<string, string>; room?: number }): Promise<Joiners | null> {
     const dropped: Joiners["dropped"] = [];
     let candidates: string[];
     try {
@@ -1010,11 +1260,11 @@ export class Runner {
       }
       candidates = free.filter((name) => !dropped.some((d) => d.box === name)).slice(0, room);
     } catch (error) {
-      this.d.log(`${run.id}: the fleet could not be read, so no box joins: ${(error as Error).message}`);
+      this.d.log(`${request.id}: the fleet could not be read, so no box joins: ${(error as Error).message}`);
       return null;
     }
     if (!candidates.length) return { boxes: [], dropped };
-    const choice = await this.whileRenewing(() => this.chooseBoxes({ ...run.request, boxes: { kind: "named", names: candidates } }, new Set(held)));
+    const choice = await this.whileRenewing(() => this.chooseBoxes({ ...request, boxes: { kind: "named", names: candidates } }, new Set(held)));
     if (choice === null) return { boxes: [], dropped };
     if ("refusal" in choice) return { boxes: [], dropped: [...dropped, ...candidates.map((box) => ({ box, reason: choice.refusal }))] };
     return { boxes: choice.chosen.boxes, dropped: [...dropped, ...choice.chosen.dropped.map((b) => ({ box: b.name, reason: b.reason }))] };
@@ -1267,7 +1517,7 @@ export class Runner {
     else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) {
       // While another box is to come, a refused or slow page stays rather than share one; a window's page never stays, and waits for that box.
       const whileWaiting = outcome === "foreign-window" ? "unplace" : "stay";
-      reassign(run.state.captures, name, this.handOnTo(run, name), { only: entry, noBoxApart: this.boxesToCome(run) ? whileWaiting : "share" });
+      reassign(run.state.captures, name, this.handOnTo(run, name).live, { only: entry, noBoxApart: this.boxesToCome(run) ? whileWaiting : "share" });
     }
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
@@ -1277,8 +1527,9 @@ export class Runner {
 
   /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
   private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
-    const live = this.handOnTo(run, name);
-    const waiting = this.boxesToCome(run) > 0;
+    if (run.request.sameBoxAs !== undefined) return takeBack(run.state.captures, name);
+    const { live, followerHasBoxes } = this.handOnTo(run, name);
+    const waiting = this.boxesToCome(run) > 0 || followerHasBoxes;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { only: entry, noBoxApart: waiting ? "unplace" : "share" });
     else this.failUnsent(run.id, entry, leftTheFleet(name, why));
   }
@@ -1287,23 +1538,39 @@ export class Runner {
    * The live boxes that can be given pages: not the box itself. Boxes the job still holds come first; only when there are none, a box the job had let go of
    * is taken again (with the boxes it still holds), and is given pages only if the ledger grants it, so a page is never sent to a box another job may hold.
    */
-  private handOnTo(run: Run, name: string): string[] {
-    // An each-box job has no page to give another box, so it takes none back.
-    if (run.request.eachBox) return [];
+  private handOnTo(run: Run, name: string): HandOn {
+    // An each-box job has no page to give another box, and a follower's pages are placed by `same-box.ts`, so neither takes one back.
+    if (run.request.eachBox || run.request.sameBoxAs !== undefined) return onTo([]);
     const others = this.liveBoxes(run).filter((box) => box !== name);
     const held = others.filter((box) => !run.released.has(box));
-    if (held.length) return held;
+    if (held.length) return onTo(held);
     const back = others.filter((box) => run.released.has(box));
-    if (!back.length) return [];
+    if (!back.length) return onTo([]);
     try {
-      const claim = this.d.claims.retake(run.request, [...run.state.boxes.filter((box) => !run.released.has(box)), ...back]);
-      if (!claim.claimed) return [];
+      return this.takeAgain(run, back);
     } catch (error) {
       this.d.log(`${run.id}: boxes not taken again, will not be handed pages: ${(error as Error).message}`);
-      return [];
+      return onTo([]);
     }
-    for (const box of back) run.released.delete(box);
-    return back;
+  }
+
+  /** Those of the boxes `back`, which the job let go of, that the ledger grants it again. */
+  private takeAgain(run: Run, back: string[]): HandOn {
+    const mine = run.state.boxes.filter((box) => !run.released.has(box));
+    let taking = back;
+    let followerHasBoxes = false;
+    let claim = this.d.claims.retake(run.request, [...mine, ...taking]);
+    if (!claim.claimed) {
+      const { heldBy } = claim;
+      // A follower lets a box go when its share there is done, so a page with no box to go to now waits for it and is not failed.
+      followerHasBoxes = Object.values(heldBy).flat().some((holder) => this.follows(holder, run.id));
+      taking = back.filter((box) => !(box in heldBy));
+      if (!taking.length) return onTo([], followerHasBoxes);
+      claim = this.d.claims.retake(run.request, [...mine, ...taking]);
+      if (!claim.claimed) return onTo([], followerHasBoxes);
+    }
+    for (const box of taking) run.released.delete(box);
+    return onTo(taking, followerHasBoxes);
   }
 
   private async leaveRefusing(run: Run, name: string, row: Refusal[]): Promise<void> {
@@ -1401,8 +1668,9 @@ export class Runner {
     run.state.dropped.push({ box: name, reason: why });
     const error = leftTheFleet(name, why);
     this.skipMatching(run.id, run.request, run.state, name);
-    const live = this.handOnTo(run, name);
-    const waiting = this.boxesToCome(run) > 0;
+    if (run.request.sameBoxAs !== undefined) takeBack(run.state.captures, name);
+    const { live, followerHasBoxes } = this.handOnTo(run, name);
+    const waiting = this.boxesToCome(run) > 0 || followerHasBoxes;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { noBoxApart: waiting ? "unplace" : "share" });
     else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);
@@ -1430,6 +1698,14 @@ export class Runner {
     }
   }
 
+  /** A follower's boxes are let go as it goes, so what says it could not finish is a capture that no box can come for. */
+  private failUnreached(run: Run): void {
+    const unreached = unplaced(run.state.captures);
+    const why = this.sameBoxOf(run).stranded ?? "none";
+    for (const entry of unreached) this.failUnsent(run.id, entry, `no box was left to capture it (${why})`);
+    return this.finish(run, "failed", `${unreached.length} ${unreached.length === 1 ? "capture" : "captures"} had no box left to go to (${why})`);
+  }
+
   private conclude(run: Run): void {
     if (this.d.store.isCancelled(run.id)) return this.finish(run, "cancelled", "cancelled by request");
     if (this.stopping) return;
@@ -1439,6 +1715,7 @@ export class Runner {
       if (failed.length === run.state.captures.length && failed.length > 0) return this.finish(run, "failed", `no box could be read: ${failed.map((c) => `${c.box}: ${c.error}`).join("; ")}`);
       return this.finish(run, "done");
     }
+    if (run.request.sameBoxAs !== undefined && unplaced(run.state.captures).length) return this.failUnreached(run);
     // pending, or failed without ever being sent: the pages of a box that left
     const unserved = run.state.captures.filter((c) => c.status === "pending" || (c.status === "failed" && !c.startedAt));
     if (unserved.length && !this.liveBoxes(run).length) {

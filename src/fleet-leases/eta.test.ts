@@ -101,3 +101,9 @@ test("a partial waiter holds each box from the time it comes free until it is do
   assert.equal(estimate(behind(NOW + 4 * MIN), "next").estimatedStart, NOW + 10 * MIN, "taken when it comes free, and held until the job is done");
   assert.equal(estimate(behind(NOW + 30 * MIN), "next").estimatedStart, NOW + 30 * MIN, "still busy when the job is done");
 });
+
+test("a waiter that names no box yet has an unknown start, and takes no box from the one behind it", () => {
+  const l = ledger([], [{ ...waiter("follower", { named: [] }, 1), partial: true }, waiter("q", { named: ["w1"] }, 2)]);
+  assert.deepEqual(estimate(l, "follower"), { estimatedStart: null, reason: "which boxes it will use is not known yet" });
+  assert.equal(estimate(l, "q").estimatedStart, NOW);
+});

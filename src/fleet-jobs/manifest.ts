@@ -63,6 +63,12 @@ function agreementOf(request: JobRequest, state: JobStateFile) {
   };
 }
 
+/** `--all-at-once`'s reason, and a `--same-box-as` job's source with what is not on its box; nothing for a job with neither. */
+const pairingFields = ({ allAtOnce, allAtOnceReason, sameBoxAs }: JobRequest, { moved }: JobStateFile) => ({
+  ...(allAtOnce ? { allAtOnceReason: allAtOnceReason ?? null } : {}),
+  ...(sameBoxAs ? { sameBoxAs, moved: moved ?? [] } : {}),
+});
+
 /**
  * `results/manifest.json`: written when the job starts and rewritten when it ends, so a job that dies between has still said what it was
  * going to do. It names each box with what its `/health` reported when the job began, the pinned versions the fleet is held to, whether the
@@ -89,6 +95,7 @@ export function buildManifest({ request, state, pins, selfAgreement = { selfAgre
     pins,
     ...(request.trial ? { trial: request.trial } : {}),
     ...(request.eachBox ? { eachBox: true as const } : {}),
+    ...pairingFields(request, state),
     ...(state.idle ? { idle: state.idle } : {}),
     boxes: state.boxes.map((name) => {
       const reading = state.readings[name];

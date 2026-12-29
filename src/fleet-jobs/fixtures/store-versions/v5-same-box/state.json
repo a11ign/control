@@ -1,0 +1,13 @@
+{
+ "version": 5,
+ "state": "running",
+ "boxes": ["w2"],
+ "readings": { "w2": null },
+ "dropped": [],
+ "captures": [
+  { "page": "https://x.test/a", "pass": 1, "file": "a.json", "box": "w2", "status": "done", "startedAt": "2026-12-29T10:01:00.000Z", "finishedAt": "2026-12-29T10:01:30.000Z", "httpStatus": 200 },
+  { "page": "https://x.test/b", "pass": 1, "file": "b.json", "box": "", "status": "pending" }
+ ],
+ "notes": [],
+ "startedAt": "2026-12-29T10:01:00.000Z"
+}
