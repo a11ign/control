@@ -76,17 +76,17 @@ test("ties in enqueuedAt are broken by id", () => {
   assert.deepEqual(placeOf(l, "b"), { place: 2, of: 2 });
 });
 
-test("a waiter for any N boxes holds the head of the line: nobody behind it is served while it waits", () => {
+test("a waiter for any N boxes that has not said what it cannot use reserves every box: nobody behind it is served while it waits", () => {
   const l = ledger([lease("c", "capture", ["w1"])], [waiter("big", { count: 3 }, 1), waiter("small", { named: ["w2"] }, 2), waiter("small2", { count: 1 }, 3)]);
   assert.equal(availability(l, "big").grantable, true, "it holds the turn; the caller finds it cannot choose 3 boxes yet");
   for (const id of ["small", "small2"]) {
     const a = availability(l, id);
     assert.equal(a.grantable, false, id);
-    assert.match(a.reason ?? "", /h:big is ahead of it in the queue, waiting for 3 boxes/);
+    assert.match(a.reason ?? "", /h:big/);
   }
 });
 
-test("a waiter for every ready box also holds the head of the line", () => {
+test("a waiter for every ready box reserves every box too", () => {
   const l = ledger([], [waiter("all", { ready: true }, 1), waiter("one", { named: ["w1"] }, 2)]);
   assert.equal(availability(l, "one").grantable, false);
 });
@@ -166,7 +166,7 @@ test("a partial count waiter takes up to what it still wants", () => {
   assert.equal(mayTake(l, "p", ["w1", "w2", "w3"]).taken, false);
 });
 
-test("an all-at-once count waiter ahead still holds the line against a partial one", () => {
+test("an all-at-once count waiter ahead reserves its boxes against a partial one", () => {
   const l = ledger([], [waiter("big", { count: 3 }, 1), waiter("p", { named: ["w1", "w2"] }, 2, { partial: true })]);
   assert.equal(availability(l, "p").grantable, false);
 });
@@ -176,4 +176,36 @@ test("a count waiter is not queued for a box it cannot use", () => {
   assert.deepEqual(queuedFor(l, "w9"), []);
   assert.deepEqual(queuedFor(l, "w1"), ["h:p"]);
   assert.equal(mayTakeNow(l, "maintain", ["w9"], { respectQueue: true }).taken, true);
+});
+
+// ---- a waiter holds up only the boxes it can use (A11-1114)
+
+test("an all-or-nothing waiter for a number of boxes, or every ready one, holds up only the boxes it can use", () => {
+  for (const want of [{ count: 3 }, { ready: true as const }]) {
+    const big = waiter("big", want, 1, { cannotUse: ["w9"] });
+    const behind = (w: Waiter): Ledger => ledger([], [big, w]);
+    assert.equal(availability(behind(waiter("good", { named: ["w1"] }, 2)), "good").grantable, false);
+    assert.equal(mayTake(behind(waiter("bad", { named: ["w9"] }, 2)), "bad", ["w9"]).taken, true);
+    const any = behind(waiter("any", { count: 1 }, 2));
+    assert.deepEqual([availability(any, "any").grantable, availability(any, "any").only], [true, ["w9"]]);
+    assert.equal(mayTake(any, "any", ["w1"]).taken, false);
+  }
+});
+
+test("a named job waits on the jobs ahead that may use a box it cannot have, and on no other", () => {
+  const ahead = [waiter("cannot", { count: 1 }, 1, { partial: true, cannotUse: ["w1"] }), waiter("can", { count: 2 }, 2, { cannotUse: ["w9"] })];
+  const l = ledger([lease("c", "capture", ["w1"])], [...ahead, waiter("n", { named: ["w1"] }, 3)]);
+  assert.deepEqual(availability(l, "n").waitingOn, ["h:c", "h:can"]);
+  assert.equal(availability(l, "n").reason, "w1 is held by h:c, h:can");
+});
+
+test("a count job waits on what is in the way of the boxes it can use; without the inventory, on every count job ahead", () => {
+  const ahead = [waiter("near", { count: 1 }, 1, { partial: true, cannotUse: ["w2"] }), waiter("far", { count: 1 }, 2, { partial: true, cannotUse: ["w1"] })];
+  const mine = waiter("mine", { count: 1 }, 3, { partial: true, cannotUse: ["w2"] });
+  const held = availability(ledger([lease("c", "capture", ["w3"])], [...ahead, mine]), "mine", ["w1", "w2", "w3"]);
+  assert.equal(held.grantable, false);
+  assert.deepEqual(held.waitingOn, ["h:near", "h:c", "h:far"], "w1 is near's; w3 is leased, and near's and far's");
+  const free = ledger([], [...ahead, mine]);
+  assert.deepEqual(availability(free, "mine", ["w1", "w2"]).waitingOn, ["h:near"], "far may use only w2 of these, which mine cannot");
+  assert.deepEqual(availability(free, "mine").waitingOn, ["h:near", "h:far"]);
 });

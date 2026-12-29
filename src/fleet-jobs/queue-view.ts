@@ -68,7 +68,7 @@ export function queueViewOf(deps: QueueDeps, jobId: string): QueueView | null {
   const place = placeOf(read.ledger, jobId);
   if (!place) return null;
   const estimate = estimateFor(deps, jobId);
-  const { excluded, waitingOn } = availability(read.ledger, jobId);
+  const { excluded, waitingOn } = availability(read.ledger, jobId, deps.fleet);
   const want = read.ledger.queue.find((w) => w.id === jobId)!.want;
   return {
     heldBoxes: "named" in want ? want.named.filter((box) => excluded[box]) : [],

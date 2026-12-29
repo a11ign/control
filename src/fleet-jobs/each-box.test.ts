@@ -183,7 +183,7 @@ test("the CLI refuses --each-box with --passes, even one, or with --cases, and n
 test("with and without the options, the boxes are chosen with the same arguments, so an option wakes none", async () => {
   const calls: unknown[] = [];
   const resolver = staticResolver(BOXES);
-  const t = harness({ sleep: async () => {}, now: (() => { let now = 0; return () => (now += 60_000); })(),
+  const t = harness({ sleep: async () => {}, now: (() => { let now = 0; return () => (now += 10_000); })(),
     boxes: { ...resolver, choose: async (...args) => { calls.push([args[0], [...args[1]], args[2]]); return resolver.choose(...args); } } });
   const ids: string[] = [];
   for (const over of [{}, { eachBox: true as const, idleBefore: 1, version: IDLE_STORE_VERSION }] as Partial<JobRequest>[]) {

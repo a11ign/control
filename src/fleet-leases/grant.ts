@@ -6,10 +6,9 @@ import type { Lease, LeaseKind, Ledger, Waiter } from "./types.ts";
  *
  * COMPATIBILITY. `capture` and `maintain` are exclusive. `read` is shared with `read` and with `capture`, and refused beside `maintain`.
  * EXPIRY. A lease or a queue entry whose `expiresAt` has passed is STALE: it is ignored when deciding and dropped at the next write.
- * FAIRNESS. The queue is served in `enqueuedAt` order, and a box goes to the oldest waiter that can use it. A waiter for named boxes reserves only those
- * boxes against the waiters behind it. An all-or-nothing waiter for "any N" or "every ready" box holds up everything behind it while it waits (head of
- * line), so a large job is never starved by a stream of small ones. A PARTIAL waiter (A11-1065) takes boxes as they come free, so it needs no head of
- * line: one for "any N" reserves every box except those it says it cannot use.
+ * FAIRNESS. The queue is served in `enqueuedAt` order, and a box goes to the oldest waiter that can use it: a waiter holds up only the boxes it can use
+ * (A11-1114). One for named boxes reserves those against the waiters behind it. One for "any N" or "every ready" box, all-or-nothing or partial,
+ * reserves every box except those it says it cannot use, so a large job is never starved by a stream of small ones.
  */
 
 export function compatible(a: LeaseKind, b: LeaseKind): boolean {
@@ -31,10 +30,8 @@ export const inOrder = (queue: Waiter[]): Waiter[] => [...queue].sort(byTurn);
 
 const isNamed = (w: Waiter): w is Waiter & { want: { named: string[] } } => "named" in w.want;
 
-/** An all-or-nothing waiter for a number of boxes, or every ready one. */
-const holdsTheLine = (w: Waiter): boolean => !isNamed(w) && !w.partial;
-/** A partial waiter for a number of boxes: it may use any box but those in its `cannotUse`. */
-const takesAnyBox = (w: Waiter): boolean => !isNamed(w) && w.partial === true;
+/** A waiter for a number of boxes, or every ready one: it may use any box but those in its `cannotUse`. */
+const takesAnyBox = (w: Waiter): boolean => !isNamed(w);
 
 /** The live leases on `box` that a lease of `kind` cannot share it with, other than the one `exceptId` holds. */
 export function blockers(ledger: Ledger, box: string, kind: LeaseKind, exceptId?: string): Lease[] {
@@ -43,17 +40,17 @@ export function blockers(ledger: Ledger, box: string, kind: LeaseKind, exceptId?
 
 export type Availability = {
   /**
-   * Whether the waiter may take boxes now: for named boxes, all of them are free (a partial waiter: one of them); for a count or `ready`, it has the
-   * head of the line.
+   * Whether the waiter may take boxes now: for named boxes, all of them are free (a partial waiter: one of them); for a count or `ready`, some box is
+   * neither held nor reserved by a waiter ahead.
    */
   grantable: boolean;
   /** Boxes it cannot have now, and the holders in the way (a lease's holder, or the earlier waiter that reserved the box). */
   excluded: Record<string, string[]>;
-  /** Every holder the waiter is waiting on, in the order it would meet them. */
+  /** Every holder in the way of a box it could use, while it is not grantable. */
   waitingOn: string[];
   /** Why it is not grantable, in words. */
   reason: string | null;
-  /** The only boxes it may have, when an earlier partial count waiter reserves all others; null when no such waiter is ahead. */
+  /** The only boxes it may have, when an earlier count or `ready` waiter reserves all others; null when no such waiter is ahead. */
   only: string[] | null;
 };
 
@@ -70,32 +67,48 @@ function excludedFrom(ledger: Ledger, waiter: Waiter, earlier: Waiter[]): Record
   return excluded;
 }
 
-/** The boxes none of the partial count waiters ahead can use, so all that is left for a waiter behind them. Null when there are none ahead. */
+/** The boxes none of the count or `ready` waiters ahead can use, so all that is left for a waiter behind them. Null when there are none ahead. */
 const leftBy = (ahead: Waiter[]): string[] | null =>
   ahead.length ? ahead[0]!.cannotUse?.filter((box) => ahead.every((w) => w.cannotUse?.includes(box))) ?? [] : null;
 
 type Block = { waitingOn: string[]; reason: string };
 
-/** Why the boxes themselves keep a waiter waiting, when no waiter ahead of it holds the whole line. */
-function blockedOnBoxes(waiter: Waiter, excluded: Record<string, string[]>, anyBoxAhead: Waiter[]): Block | null {
+/** Who has each box: the holders of its live leases and of the earlier named waiters (`excluded`), and the earlier count or `ready` waiters that may use it. */
+type Holders = { excluded: Record<string, string[]>; reservers: (box: string) => string[]; of: (box: string) => string[] };
+
+function holdersOf(excluded: Record<string, string[]>, anyBoxAhead: Waiter[]): Holders {
+  const reservers = (box: string): string[] => anyBoxAhead.filter((w) => mayUse(w, box)).map((w) => w.holder);
+  return { excluded, reservers, of: (box) => unique([...(excluded[box] ?? []), ...reservers(box)]) };
+}
+
+/** A count or `ready` waiter with no box left. With the inventory, only what is in the way of a box it could use is named; without it, every job ahead. */
+function noBoxLeft(waiter: Waiter, { reservers, of }: Holders, anyBoxAhead: Waiter[], fleet: string[]): Block {
+  const usable = fleet.filter((box) => mayUse(waiter, box));
+  const all = anyBoxAhead.map((w) => w.holder);
+  const ahead = unique(fleet.length ? usable.flatMap(reservers) : all);
+  const waitingOn = fleet.length ? unique(usable.flatMap(of)) : ahead;
+  return { waitingOn, reason: ahead.length ? `${ahead.join(", ")} is ahead of it in the queue for every box it could use` : "no box it could use is free" };
+}
+
+/** Why the boxes keep a waiter waiting, or null. */
+function blockedOnBoxes(waiter: Waiter, excluded: Record<string, string[]>, anyBoxAhead: Waiter[], fleet: string[]): Block | null {
   const only = leftBy(anyBoxAhead);
-  const reservers = anyBoxAhead.map((w) => w.holder);
+  const holders = holdersOf(excluded, anyBoxAhead);
   if (!isNamed(waiter)) {
     if (!only || only.some((box) => !excluded[box])) return null;
-    return { waitingOn: unique(reservers), reason: `${unique(reservers).join(", ")} is ahead of it in the queue for every box it could use` };
+    return noBoxLeft(waiter, holders, anyBoxAhead, fleet);
   }
   const stuck = waiter.want.named.filter((box) => excluded[box] || (only && !only.includes(box)));
   // A partial waiter needs one box it can have, an all-or-nothing one every box it named.
   if (!(waiter.partial ? stuck.length === waiter.want.named.length : stuck.length)) return null;
-  const holders = (box: string): string[] => excluded[box] ?? reservers;
-  return { waitingOn: unique(stuck.flatMap(holders)), reason: stuck.map((box) => `${box} is held by ${holders(box).join(", ")}`).join("; ") };
+  return { waitingOn: unique(stuck.flatMap(holders.of)), reason: stuck.map((box) => `${box} is held by ${holders.of(box).join(", ")}`).join("; ") };
 }
 
 /**
  * What a queued waiter can have right now. `ledger` must already be live (`liveOf`). The waiter is looked up by `id`; one that is not queued is a
- * caller's mistake and reads as not grantable.
+ * caller's mistake and reads as not grantable. `fleet` is the inventory's names, for `waitingOn` to say who is in the way of a count; empty when unread.
  */
-export function availability(ledger: Ledger, waiterId: string): Availability {
+export function availability(ledger: Ledger, waiterId: string, fleet: string[] = []): Availability {
   const queue = inOrder(ledger.queue);
   const at = queue.findIndex((w) => w.id === waiterId);
   if (at < 0) return { grantable: false, excluded: {}, waitingOn: [], reason: `${waiterId} is not in the queue`, only: null };
@@ -103,16 +116,8 @@ export function availability(ledger: Ledger, waiterId: string): Availability {
   const earlier = queue.slice(0, at);
   const excluded = excludedFrom(ledger, waiter, earlier);
   const anyBoxAhead = earlier.filter(takesAnyBox);
-  const only = leftBy(anyBoxAhead);
-  const verdict = (block: Block | null): Availability =>
-    ({ grantable: block === null, excluded, waitingOn: block?.waitingOn ?? [], reason: block?.reason ?? null, only });
-
-  const head = earlier.find(holdsTheLine);
-  if (head) {
-    return verdict({ waitingOn: unique([head.holder, ...Object.values(excluded).flat()]),
-      reason: `${head.holder} is ahead of it in the queue, waiting for ${"count" in head.want ? `${head.want.count} boxes` : "every ready box"}` });
-  }
-  return verdict(blockedOnBoxes(waiter, excluded, anyBoxAhead));
+  const block = blockedOnBoxes(waiter, excluded, anyBoxAhead, fleet);
+  return { grantable: block === null, excluded, waitingOn: block?.waitingOn ?? [], reason: block?.reason ?? null, only: leftBy(anyBoxAhead) };
 }
 
 /** A waiter's place, counting from 1, and how many wait. `null` for one that is not in the live queue. */

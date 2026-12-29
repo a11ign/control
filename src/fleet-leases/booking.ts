@@ -58,7 +58,7 @@ const booksBox = (lease: Lease, box: string): boolean => lease.boxes.includes(bo
 export type Signals = {
   /**
    * True while a waiter asked for "any N" or every ready box all together: it may wake and use any box, so no box may be powered off under it. A partial
-   * count waiter (A11-1065) is not one: it is asked box by box, since it says which it cannot use.
+   * count waiter (A11-1065), a count of one included, is not one: it is asked box by box, since it says which it cannot use.
    */
   batchQueued: boolean;
   /** Whether `box` is under a live `capture` or `maintain` lease, or a queued waiter named it or may use it. */

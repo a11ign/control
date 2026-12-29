@@ -254,3 +254,17 @@ test("A11-834 a submit is accepted when the ledger is busy or unreadable, and sa
   assert.deepEqual(ledger.queued(), []);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("a job that names no box says what it cannot use as it joins the queue, and records that cannot be read refuse no job", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-submit-"));
+  const store = new JobStore(dir);
+  const ledger = new LeaseLedger(join(dir, "ledger.json"));
+  const request: JobRequest = { version: STORE_VERSION, id: newJobId(new Date(0)), label: "A11-1114", pages, boxes: { kind: "count", count: 1 }, passes: 1, body: {}, freeze: null, submittedBy: "t@h", submittedAt: new Date(0).toISOString() };
+  const idleFleet = () => ({ boxes: [{ name: "w2" }, { name: "w3" }], drifting: { w3: "off the manifest: Edge" }, trials: [] });
+  queueAndWrite({ store, ledger, idleFleet }, request);
+  assert.deepEqual(ledger.queued().map((w) => [w.want, w.partial, w.cannotUse]), [[{ count: 1 }, true, ["w3"]]]);
+  ledger.releaseAll(request.id);
+  assert.equal(queueAndWrite({ store, ledger, idleFleet: () => { throw new Error("no inventory"); } }, request), "");
+  assert.deepEqual(ledger.queued().map((w) => [w.want, w.cannotUse]), [[{ count: 1 }, undefined]]);
+  rmSync(dir, { recursive: true, force: true });
+});

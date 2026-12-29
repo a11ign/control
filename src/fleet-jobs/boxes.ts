@@ -5,6 +5,7 @@ import type { FleetWorker } from "../control-plane-fleet.ts";
 import { leaveOutParked } from "../fleet-parked.ts";
 import { wakeFailed, wakeFleet, wakeOutcomeWords } from "../fleet-wake.ts";
 import type { WakeResult, WakeTarget } from "../fleet-wake.ts";
+import type { IdleFleet } from "./idle-boxes.ts";
 import type { Box, BoxRequest } from "./types.ts";
 import { withoutAddresses } from "./without-addresses.ts";
 
@@ -28,6 +29,8 @@ export interface BoxResolver {
   parked(names: string[]): Promise<string[]>;
   /** Every box the inventory names, for a submit to check a named box against. */
   known(): Promise<string[]>;
+  /** Every box the inventory names, each with its parked mark, for what a waiting job cannot use (A11-1114). */
+  inventory(): Promise<IdleFleet["boxes"]>;
 }
 
 type Inventory = () => FleetWorker[];
@@ -40,6 +43,8 @@ export function inventoryResolver({ inventory = readInventory, log = () => {}, w
   { inventory?: Inventory; log?: (line: string) => void; wake?: typeof wakeFleet; dispatch?: typeof resolveDispatch } = {}): BoxResolver {
   return {
     async known() { return inventory().map((box) => box.name); },
+
+    async inventory() { return inventory().map(({ name, parked }) => ({ name, ...(parked ? { parked } : {}) })); },
 
     async parked(names) { return leaveOutParked(inventory().filter((box) => names.includes(box.name))).skipped; },
 

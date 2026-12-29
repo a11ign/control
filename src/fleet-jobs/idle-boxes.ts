@@ -86,7 +86,7 @@ function shortWords(standing: Standing): string | null {
     const held = want.named.filter((box) => excluded[box]);
     return held.length ? `needs all ${want.named.length} of its boxes at once and waits for ${heldWords(held, excluded)}` : null;
   }
-  const held = Object.keys(excluded);
+  const held = Object.keys(excluded).filter((box) => mayUse(standing.waiter, box));
   // The service starts a `ready` job on what is ready, and a short count on what it got when nothing is held.
   if ("ready" in want || !held.length) return null;
   const free = freeFor(standing);
@@ -99,7 +99,7 @@ function whyNotTaken(waiter: Waiter, boxes: Box[], inputs: IdleInputs, idle: Box
   const names = boxes.map((box) => box.name).join(", ");
   if (!request) return `${waiter.holder} is ahead of the jobs for ${names}`;
   const who = `${waiter.id} (${request.label})`;
-  const { grantable, excluded, reason } = availability(inputs.ledger, waiter.id);
+  const { grantable, excluded, reason } = availability(inputs.ledger, waiter.id, inputs.boxes.map((box) => box.name));
   const short = shortWords({ waiter, excluded, inputs, idle });
   if (short) return `${who} ${short}`;
   if (!grantable) return `${who} waits: ${reason}`;
