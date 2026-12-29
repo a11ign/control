@@ -16,7 +16,8 @@ export const PAGE_FAULT = {
 
 /**
  * The worker's codes that may be the page's or the box's (A11-1071): the answer alone does not say which. The runner counts one against a box only when
- * another box captured the same page. Also held to the worker's codes by `scripts/page-fault-codes.test.ts`.
+ * another box captured the same page. Also held to the worker's codes by `scripts/page-fault-codes.test.ts`, which lists
+ * any that the pinned release does not have yet.
  */
 export const EITHERS_FAULT = {
   FOCUS_WALK_DEADLINE: "focus-walk-deadline",

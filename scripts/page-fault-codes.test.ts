@@ -1,5 +1,5 @@
 /**
- * THE FAULT CODES CONTROL WRITES ARE THE PINNED WORKER'S (A11-843). Here and not beside `page-faults.ts`: `src/` is tested laid over the core, which
+ * THE FAULT CODES CONTROL WRITES ARE THE PINNED WORKER'S (A11-843), but for the few ahead of the pin (`AHEAD_OF_PIN`). Here and not beside `page-faults.ts`: `src/` is tested laid over the core, which
  * resolves its own older `@a11ign/screenreader-worker`, and only this repository's install holds the release `deploy-pins.json` names. Never import the
  * package's index: it loads guidepup, which throws on Linux.
  */
@@ -27,5 +27,6 @@ test("a code ahead of the pin is written in page-faults.ts and is not in the ins
   for (const name of AHEAD_OF_PIN) {
     assert.ok(name in written, `${name} is not written in page-faults.ts: take it off AHEAD_OF_PIN`);
     assert.equal(workers[name], undefined, `the installed worker has ${name}: take it off AHEAD_OF_PIN`);
+    assert.ok(!Object.values(workers).includes(written[name]!), `the installed worker has ${written[name]} under another name`);
   }
 });
