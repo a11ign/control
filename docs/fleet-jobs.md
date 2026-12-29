@@ -164,7 +164,7 @@ pnpm run fleet:deploy -- --allow-protocol-change
   - **It refuses, changes nothing and exits `2`** while the play is still running, when the control plane holds no finished run (the next `deploy.yml` run replaces it, and a restart of the control plane loses it), when the last run was a trial, and for a run started by an older command, which did not mark its unit.
   - **It exits `0`** when every box in the run's recap was read back, also when no record was left to clear, so it may be run twice. It exits `1` when a box was not read back (the others are still recorded), the journal holds no `PLAY RECAP`, the trials file is unreadable, or the control plane could not be asked.
 
-- **A trial that captures with our NVDA needs an add-on build the release takes (A11-1060):** put it on with `fleet:own-nvda`, below, before the trial deploy (which otherwise fails naming both builds), or do both in one command with `fleet:own-nvda -- --trial=<package>@<version>`.
+- **A trial that captures with our NVDA is one command,** `fleet:own-nvda -- --trial=... --own-nvda-run=<run id>` ("Our NVDA on named boxes", below), which puts the worker and then the add-on on under one lease. An add-on build the release refuses fails a `fleet:deploy` of its own, naming both builds (A11-1060).
 - **Every ready box is the default (A11-732).** With no `--limit` the deploy reads `fleet:status`'s own reading once and takes the boxes that are `ready`. It prints the boxes it chose, and each box it left out with its state (`busy`, `warming`, `unreachable`); no ready box at all is a refusal naming each state. There is no cap on the number of boxes.
 - **`--owner=<ticket key>` is required.** Before the play starts, one record per box the trial names (`{ box, owner, release, code, core, startedAt }`) is written to `/var/lib/a11y-fleet-trials/trials.json` on the control plane (`src/fleet-trials.ts`). A dropped box keeps its record until a put-back reads it back.
 - **The deploy books its boxes first (A11-983).** See "Deploys side by side" below for the order. A trial takes no box that another ticket's own NVDA is recorded on. With no `--limit` a leased box is left out as `left out: <box> (leased by <holder>)`, and a `--limit` that names it exits 2 with nothing started. If the lease is refused or the records cannot be written, nothing is started. If the control plane says the unit did not start, or the start is refused because a play runs on one of the boxes, the records are put back as they were and the lease is released. If ssh itself failed, the lease is left to lapse and the records are kept. A put-back (a `deploy.yml` run without `--trial`) removes the record of each box whose worker was read back serving the manifest's code, so a partial put-back leaves exactly the boxes still on trial. A box the play reached and did not read back (another box's failure ends the play for all of them) is named as `NOT read back`. It then re-takes the drift record (A11-951): when at least one box was read back it starts `a11y-fleet-drift.service` on the control plane and says what the new record holds for those boxes, so a record taken during the trial does not keep refusing them. A re-take that fails is said (`NOT re-taken`) and leaves the deploy's exit status alone.
@@ -195,7 +195,7 @@ fleet trial keep a11y-worker-10 --label A11-1050 --for 2h --reason "a second pas
 - **The 10 minutes start when you were told,** not when the question was opened: a message that was not delivered costs no box. After them the trial on that one box may be ended by the ordinary way back to production (`fleet:deploy` without `--trial`), one box at a time.
 - **A box is never asked for while** a capture runs on it, a queued job names it, or a `capture` or `maintain` lease holds it. Free boxes are counted first, and only as many idle boxes are asked for as the waiting tickets lack.
 - **You are told once per box while it stays idle and wanted.** A box that comes free elsewhere for a moment does not restart your 10 minutes, and nothing is ended while one is free. When the last wait you were asked for ends, the question is closed.
-- **To give a box back early** do not wait to be asked: `pnpm run fleet:deploy -- --limit=a11y-worker-10 --allow-protocol-change`.
+- **To give a box back early** do not wait to be asked: `pnpm run fleet:deploy -- --limit=a11y-worker-10 --allow-protocol-change`, or, for a box that also carries our NVDA, `pnpm run fleet:own-nvda -- --put-back --owner=A11-1050 --limit=a11y-worker-10 --allow-protocol-change`.
 
 **How a trial is ended.** A program on the agents host (`src/fleet-trial-waits/end-idle.ts`, once a minute) asks the control machine for one overdue box. The control machine takes a `maintain` lease on it and then reads the jobs again: a job for the box that came in meanwhile keeps it. The program runs `pnpm run fleet:deploy -- --limit=<box> --allow-protocol-change`, and `fleet status` shows the box as `ending`. The next box is only booked once this one is reported. `fleet:deploy` refuses while any box is off the network, which the idle power-off makes ordinary, so the program names each OTHER held box with `--allow-offline` and wakes the one it is putting back (`fleet:wake`). A play it did not see end is reported to nobody, and the box stays booked until the lease lapses.
 
@@ -232,13 +232,13 @@ pnpm run fleet:deploy -- --limit=a11y-worker-7 --lease=<id> --allow-protocol-cha
 
 | A run | Books | Is refused while |
 | --- | --- | --- |
-| `deploy.yml` with `--limit=<boxes>`, trial or put-back, and `own-nvda.yml` | an exclusive `maintain` lease on every box, all or none, and a claim on them in the fleet lock | a box is leased or claimed, a play runs on one of them, or a run over the whole fleet holds the lock |
+| `deploy.yml` with `--limit=<boxes>`, trial or put-back, and `own-nvda.yml` (which waits only under `--lease`) | an exclusive `maintain` lease on every box, all or none, and a claim on them in the fleet lock | a box is leased or claimed, a play runs on one of them, or a run over the whole fleet holds the lock |
 | a whole-fleet `deploy.yml`, `provision-role.yml`, `patch.yml`, `recover.yml` (also with `--limit`) | a claim on the fleet | any deploy of named boxes runs or holds its claim |
 
 - **The order** is the lease, the claim, the checkout on the control machine, the trial records, the unit. Each refusal undoes what was taken before it. When the play ends, the claim is ended and the lease released. Where ssh failed and a play may be running, both are left to lapse.
 - **Each deploy of named boxes has its own unit**, `a11y-fleet-deploy-<run id>`; a whole-fleet deploy is `a11y-fleet-deploy`. Whatever looks for a running deploy looks for both. The command prints the unit, and `box given <time>, deploy started <time> (<n> s)`.
 - **Never wait on `is-active`.** The units are started with `--remain-after-exit`, so an ended one still says `active`. A play is over when its `SubState` is no longer `running` (and its `MainPID` is 0), or its lease has been released.
-- **`--wait <minutes>`** (1 to 240, `deploy.yml` only). With `--limit` the command waits in the lease queue, so it keeps its turn behind earlier jobs, and starts when the boxes are released. Over the whole fleet it puts in a waiting claim, which keeps new deploys of named boxes out, and starts when the last one has ended. At the deadline it exits 2, naming what is in the way, and leaves no queue entry, lease, claim or record.
+- **`--wait <minutes>`** (1 to 240; `deploy.yml`, and `own-nvda.yml` under `--lease`, which `fleet:own-nvda` uses for its second play and waits 10 minutes). With `--limit` the command waits in the lease queue, so it keeps its turn behind earlier jobs, and starts when the boxes are released. Over the whole fleet it puts in a waiting claim, which keeps new deploys of named boxes out, and starts when the last one has ended. At the deadline it exits 2, naming what is in the way, and leaves no queue entry, lease, claim or record.
 - **`--lease=<id>`** (with `--limit`) runs under the caller's own live `maintain` lease, which must cover every box. The deploy renews it and never releases it.
 - **The one checkout.** It is not moved, and nothing is installed into it, while a play runs. A deploy from another commit starts beside a running play when no file a play reads differs (the checkout stays where it is, and the command says so). Otherwise it waits (`--wait`) or is refused, naming the files.
 
@@ -256,16 +256,31 @@ a11y-worker-7:   box given 2026-12-28T23:48:54.683Z, deploy started 2026-12-28T2
 
 The wait is counted from "box given", so the checks before the lease (about 42 s from the command's start here, read on two machines' clocks) are not in it. A first pair, without `--allow-offline`, was refused before any unit started (the parked boxes 2 to 5 did not answer), so it is no reading. Both boxes were then put back with one deploy without `--trial`, which read each back on the manifest.
 
-### Our NVDA on named boxes (A11-814, A11-1094)
+### Our NVDA on named boxes (A11-814, A11-1094, A11-1134)
+
+A trial worker and our add-on go on with one command and come off with one:
 
 ```bash
-pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes>                        # put the pinned build on
-pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-pin=<json>  # another build: the fields of ansible/files/own-nvda.json
-pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=<boxes>                  # take it off
-pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --trial=<package>@<version> --trial-core=<sha> --allow-protocol-change
+pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --trial=nvda-worker@<version> --trial-core=<sha> --own-nvda-run=<run id> --allow-protocol-change
+pnpm run fleet:own-nvda -- --put-back --owner=<ticket> --limit=<boxes> --allow-protocol-change
 ```
 
-It takes the `maintain` lease on each box as a deploy does, refuses a box that is leased or recorded for another ticket (naming the holder), and writes the build into the box's trial record, so `fleet:status` says `TRIAL <box>: our NVDA <build> for <owner>`. The last form runs the trial worker's deploy and then the add-on under one lease. A put-back keeps the record of our NVDA; `--off` removes it once the play has taken the build off. Our NVDA alone does not take the box from fleet jobs: guidepup's NVDA is untouched, and a job asks for ours by name.
+The add-on alone:
+
+```bash
+pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes>                        # the pinned build
+pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-run=<run>   # the build of a run of a11ign/nvda-speech-stream
+pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-pin=<json>  # a build pinned by hand: the fields of ansible/files/own-nvda.json
+pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=<boxes>                  # take it off
+```
+
+- **A put-on, in order:** what the command line shows to be wrong; one `maintain` lease on every box; the build, on the control machine and hashed there; both plays' gates (`--preflight`, which changes nothing); `deploy.yml --trial`, then `own-nvda.yml`, both under the lease. It refuses a box that is leased or recorded for another ticket (naming the holder), silent or busy. A gate that refuses releases the lease and removes a folder this run made. What another run takes between the two plays (the checkout, a fleet claim) is waited for up to 10 minutes and then refused.
+- **A put-back, in order:** lease, both gates, the manifest's worker (`deploy.yml`), our NVDA off, then the ticket's folder on the control machine is removed. The worker goes first, so a box whose trial worker no longer answers can still be put back. Run it again after a failure part-way.
+- **Parked boxes need no flag** and are not woken or touched: a `deploy.yml` of named boxes leaves a parked box outside them alone and says so. A box that is off and not parked still refuses. A parked box cannot be named for a trial or for our NVDA.
+- **Where builds are kept.** A run by this command keeps its copy in `/var/lib/a11y/own-nvda-trials/<ticket>/<run id>/` (the two files and `vars.json`). A build counts as held only where its hashes are known and both files match them: the pinned build in `/var/lib/a11y/own-nvda`, the ticket's folder, or `/var/lib/a11y/own-nvda-<run id>/` with its `vars.json`. Otherwise the command fetches the run's artifact on the machine it runs on (which needs `gh`), checks GitHub's digest and copies it over. `--off` and `--put-back` remove the ticket's own folder, unless a box record of the ticket still names an add-on or another lease of it is live. Folders made by hand are never removed.
+- **A build the trial release does not list** is a warning when it was named (`--own-nvda-run`, `--own-nvda-pin`) and a refusal for the pinned build.
+
+The build is written into the box's trial record, so `fleet:status` says `TRIAL <box>: our NVDA <build> for <owner>`. A `fleet:deploy` without `--trial` keeps the record of our NVDA; `--off` removes it once the play has taken the build off. Our NVDA alone does not take the box from fleet jobs: guidepup's NVDA is untouched, and a job asks for ours by name.
 
 ### Scheduled work takes leases too (A11-244)
 

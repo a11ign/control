@@ -261,6 +261,8 @@ test("A11-1094: the advice for an orphaned box names the command for each thing 
   const advice = (over: Partial<TrialRecord>) => trialLines([{ ...record("w2", ago(HOUR)), ...over, owned: false, orphaned: true, unownedSince: ago(HOUR), lastSeen: ago(3 * HOUR) }], NOW)[0]!;
   const own = `pnpm run fleet:own-nvda -- --off --owner=${record("w2", ago(HOUR)).owner} --limit=w2`;
   assert.ok(advice(ownOnly()).endsWith(`put it back with ${own}`), advice(ownOnly()));
-  assert.ok(advice({ ownNvda: "a.addon (run 1)" }).includes(`pnpm run fleet:deploy and ${own}`));
+  // A11-1134: a box with both is put back by one command.
+  const both = own.replace("--off", "--put-back");
+  assert.ok(advice({ ownNvda: "a.addon (run 1)" }).endsWith(`put it back with ${both} --allow-protocol-change`), advice({ ownNvda: "a.addon (run 1)" }));
   assert.ok(advice({}).endsWith("put it back with pnpm run fleet:deploy"));
 });

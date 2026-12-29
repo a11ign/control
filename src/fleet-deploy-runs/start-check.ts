@@ -31,7 +31,7 @@ const SCRIPT = [
   '    if (blocks) { console.error(`  ${unit} is running${boxes ? ` on ${boxes.join(", ")}` : ""}.`); process.exit(want.runningExit); }',
   '  }',
   // A whole-fleet deploy is on every box, so no earlier deploy of named boxes is the latest on any of them.
-  '  if (want.boxes || want.unit === want.fleetUnit) for (const unit of names(["--all", want.boxUnits])) {',
+  '  if (!want.readOnly && (want.boxes || want.unit === want.fleetUnit)) for (const unit of names(["--all", want.boxUnits])) {',
   '    if (running.includes(unit)) continue;',
   '    const text = about(unit); const boxes = boxesOf(text); const started = /:(\\d{4}-[^Z]*Z)/.exec(text);',
   '    const covered = !want.boxes || (boxes && boxes.every((box) => want.boxes.includes(box)));',
@@ -42,8 +42,9 @@ const SCRIPT = [
 ].join(" ");
 
 /** `boxes` null for a fleet run. The command exits 0, or with the status `guardedStart`'s own refusals use. */
-export function startCheckCommand({ unit, boxes, now = Date.now() }: { unit: string; boxes: string[] | null; now?: number }): string {
-  const request = { unit, boxes, fleetUnit: "a11y-fleet-deploy", now, keptMs: FINISHED_UNIT_KEPT_MS, states: RUNNING_STATES, fleetUnits: FLEET_RUN_UNITS, boxUnits: BOX_UNITS,
+export function startCheckCommand({ unit, boxes, now = Date.now(), readOnly = false }: { unit: string; boxes: string[] | null; now?: number;
+  /** A11-1134: only ask, and remove no finished unit: `--preflight` changes nothing. */ readOnly?: boolean }): string {
+  const request = { unit, boxes, readOnly, fleetUnit: "a11y-fleet-deploy", now, keptMs: FINISHED_UNIT_KEPT_MS, states: RUNNING_STATES, fleetUnits: FLEET_RUN_UNITS, boxUnits: BOX_UNITS,
     runningExit: PLAY_RUNNING_EXIT_CODE, unreadableExit: PLAY_UNREADABLE_EXIT_CODE };
   return `node -e '${SCRIPT}' ${Buffer.from(JSON.stringify(request)).toString("base64")}`;
 }

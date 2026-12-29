@@ -1709,7 +1709,7 @@ test("#2832: the refusal is acted on BEFORE anything is staged or started, in ma
     .replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const mainBody = source.slice(source.indexOf("async function main() {"));
   // The order behind it (identity, then the checkout, then the unit) and the aim the unit gets are RUN in fleet-play-unit.test.ts.
-  assert.match(mainBody, /await runBehindTheGates\(\{[^}]*\bmoved,/, "a perfect gate that no run reaches refuses nothing");
+  assert.match(mainBody, /const run: GatedRun = \{[^}]*\bmoved,[\s\S]*await runBehindTheGates\(run\);/, "a perfect gate that no run reaches refuses nothing");
   const enforce = source.slice(source.indexOf("async function enforceWriteIdentity"), source.indexOf("async function enforceWriteIdentity") + 2400);
   assert.match(enforce, /if \(result\.refusal\) \{\s*process\.stderr\.write\(`\$\{result\.refusal\}\\n`\);\s*process\.exit\(2\);/, "a refusal exits");
   assert.match(source, /\$\{override\.install\} \|\| exit 1;/, "a failed override write ends the command instead of starting the unit without it");
