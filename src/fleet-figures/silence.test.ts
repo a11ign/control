@@ -36,25 +36,40 @@ type Case = {
 
 const record = (over: object = {}) => ({ answeredAt: STAMPED - MINUTE, quietSince: READ_AT, silentSaid: false, counts: null, bootAt: null, memoryLow: false, errors: [], ...over });
 
+/** The power-off's two records and the sweep's, as the case has them. */
+function writeRecords(f: ReturnType<typeof fleet>, { stamp, proof, finding = SWEPT, proofsUnreadable }: Case): void {
+  f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: stamp === undefined ? {} : { [BOX]: stamp } });
+  if (proof !== undefined) f.runs("fleet-wake-proof.json", { provenAt: { [BOX]: proof } });
+  if (proofsUnreadable) writeFileSync(join(f.dir, "control", WAKE_PROOF_FILE), "not json");
+  f.json(f.sinceRecord, { version: 1, sweptAt: new Date(SWEPT).toISOString(), boxes: finding === null ? {} : { [BOX]: { unreachableSince: new Date(finding).toISOString() } } });
+}
+
+function takeLease({ ledger }: ReturnType<typeof fleet>, lease: NonNullable<Case["lease"]>): void {
+  if (lease === "freeze" || lease === "job") {
+    ledger.tryTake({ id: lease, holder: lease, kind: lease === "job" ? "capture" : "maintain", label: lease, boxes: [BOX] });
+    return;
+  }
+  const box = lease === "power-off" ? BOX : "a11y-worker-9";
+  assert.equal(bookShutdown(ledger, box, { holder: "fleet-auto-off:t", ttlMs: 15 * MINUTE }).held, true);
+}
+
 /** The box's state and its `box-unreachable` lines. */
-function seen({ stamp, proof, finding = SWEPT, watch, lease, proofsUnreadable = false, ledgerUnreadable = false }: Case): { state: unknown; lines: string[] } {
+function seen(given: Case): { state: unknown; lines: string[] } {
   const f = fleet(READ_AT);
   try {
-    f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: stamp === undefined ? {} : { [BOX]: stamp } });
-    if (proof !== undefined) f.runs("fleet-wake-proof.json", { provenAt: { [BOX]: proof } });
-    if (proofsUnreadable) writeFileSync(join(f.dir, "control", WAKE_PROOF_FILE), "not json");
-    f.json(f.sinceRecord, { version: 1, sweptAt: new Date(SWEPT).toISOString(), boxes: finding === null ? {} : { [BOX]: { unreachableSince: new Date(finding).toISOString() } } });
-    f.runs("fleet-box-watch.json", { version: 1, at: READ_AT, boxes: watch ? { [BOX]: watch } : {} });
-    const shutdown = (box: string) => assert.equal(bookShutdown(f.ledger, box, { holder: "fleet-auto-off:t", ttlMs: 15 * MINUTE }).held, true);
-    if (lease === "power-off") shutdown(BOX);
-    else if (lease === "power-off-elsewhere") shutdown("a11y-worker-9");
-    else if (lease) f.ledger.tryTake({ id: lease, holder: lease, kind: lease === "job" ? "capture" : "maintain", label: lease, boxes: [BOX] });
-    const ledgerPath = ledgerUnreadable ? join(f.dir, "no-ledger.json") : undefined;
-    if (ledgerPath) writeFileSync(ledgerPath, "not json");
-    const inputs = readInputs(f.options({ inventory: () => [{ name: BOX }], ...(ledgerPath ? { ledgerPath } : {}) }));
+    writeRecords(f, given);
+    f.runs("fleet-box-watch.json", { version: 1, at: READ_AT, boxes: given.watch ? { [BOX]: given.watch } : {} });
+    if (given.lease) takeLease(f, given.lease);
+    const inputs = readInputs(f.options({ inventory: () => [{ name: BOX }], ...(given.ledgerUnreadable ? { ledgerPath: unreadableLedger(f.dir) } : {}) }));
     const state = figuresFrom(inputs).find((s) => s.name === "a11y_fleet_box_state" && s.value === 1)?.labels.state;
     return { state, lines: errorsFrom(inputs, 0).filter((line) => line.kind === "box-unreachable").map((line) => line.id) };
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
+}
+
+function unreadableLedger(dir: string): string {
+  const path = join(dir, "no-ledger.json");
+  writeFileSync(path, "not json");
+  return path;
 }
 
 const ASLEEP = { state: "asleep", lines: [] };
