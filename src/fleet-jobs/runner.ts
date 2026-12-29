@@ -129,6 +129,10 @@ const capturedOnAnotherBox = (captures: CaptureEntry[], failed: CaptureEntry): b
 /** Consecutive refusals, timeouts or foreign windows after which a box leaves its job. */
 const REFUSED_LIMIT = 2;
 
+/** Where a job's pages can go now. `followerHasBoxes`: a job following this one holds one of its boxes, so a page may wait for it (A11-1119). */
+type HandOn = { live: string[]; followerHasBoxes: boolean };
+const onTo = (live: string[], followerHasBoxes = false): HandOn => ({ live, followerHasBoxes });
+
 type Run = {
   id: string; request: JobRequest; state: JobStateFile; boxes: Map<string, Box>; streak: Map<string, number>; released: Set<string>;
   /** Each box's consecutive refusals, timeouts and foreign windows. */
@@ -138,8 +142,6 @@ type Run = {
    * as `streak` is.
    */
   unproven: Map<string, CaptureEntry[]>;
-  /** Whether the last look for a box to hand pages to found one that a `--same-box-as` job following this one holds (A11-1119). */
-  followerHasBoxes?: boolean;
   /** Ends the loop's wait for a capture: the tick may have changed the job. */
   wake?: () => void;
 };
@@ -1037,7 +1039,7 @@ export class Runner {
   /** No other box is to come, so what was held back goes to the boxes there are, and two passes of a page can share one. */
   private placeUnplaced(run: Run): void {
     if (run.request.sameBoxAs !== undefined || !unplaced(run.state.captures).length || this.boxesToCome(run)) return;
-    const live = this.handOnTo(run, UNPLACED);
+    const { live } = this.handOnTo(run, UNPLACED);
     if (!live.length) return;
     const moved = reassign(run.state.captures, UNPLACED, live);
     const shared = moved.filter((m) => run.state.captures.some((c) => c !== m && c.page === m.page && c.box === m.box));
@@ -1515,7 +1517,7 @@ export class Runner {
     else if ((!leaving || outcome === "foreign-window") && !staysOnItsBox(run.request)) {
       // While another box is to come, a refused or slow page stays rather than share one; a window's page never stays, and waits for that box.
       const whileWaiting = outcome === "foreign-window" ? "unplace" : "stay";
-      reassign(run.state.captures, name, this.handOnTo(run, name), { only: entry, noBoxApart: this.boxesToCome(run) ? whileWaiting : "share" });
+      reassign(run.state.captures, name, this.handOnTo(run, name).live, { only: entry, noBoxApart: this.boxesToCome(run) ? whileWaiting : "share" });
     }
     this.persist(run);
     // Before the box is sent anything again, it reports idle: the capture it refused for, or timed out on, may still be running there.
@@ -1526,8 +1528,8 @@ export class Runner {
   /** A page bounced back by a box that has already left the job: nothing dispatches to that box any more, so the page moves on or is failed, never left pending. */
   private rehome(run: Run, name: string, entry: CaptureEntry, why: string): void {
     if (run.request.sameBoxAs !== undefined) return takeBack(run.state.captures, name);
-    const live = this.handOnTo(run, name);
-    const waiting = this.boxesToCome(run) > 0 || run.followerHasBoxes === true;
+    const { live, followerHasBoxes } = this.handOnTo(run, name);
+    const waiting = this.boxesToCome(run) > 0 || followerHasBoxes;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { only: entry, noBoxApart: waiting ? "unplace" : "share" });
     else this.failUnsent(run.id, entry, leftTheFleet(name, why));
   }
@@ -1536,39 +1538,39 @@ export class Runner {
    * The live boxes that can be given pages: not the box itself. Boxes the job still holds come first; only when there are none, a box the job had let go of
    * is taken again (with the boxes it still holds), and is given pages only if the ledger grants it, so a page is never sent to a box another job may hold.
    */
-  private handOnTo(run: Run, name: string): string[] {
-    run.followerHasBoxes = false;
+  private handOnTo(run: Run, name: string): HandOn {
     // An each-box job has no page to give another box, and a follower's pages are placed by `same-box.ts`, so neither takes one back.
-    if (run.request.eachBox || run.request.sameBoxAs !== undefined) return [];
+    if (run.request.eachBox || run.request.sameBoxAs !== undefined) return onTo([]);
     const others = this.liveBoxes(run).filter((box) => box !== name);
     const held = others.filter((box) => !run.released.has(box));
-    if (held.length) return held;
+    if (held.length) return onTo(held);
     const back = others.filter((box) => run.released.has(box));
-    if (!back.length) return [];
+    if (!back.length) return onTo([]);
     try {
       return this.takeAgain(run, back);
     } catch (error) {
       this.d.log(`${run.id}: boxes not taken again, will not be handed pages: ${(error as Error).message}`);
-      return [];
+      return onTo([]);
     }
   }
 
   /** Those of the boxes `back`, which the job let go of, that the ledger grants it again. */
-  private takeAgain(run: Run, back: string[]): string[] {
+  private takeAgain(run: Run, back: string[]): HandOn {
     const mine = run.state.boxes.filter((box) => !run.released.has(box));
     let taking = back;
+    let followerHasBoxes = false;
     let claim = this.d.claims.retake(run.request, [...mine, ...taking]);
     if (!claim.claimed) {
       const { heldBy } = claim;
       // A follower lets a box go when its share there is done, so a page with no box to go to now waits for it and is not failed.
-      run.followerHasBoxes = Object.values(heldBy).flat().some((holder) => this.follows(holder, run.id));
+      followerHasBoxes = Object.values(heldBy).flat().some((holder) => this.follows(holder, run.id));
       taking = back.filter((box) => !(box in heldBy));
-      if (!taking.length) return [];
+      if (!taking.length) return onTo([], followerHasBoxes);
       claim = this.d.claims.retake(run.request, [...mine, ...taking]);
-      if (!claim.claimed) return [];
+      if (!claim.claimed) return onTo([], followerHasBoxes);
     }
     for (const box of taking) run.released.delete(box);
-    return taking;
+    return onTo(taking, followerHasBoxes);
   }
 
   private async leaveRefusing(run: Run, name: string, row: Refusal[]): Promise<void> {
@@ -1667,8 +1669,8 @@ export class Runner {
     const error = leftTheFleet(name, why);
     this.skipMatching(run.id, run.request, run.state, name);
     if (run.request.sameBoxAs !== undefined) takeBack(run.state.captures, name);
-    const live = this.handOnTo(run, name);
-    const waiting = this.boxesToCome(run) > 0 || run.followerHasBoxes === true;
+    const { live, followerHasBoxes } = this.handOnTo(run, name);
+    const waiting = this.boxesToCome(run) > 0 || followerHasBoxes;
     if ((live.length || waiting) && !staysOnItsBox(run.request)) reassign(run.state.captures, name, live, { noBoxApart: waiting ? "unplace" : "share" });
     else if (live.length) for (const { entry, error: groupError } of reassignGroups(run.state.captures, run.request.groups ?? {}, name, live).failed) this.failUnsent(run.id, entry, groupError);
     for (const entry of run.state.captures.filter((c) => c.box === name && c.status === "pending")) this.failUnsent(run.id, entry, error);
@@ -1696,6 +1698,14 @@ export class Runner {
     }
   }
 
+  /** A follower's boxes are let go as it goes, so what says it could not finish is a capture that no box can come for. */
+  private failUnreached(run: Run): void {
+    const unreached = unplaced(run.state.captures);
+    const why = this.sameBoxOf(run).stranded ?? "none";
+    for (const entry of unreached) this.failUnsent(run.id, entry, `no box was left to capture it (${why})`);
+    return this.finish(run, "failed", `${unreached.length} ${unreached.length === 1 ? "capture" : "captures"} had no box left to go to (${why})`);
+  }
+
   private conclude(run: Run): void {
     if (this.d.store.isCancelled(run.id)) return this.finish(run, "cancelled", "cancelled by request");
     if (this.stopping) return;
@@ -1705,13 +1715,7 @@ export class Runner {
       if (failed.length === run.state.captures.length && failed.length > 0) return this.finish(run, "failed", `no box could be read: ${failed.map((c) => `${c.box}: ${c.error}`).join("; ")}`);
       return this.finish(run, "done");
     }
-    // A follower's boxes are let go as it goes, so what says it could not finish is a capture that no box can come for.
-    const unreached = run.request.sameBoxAs === undefined ? [] : unplaced(run.state.captures);
-    if (unreached.length) {
-      const why = this.sameBoxOf(run).stranded ?? "none";
-      for (const entry of unreached) this.failUnsent(run.id, entry, `no box was left to capture it (${why})`);
-      return this.finish(run, "failed", `no box was left to capture ${unreached.length} pages (${why})`);
-    }
+    if (run.request.sameBoxAs !== undefined && unplaced(run.state.captures).length) return this.failUnreached(run);
     // pending, or failed without ever being sent: the pages of a box that left
     const unserved = run.state.captures.filter((c) => c.status === "pending" || (c.status === "failed" && !c.startedAt));
     if (unserved.length && !this.liveBoxes(run).length) {

@@ -307,9 +307,11 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   if ("refusal" in options) return options;
   if (values.cases !== undefined) return casesPayload(values, positionals, options, deps);
   const source = values["same-box-as"];
-  const trial = trialFieldsOf({ trial: values.trial, nvda: values["trial-nvda"], boxes: values.boxes ?? "ready" });
+  // A follower's boxes are its source's, filled in by the control plane: `ready` stands in here, and `whereOf` leaves it out.
+  const asked = values.boxes ?? "ready";
+  const trial = trialFieldsOf({ trial: values.trial, nvda: values["trial-nvda"], boxes: asked });
   if ("refusal" in trial) return trial;
-  const boxes = parseBoxes(values.boxes ?? "ready");
+  const boxes = parseBoxes(asked);
   const pages = pagesOf([...(values.pages ?? []), ...positionals], deps.readFile);
   const numbers = numbersOf(values);
   const probes = probeFlags(values.probe);

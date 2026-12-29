@@ -219,7 +219,7 @@ test("every box lost fails the second job with why", async () => {
   await t.step();
   await t.finishAll([second]);
   assert.equal(t.state(second).state, "failed");
-  assert.equal(t.state(second).reason, "no box was left to capture 2 pages (w2: off the manifest)");
+  assert.equal(t.state(second).reason, "2 captures had no box left to go to (w2: off the manifest)");
   assert.deepEqual(statuses(t, second).sort(), ["done", "failed"]);
   t.done();
 });
