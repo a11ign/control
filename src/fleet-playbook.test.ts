@@ -834,7 +834,7 @@ test("#1313: main() CALLS the layer-2 gate, on the inventory, before the control
   const source = readFileSync(new URL("./fleet-playbook.ts", import.meta.url), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const mainBody = source.slice(source.indexOf("async function main() {"));
-  assert.match(mainBody, /await enforceLinkGate\(chosen\)/, "a perfect gate that no run reaches refuses nothing");
+  assert.match(mainBody, /await enforceLinkGate\(chosen, limitFlag\)/, "a perfect gate that no run reaches refuses nothing");
   assert.ok(mainBody.indexOf("await enforceLinkGate(") < mainBody.indexOf("moveControlPlane({"),
     "the gate must run before the control plane's checkout moves");
   assert.match(source, /"--allow-offline="/, "the flag guard must know the flag, or refuseUnknownFlags kills the run first");

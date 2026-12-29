@@ -76,6 +76,8 @@ import { LAYER_PINNED, installedLayersJudged, installedLayersRead, manifestOf, l
 import { makeStage, readDeployPins, resolvePublished, type GitRun } from "./layer-pins.ts";
 // #1204: the guests' own report of their OS, the same reading `fleet:status` takes.
 import { fleetToProbe, probeWorker, fleetStatus, stateOf } from "./fleet-status.ts";
+import { readAsleepLive } from "./fleet-asleep/read.ts";
+import type { AsleepRead } from "./fleet-asleep/asleep.ts";
 // A11-205: what `patch.yml` upgrades Windows to is `deploy-pins.json`'s, read by `fleet-pins.ts` alone.
 import { readFleetPins } from "./fleet-pins.ts";
 import { parseOwner, parseTrialNvda, parseTrialSpec, trialTargets } from "./fleet-jobs/trial.ts";
@@ -1741,12 +1743,14 @@ function holdRefusal({ chosen, off, unknown, named }: { chosen: string; off: str
  *
  * PURE, the way `buildGate` is, so every case is driven without a fleet; `enforceLinkGate` is the call.
  */
-export function linkGate({ chosen, gate, allowOffline }: {
+export function linkGate({ chosen, gate, allowOffline, limitFlag }: {
         chosen: string; gate: {
             hold: boolean; off: string[]; unknown: string[];
             moved?: { name: string; movedTo: string; }[];
+            asleep?: string[];
         } | null;
         allowOffline: string[];
+        limitFlag?: string;
     }): { refusal: string | null; notice: string | null; } {
   if (!LINK_GATED.includes(chosen)) {
     return { refusal: allowOffline.length
@@ -1758,22 +1762,38 @@ export function linkGate({ chosen, gate, allowOffline }: {
   // unidentified one refuses the run, and `--allow-offline=<name>` is how a human proceeds without it
   // (`identityGate`). The flag is still refused for a name that is neither held nor moved.
   const moved = (gate?.moved ?? []).map(({ name }) => name);
-  const stray = allowOffline.filter((name) => !held.includes(name) && !moved.includes(name));
+  // A11-1108: an asleep box holds nothing, but the play cannot reach it either, so a run that touches it is refused unless it is named here.
+  const asleep = gate?.asleep ?? [];
+  const stray = allowOffline.filter((name) => !held.includes(name) && !moved.includes(name) && !asleep.includes(name));
   if (stray.length) {
     const why = held.length ? `not held (the hold is ${held.join(", ")})` : "no box is held";
     return { refusal: `refusing --allow-offline=${stray.join(", --allow-offline=")}: ${why}. `
       + "A name for a box that was never held would be accepted and ignored."
       + (moved.length ? ` (Moved by MAC, and so nameable: ${moved.join(", ")}.)` : ""), notice: null };
   }
+  const refusal = unnamedRefusal({ chosen, gate, allowOffline, limitFlag });
+  if (refusal) return { refusal, notice: null };
   if (!gate?.hold) return { refusal: null, notice: null };
-  const unnamed = (names: string[]) => names.filter((name) => !allowOffline.includes(name));
-  const off = unnamed(gate.off);
-  const unknown = unnamed(gate.unknown);
-  if (off.length || unknown.length) {
-    return { refusal: holdRefusal({ chosen, off, unknown, named: allowOffline }), notice: null };
-  }
   return { refusal: null, notice: `  proceeding past a layer-2 HOLD: ${held.join(", ")}, each named with `
     + "--allow-offline. Ansible will report them UNREACHABLE, and that is the expected result." };
+}
+
+/** Why the boxes `--allow-offline` does not name refuse the run: the held ones, and the asleep ones it would reach. Null when none does. */
+function unnamedRefusal({ chosen, gate, allowOffline, limitFlag }: Parameters<typeof linkGate>[0]): string | null {
+  const unnamed = (names: string[]) => names.filter((name) => !allowOffline.includes(name));
+  const off = gate?.hold ? unnamed(gate.off) : [];
+  const unknown = gate?.hold ? unnamed(gate.unknown) : [];
+  const touched = unnamed(gate?.asleep ?? []).filter((name) => limitTouches(name, limitFlag));
+  const refusals = [
+    ...(off.length || unknown.length ? [holdRefusal({ chosen, off, unknown, named: allowOffline })] : []),
+    ...(touched.length ? [asleepRefusal(chosen, touched)] : []),
+  ];
+  return refusals.length ? refusals.join("\n") : null;
+}
+
+/** A11-1108: the run would reach a box our own power-off switched off, and these plays wake nobody. */
+function asleepRefusal(chosen: string, names: string[]): string {
+  return `REFUSING ${chosen}: asleep: ${names.join(", ")}. Wake them first: pnpm run fleet:wake -- ${names.join(" ")}`;
 }
 
 /** A `cat` of one or two small files; minutes would mean the control plane is not answering. */
@@ -1814,14 +1834,17 @@ function movedWorkers(gate: { moved?: { name: string; movedTo: string; }[]; } | 
  * #1313, AS THE REVIEW ASKED: THE WHOLE GATE, WITH ITS READS INJECTED, so the enforce path is driven by a test
  * and not only its pure decision. `enforceLinkGate` is this plus the real reads and the exits.
  */
-export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText, readInventories, status = fleetStatus }: {
+export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText, readInventories, limitFlag, asleepRead = readAsleepLive, status = fleetStatus }: {
         chosen: string; argv: string[]; ansibleCfgText: string; groupVarsText: string;
         readInventories: (paths: string[]) => { path: string; text: string; }[];
-        status?: (deps: { workers: () => { name: string; url: string; }[]; }) => Promise<{
+        limitFlag?: string;
+        asleepRead?: () => AsleepRead;
+        status?: (deps: { workers: () => { name: string; url: string; }[]; asleepRead: () => AsleepRead; }) => Promise<{
             linkLayer: {
                 lines: string[]; gate: {
                     hold: boolean; off: string[]; unknown: string[];
                     moved?: { name: string; movedTo: string; }[];
+                    asleep?: string[];
                 } | null;
             };
         }>;
@@ -1843,8 +1866,8 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
   }
   if (fleet.refusal) return { refusal: fleet.refusal, notice: null, lines: [] };
   try {
-    const { linkLayer } = await status({ workers: () => fleet.workers });
-    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline }), lines: linkLayer.lines,
+    const { linkLayer } = await status({ workers: () => fleet.workers, asleepRead });
+    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag }), lines: linkLayer.lines,
       ...movedWorkers(linkLayer.gate, fleet.workers) };
   } catch (error) {
     return couldNotAsk(error, "the layer-2 gate could not be read");
@@ -1871,9 +1894,10 @@ function readControlPlaneInventories(paths: string[]): { path: string; text: str
   }
 }
 
-async function enforceLinkGate(chosen: string): Promise<{ moved: { name: string; movedTo: string; pin: string; }[]; }> {
+async function enforceLinkGate(chosen: string, limitFlag: string | undefined): Promise<{ moved: { name: string; movedTo: string; pin: string; }[]; }> {
   const { refusal, notice, lines, moved } = await linkGateFor({
     chosen,
+    limitFlag,
     argv: process.argv.slice(2),
     ansibleCfgText: readFileSync(resolve(ANSIBLE_DIR, "ansible.cfg"), "utf8"),
     groupVarsText: readFileSync(resolve(ANSIBLE_DIR, "group_vars/a11y_workers.yml"), "utf8"),
@@ -2554,7 +2578,7 @@ async function main() {
   const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, parsed.limitFlag) : null;
   const { limitFlag, layerCommits, publishedWorkerDir } = effectiveTarget(parsed, staged);
   await guardProtocolChange(chosen, { readLocal: () => readLocalProtocol({ publishedDir: publishedWorkerDir }) });
-  const { moved } = await enforceLinkGate(chosen);
+  const { moved } = await enforceLinkGate(chosen, limitFlag);
   await enforceSequenceHold(chosen, { limitFlag });
   // #4446: AFTER the gates that ask least of the control plane, BEFORE anything is written to it. A dry run ends HERE.
   const patchGate = await enforcePatchGate({ chosen, limitFlag, apply, preflight });

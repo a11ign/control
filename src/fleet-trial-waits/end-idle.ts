@@ -8,8 +8,8 @@
  * production for that one box, and tells the control machine how it went (`trial-end-done`). It runs here because `fleet:deploy` is made to be started from a
  * host that reaches the control machine over ssh, and the read-back, the clearing of the trial record and the drift record are all in that command.
  *
- * `fleet:deploy` refuses every write while any box of the fleet is off the network, and the idle power-off makes that ordinary. A put-back changes one box, so
- * each OTHER box it is held on is named with `--allow-offline`, and the box itself is woken first. A play that may still be running is reported to nobody: its
+ * `fleet:deploy` refuses every write while any box of the fleet is off the network, and a write to a box the idle power-off switched off (`asleep`). A put-back
+ * changes one box, so each OTHER box it is held on is named with `--allow-offline`, and the box itself is woken first. A play that may still be running is reported to nobody: its
  * lease lapses by itself, and the pass after that reads the box's trial record.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -66,10 +66,11 @@ export function outcomeOf(ran: Ran): EndOutcome {
 /** A play that started and printed no recap was not seen to end; nor was anything a stopped `fleet:deploy` had under way. */
 export const mayStillRun = (ran: Ran): boolean => !ran.neverRan && (ran.status === null || (ran.status !== 0 && playStarted(ran.output) && !ran.output.includes("PLAY RECAP")));
 
-/** The boxes `fleet:deploy` says it is held on (`holdRefusal` of `fleet-playbook.ts`), or none. */
+/** The boxes `fleet:deploy` says it is held on (`holdRefusal` of `fleet-playbook.ts`) or refuses as asleep (`asleepRefusal`, A11-1108), or none. */
 export function heldBoxes(output: string): string[] {
-  if (!output.includes("holds this write at layer 2")) return [];
-  return [...output.matchAll(/^ *(?:off the network|unknown): +(.+)$/gm)].flatMap(([, names]) => names!.split(", ")).filter((name) => /^[A-Za-z0-9-]+$/.test(name) && name !== "none");
+  const held = output.includes("holds this write at layer 2") ? [...output.matchAll(/^ *(?:off the network|unknown): +(.+)$/gm)] : [];
+  return [...held, ...output.matchAll(/^REFUSING \S+: asleep: ([^.\n]+)\./gm)].flatMap(([, names]) => names!.split(", "))
+    .filter((name) => /^[A-Za-z0-9-]+$/.test(name) && name !== "none");
 }
 
 /** The lease `trial-end-next` took on the box: held equal to `endHolder` of `decide.ts` by a test, which would bring the whole decision with it. */
@@ -82,7 +83,7 @@ const ran = (args: string[], timeoutMs: number, { pnpm }: EndIdleDeps): Promise<
   pnpm(args, timeoutMs).catch((error: unknown): Ran => ({ status: null, output: (error as Error).message, neverRan: true }));
 
 /**
- * The put-back of one box. Refused for boxes off the network, it wakes this box if it is one of them and asks once more, naming the others. All of it shares
+ * The put-back of one box. Refused for boxes off the network or asleep, it wakes this box if it is one of them and asks once more, naming the others. All of it shares
  * one limit, which the box's lease outlasts.
  */
 async function putBack(booked: Booked, deps: EndIdleDeps): Promise<Ran> {
