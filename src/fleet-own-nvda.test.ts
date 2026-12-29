@@ -245,6 +245,12 @@ test("A11-1134: a gate of either play that refuses leaves no play run, the lease
   }
 });
 
+test("A11-1134: a folder this run fetched stays while another lease of the ticket may be using it", () => {
+  const run = observed([...TRIAL, "--own-nvda-run=52"], { statuses: [2], leases: [lease({})] });
+  assert.deepEqual([run.status, run.ticket], [2, true], run.said);
+  assert.match(run.said, /is kept: A11-932 has another live lease, other/);
+});
+
 test("A11-1094: a trial worker that did not deploy stops there; the lease is kept only when a play may still be on the boxes", () => {
   for (const [exit, released] of [[2, true], [3, true], [6, true], [4, false], [7, false], [255, false]] as const) {
     const run = observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null }, statuses: [0, 0, exit] });

@@ -133,7 +133,7 @@ function copyAcross(unpacked: string, { dir, pin }: Place, scratch: string, deps
   deps.send(vars, `${dir}/vars.json`);
 }
 
-function fetch(wanted: Wanted, owner: string, deps: BuildDeps): Build {
+function fetchBuild(wanted: Wanted, owner: string, deps: BuildDeps): Build {
   if (!RUN_ID.test(wanted.runId)) throw new Error(`the build of run ${wanted.runId} is not held, and that is no run id to fetch`);
   const repository = wanted.pin?.repository ?? REPOSITORY;
   const scratch = mkdtempSync(join(tmpdir(), "own-nvda-fetch-"));
@@ -157,5 +157,5 @@ function fetch(wanted: Wanted, owner: string, deps: BuildDeps): Build {
 export function findOrFetch(ask: BuildAsk, deps: BuildDeps): Build & { named: boolean } {
   const wanted = wantedBuild(ask);
   const held = places(wanted, ask.owner, deps.remote).find((place) => holds(place, deps.remote));
-  return { ...(held ? { ...held, made: null } : fetch(wanted, ask.owner, deps)), named: wanted.named };
+  return { ...(held ? { ...held, made: null } : fetchBuild(wanted, ask.owner, deps)), named: wanted.named };
 }

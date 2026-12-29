@@ -25,9 +25,9 @@ import { ownNvdaRun, type OwnNvdaPin, type OwnNvdaRun } from "./fleet-deploy-run
 import { deployLeaseId, deployLeaseTtlMs, releaseDeployLease, takeOverSsh } from "./fleet-leases/deploy-lease.ts";
 import { controlPlaneInvocation, sshToControlPlane } from "./control-plane-fleet.ts";
 import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
-import { DEFAULT_DIR, findOrFetch, removeMade, type BuildDeps } from "./own-nvda-trial/build.ts";
+import { DEFAULT_DIR, findOrFetch, wantedBuild, type BuildDeps } from "./own-nvda-trial/build.ts";
 import { addOnLines, askRelease, type Verdict } from "./own-nvda-trial/release.ts";
-import { removeTicketFolder, type Lease } from "./own-nvda-trial/remove.ts";
+import { discardFetched, removeTicketFolder, type Lease } from "./own-nvda-trial/remove.ts";
 import { commandRefusal, deployArgs, modeOf, ownNvdaPlayArgs } from "./own-nvda-trial/play-args.ts";
 
 const DISPATCHER = fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url));
@@ -72,7 +72,7 @@ function liveLeases(): Lease[] {
 const REAL_DEPS: OwnNvdaDeps = {
   // A play stopped by a signal has no status, and may still be running: it reads as ssh's failure does.
   play: (args) => spawnSync(process.execPath, [DISPATCHER, ...args], { stdio: "inherit" }).status ?? 255,
-  remote: (command) => sshToControlPlane(command, { capture: true }),
+  remote: (command: string, options?: { timeoutMs?: number }) => sshToControlPlane(command, { capture: true, ...options }),
   say: (line) => process.stderr.write(line),
   send: sendToControlPlane,
   gh,
@@ -113,29 +113,33 @@ function judgeBuild(trial: string, fileList: string, named: boolean, { askReleas
   return null;
 }
 
-/** The build on the control machine, as the play is to be told of it; a pin that is not the caller's own file is written to `scratch`. */
-function readyBuild(args: string[], scratch: string, deps: OwnNvdaDeps): Built | { refusal: string } {
+/** The pin file the play is given: none for the production pin, the caller's own where it says the same, else one written to `scratch`. */
+function pinFileFor({ pin, named }: { pin: OwnNvdaPin; named: boolean }, given: string | undefined, scratch: string): string | undefined {
+  if (!named) return undefined;
+  if (given !== undefined && JSON.stringify(wantedBuild({ runId: undefined, pinPath: given, production: pin }).pin) === JSON.stringify(pin)) return given;
+  const written = join(scratch, "pin.json");
+  writeFileSync(written, JSON.stringify(pin));
+  return written;
+}
+
+/** The build on the control machine, as the play is to be told of it. */
+function readyBuild(args: string[], { scratch, lease }: { scratch: string; lease: string }, deps: OwnNvdaDeps): Built | { refusal: string } {
   const owner = flagValue(args, "owner")!;
   const given = flagValue(args, "own-nvda-pin");
   let made: string | null = null;
+  const discard = () => { if (made) discardFetched(made, { owner, ownLease: lease }, deps, deps.say); };
   try {
     const build = findOrFetch({ owner, runId: flagValue(args, "own-nvda-run"), pinPath: given, production: deps.production() }, deps);
     made = build.made;
     const trial = flagValue(args, "trial");
     const refusal = trial === undefined ? null : judgeBuild(trial, deps.remote(`cat '${build.dir}/${build.pin.fileList}'`), build.named, deps);
     if (refusal) {
-      if (made) removeMade(made, deps.remote);
+      discard();
       return { refusal };
     }
-    const asGiven = given !== undefined && JSON.stringify((ownNvdaRun({ owner, off: false, pinPath: given }) as OwnNvdaRun).pin) === JSON.stringify(build.pin);
-    let pinPath = asGiven ? given : undefined;
-    if (build.named && !asGiven) {
-      pinPath = join(scratch, "pin.json");
-      writeFileSync(pinPath, JSON.stringify(build.pin));
-    }
-    return { pinPath, dir: build.dir === DEFAULT_DIR ? undefined : build.dir, made };
+    return { pinPath: pinFileFor(build, given, scratch), dir: build.dir === DEFAULT_DIR ? undefined : build.dir, made };
   } catch (cause) {
-    if (made) removeMade(made, deps.remote);
+    discard();
     return { refusal: `REFUSING: the build could not be made ready: ${(cause as Error).message}. Nothing was started.` };
   }
 }
@@ -152,7 +156,7 @@ function preflight(plays: string[][], { play }: OwnNvdaDeps): number {
 function putOn(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
   const scratch = mkdtempSync(join(tmpdir(), "own-nvda-pin-"));
   try {
-    const built = readyBuild(args, scratch, deps);
+    const built = readyBuild(args, { scratch, lease }, deps);
     if ("refusal" in built) {
       deps.say(`${built.refusal}\n`);
       return { status: 2 };
@@ -161,7 +165,7 @@ function putOn(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
     const addOn = { pinPath: built.pinPath, dir: built.dir, lease };
     const refused = preflight([...(trial ? [deployArgs(args, { lease, preflight: true })] : []), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], deps);
     if (refused !== 0) {
-      if (built.made) removeMade(built.made, deps.remote);
+      if (built.made) discardFetched(built.made, { owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say);
       return { status: refused };
     }
     if (trial) {

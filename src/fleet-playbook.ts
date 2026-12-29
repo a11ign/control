@@ -1908,7 +1908,7 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
     moved?: { name: string; movedTo: string; pin: string; }[];
 }> {
   const allowOffline = allowOfflineNames(argv);
-  // own-nvda.yml reads no layer-2 gate, and still needs the inventory: it takes no parked box.
+  // own-nvda.yml reads no layer-2 gate, and still needs the inventory to put nothing ON a parked box. `--off` takes a box parked since its put-on.
   const gated = LINK_GATED.includes(chosen);
   if (!gated && chosen !== "own-nvda.yml") return { ...linkGate({ chosen, gate: null, allowOffline }), lines: [] };
   const couldNotAsk = (error: unknown, what: string) => ({ refusal: `REFUSING ${chosen}: `
@@ -1923,7 +1923,7 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
   }
   if (fleet.refusal) return { refusal: fleet.refusal, notice: null, lines: [] };
   if (!gated) {
-    const target = parkedTargetRefusal(limitFlag?.split(",") ?? [], parkedOf(fleet.workers));
+    const target = argv.includes("--off") ? null : parkedTargetRefusal(limitFlag?.split(",") ?? [], parkedOf(fleet.workers));
     return { ...linkGate({ chosen, gate: null, allowOffline }), ...(target ? { refusal: `REFUSING ${chosen}: ${target}.` } : {}), lines: [] };
   }
   try {
@@ -2669,9 +2669,8 @@ export async function preflightBehindGates(run: GatedRun, {
   checkRef(run.ref);
   await buildPin(run.chosen);
   const boxes = bookedBoxes(run.chosen, run.limitFlag)!;
-  const change = run.trial ? trialChange(trialRecordsOf(run.trial.staged, { boxes, owner: run.trial.owner, startedAt: new Date().toISOString() }))
-    : run.ownNvda ? bookOwnNvda(run.ownNvda, boxes, new Date().toISOString()) : null;
-  const refusal = await ownNvdaGates({ chosen: run.chosen, boxes, putOn: run.ownNvda?.present ?? false, change }, { ssh: remote, readFleet, probe });
+  const putOn = run.ownNvda?.present ?? false;
+  const refusal = await ownNvdaGates({ chosen: run.chosen, boxes, putOn, change: recordChange(run, boxes, new Date().toISOString()) }, { ssh: remote, readFleet, probe });
   if (refusal) {
     process.stderr.write(`REFUSING ${run.chosen}: ${refusal}. Nothing was changed.\n`);
     return exit(2);
@@ -2702,12 +2701,17 @@ export interface GatedRunDeps {
   endLock: (chosen: string, remote?: Transport, graceMs?: number) => void;
 }
 
+/** How this run changes the trial records, or null when it writes none. It throws for a box another ticket holds. */
+function recordChange({ trial, ownNvda }: GatedRun, boxes: string[], startedAt: string): ((standing: TrialRecord[]) => TrialRecord[]) | null {
+  if (trial) return trialChange(trialRecordsOf(trial.staged, { boxes, owner: trial.owner, startedAt }));
+  return ownNvda ? bookOwnNvda(ownNvda, boxes, startedAt) : null;
+}
+
 /** The records written before the play: a worker trial's, or our own NVDA's. A refusal ends the command; `null` when the run writes none. */
 function bookRunRecords(run: GatedRun, boxes: string[] | null, remote: Transport, exit: (status: number) => never): { restore: () => void } | null {
-  const { trial, ownNvda } = run;
-  if (!boxes || (!trial && !ownNvda)) return null;
-  const startedAt = new Date().toISOString();
-  const change = trial ? trialChange(trialRecordsOf(trial.staged, { boxes, owner: trial.owner, startedAt })) : bookOwnNvda(ownNvda!, boxes, startedAt);
+  const { trial } = run;
+  const change = boxes && recordChange(run, boxes, new Date().toISOString());
+  if (!boxes || !change) return null;
   const booking: RecordBooking = bookRecords({ boxes, change, remote });
   if (booking.ok) return booking;
   process.stderr.write(`\n  REFUSING ${run.chosen}${trial ? " --trial" : ""}: ${booking.message}\n`);

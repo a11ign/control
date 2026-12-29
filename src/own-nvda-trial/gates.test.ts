@@ -48,6 +48,8 @@ test("A11-1134: a box that is off and not parked still refuses, and so does a ru
 
 test("A11-1134: a parked box is no target of own-nvda.yml or of a trial", async () => {
   assert.match(String((await gate("own-nvda.yml", "a11y-worker-2,a11y-worker-7")).refusal), /REFUSING own-nvda\.yml: a11y-worker-2 \(parked since 2026-12-22: .*\): a parked box/);
+  // A box parked since its put-on can still have our NVDA taken off.
+  assert.equal((await gate("own-nvda.yml", "a11y-worker-2", ["--off"])).refusal, null);
   const probes = [2, 7].map((n) => ({ name: NAME(n), state: "ready" }));
   const parked = new Map([["a11y-worker-2", { since: "2026-12-22", reason: "gone" }]]);
   const named = unleasedTrialTargets({ limitFlag: "a11y-worker-2", probes, leasedNow: () => ({}), parked });
