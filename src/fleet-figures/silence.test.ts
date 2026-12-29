@@ -29,14 +29,15 @@ type Case = {
   finding?: number | null;
   /** The watch's record of the box. */
   watch?: BoxWatch["boxes"][string];
-  lease?: "power-off" | "freeze" | "job";
+  lease?: "power-off" | "power-off-elsewhere" | "freeze" | "job";
   proofsUnreadable?: boolean;
+  ledgerUnreadable?: boolean;
 };
 
 const record = (over: object = {}) => ({ answeredAt: STAMPED - MINUTE, quietSince: READ_AT, silentSaid: false, counts: null, bootAt: null, memoryLow: false, errors: [], ...over });
 
 /** The box's state and its `box-unreachable` lines. */
-function seen({ stamp, proof, finding = SWEPT, watch, lease, proofsUnreadable = false }: Case): { state: unknown; lines: string[] } {
+function seen({ stamp, proof, finding = SWEPT, watch, lease, proofsUnreadable = false, ledgerUnreadable = false }: Case): { state: unknown; lines: string[] } {
   const f = fleet(READ_AT);
   try {
     f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: stamp === undefined ? {} : { [BOX]: stamp } });
@@ -44,9 +45,13 @@ function seen({ stamp, proof, finding = SWEPT, watch, lease, proofsUnreadable = 
     if (proofsUnreadable) writeFileSync(join(f.dir, "control", WAKE_PROOF_FILE), "not json");
     f.json(f.sinceRecord, { version: 1, sweptAt: new Date(SWEPT).toISOString(), boxes: finding === null ? {} : { [BOX]: { unreachableSince: new Date(finding).toISOString() } } });
     f.runs("fleet-box-watch.json", { version: 1, at: READ_AT, boxes: watch ? { [BOX]: watch } : {} });
-    if (lease === "power-off") assert.equal(bookShutdown(f.ledger, BOX, { holder: "fleet-auto-off:t", ttlMs: 15 * MINUTE }).held, true);
+    const shutdown = (box: string) => assert.equal(bookShutdown(f.ledger, box, { holder: "fleet-auto-off:t", ttlMs: 15 * MINUTE }).held, true);
+    if (lease === "power-off") shutdown(BOX);
+    else if (lease === "power-off-elsewhere") shutdown("a11y-worker-9");
     else if (lease) f.ledger.tryTake({ id: lease, holder: lease, kind: lease === "job" ? "capture" : "maintain", label: lease, boxes: [BOX] });
-    const inputs = readInputs(f.options({ inventory: () => [{ name: BOX }] }));
+    const ledgerPath = ledgerUnreadable ? join(f.dir, "no-ledger.json") : undefined;
+    if (ledgerPath) writeFileSync(ledgerPath, "not json");
+    const inputs = readInputs(f.options({ inventory: () => [{ name: BOX }], ...(ledgerPath ? { ledgerPath } : {}) }));
     const state = figuresFrom(inputs).find((s) => s.name === "a11y_fleet_box_state" && s.value === 1)?.labels.state;
     return { state, lines: errorsFrom(inputs, 0).filter((line) => line.kind === "box-unreachable").map((line) => line.id) };
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
@@ -108,4 +113,16 @@ test("the gap before the stamp: the watch reads the box silent, and by the next 
 
 test("with the proofs unreadable nothing explains the silence, and the sweep's finding stands with its line", () => {
   assert.deepEqual(seen({ stamp: STAMPED, proofsUnreadable: true }), sweepLine());
+});
+
+test("a proof of the sweep's own time is not an answer since it: the finding stands", () => {
+  assert.deepEqual(seen({ stamp: STAMPED, proof: SWEPT }), sweepLine());
+});
+
+test("the power-off's lease on another box explains nothing about this one", () => {
+  assert.deepEqual(seen({ proof: PROVEN_BEFORE, lease: "power-off-elsewhere" }).lines, [`sweep:${BOX}:${SWEPT}`]);
+});
+
+test("with the ledger unreadable no box is known to be shutting down, and the sweep's line is still told", () => {
+  assert.deepEqual(seen({ proof: PROVEN_BEFORE, ledgerUnreadable: true }).lines, [`sweep:${BOX}:${SWEPT}`]);
 });
