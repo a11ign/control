@@ -1747,7 +1747,7 @@ test("A11-1094 readPlaysInFlight: a box deploy's own unit is a play, beside the 
 const TWO = [...WORKERS, { name: "a11y-worker-3", host: "192.0.2.13", mac: "aa:bb:cc:dd:ee:00" }];
 
 /** One `--apply` tick over two idle, proven boxes and a real state file; `stampedAt` reads that file back. */
-async function twoBoxTick(statuses: number[]) {
+async function twoBoxTick(statuses: number[], write?: (path: string, data: string) => void) {
   const t = ledgerAtNow();
   const dir = mkdtempSync(join(tmpdir(), "auto-off-stamps-"));
   const statePath = join(dir, "state.json");
@@ -1760,7 +1760,7 @@ async function twoBoxTick(statuses: number[]) {
     return lease.held ? { ...lease, release: () => { atRelease.push(stampedAt()); lease.release(); } } : lease;
   } };
   try {
-    await tick({ workers: TWO, probe: async () => ({ outcome: "idle" }), now: () => IDLE_THRESHOLD_MS, statePath, booking, apply: true, checkout: PROCEED,
+    await tick({ workers: TWO, probe: async () => ({ outcome: "idle" }), now: () => IDLE_THRESHOLD_MS, statePath, booking, write: write as never, apply: true, checkout: PROCEED,
       proofTransport: ledgerSays(JSON.stringify({ provenAt: { "a11y-worker-2": 0, "a11y-worker-3": 0 } })), capturesPath: join(dir, "captures.json"),
       dispatch: () => { atDispatch.push(stampedAt()); return { status: statuses[atDispatch.length - 1]!, log: "" }; } });
     return { atDispatch, atRelease, after: stampedAt() };
@@ -1778,6 +1778,14 @@ test("A11-1118 a failed dispatch writes no stamp", async () => {
   const { atRelease, after } = await twoBoxTick([1, 0]);
   assert.deepEqual(atRelease, [[], ["a11y-worker-3"]]);
   assert.deepEqual(after, ["a11y-worker-3"]);
+});
+
+test("A11-1118 a stamp that cannot be written stops no other shutdown, and the tick's last write still fails it", async () => {
+  const written: string[] = [];
+  const full = (_path: string, data: string) => { written.push(data); if (data.includes("a11y-worker-2\": " + IDLE_THRESHOLD_MS)) throw new Error("no space left"); };
+  await assert.rejects(twoBoxTick([0, 0], full), /no space left/);
+  const last = JSON.parse(written.at(-1)!) as { shutdownRequestedAt: object };
+  assert.deepEqual(Object.keys(last.shutdownRequestedAt), ["a11y-worker-2", "a11y-worker-3"], "the second box was switched off all the same");
 });
 
 test("A11-1118 the state file is renamed into place, so a reader never catches half of it", () => {
