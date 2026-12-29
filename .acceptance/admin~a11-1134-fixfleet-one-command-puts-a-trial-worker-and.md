@@ -9,5 +9,5 @@ node --test src/fleet-own-nvda.test.ts
 node --test src/own-nvda-trial/gates.test.ts src/own-nvda-trial/release.test.ts
 node --test src/deploy-own-nvda.test.ts
 node --test src/fleet-trials.test.ts src/fleet-patch.test.ts
-grep -n "fleet:own-nvda -- --put-back" docs/fleet-jobs.md
+grep -n -e "--put-back --owner" docs/fleet-jobs.md
 ```
