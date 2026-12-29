@@ -224,7 +224,7 @@ test("fleet status says the records are unread, and prints an answer from a cont
   assert.deepEqual(tableOf(behind), ["no box is over its threshold", "swept 2026-12-29T00:00:00.000Z"]);
 });
 
-/** The box states Grafana gets, over a real ledger, job store and watch. `gone` was silent at the sweep's wake. */
+/** The box states Grafana gets, over a real ledger, job store and watch. The power-off stamped `off` and `gone`, and the sweep found `gone` silent. */
 function boxStates({ proofs, parked = false, proofText }: { proofs?: Times; parked?: boolean; proofText?: string }) {
   const f = fleet();
   try {
@@ -244,8 +244,12 @@ function boxStates({ proofs, parked = false, proofText }: { proofs?: Times; park
 }
 const bothProven = () => ({ off: 1, gone: 1 });
 
-test("Wanted 1, Grafana: the box state is asleep, a failed sweep wake outranks it, and it still counts as free while a job waits", () => {
-  assert.deepEqual(boxStates({ proofs: bothProven() }), { states: { off: "asleep", gone: "unreachable", idle: "idle" }, idleWhileWaiting: 2, power: 1 });
+test("Wanted 1, Grafana: the box state is asleep whatever the sweep saw, and it still counts as free while a job waits", () => {
+  assert.deepEqual(boxStates({ proofs: bothProven() }), { states: { off: "asleep", gone: "asleep", idle: "idle" }, idleWhileWaiting: 3, power: 1 });
+});
+
+test("A11-1118, Grafana: the sweep's finding stands for a box whose wake failed, which has no proof left", () => {
+  assert.deepEqual(boxStates({ proofs: { off: 1 } }), { states: { off: "asleep", gone: "unreachable", idle: "idle" }, idleWhileWaiting: 2, power: 1 });
 });
 
 test("Wanted 3 and 4, Grafana: a failed wake is not asleep, nor is a parked box", () => {

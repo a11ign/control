@@ -144,6 +144,7 @@ import { isDeployUnit } from "./fleet-play-unit.ts";
 import { BOX_WATCH_PATH, healthOf, recordBoxAnswers } from "./fleet-figures/box-watch.ts";
 import type { BoxHealth } from "./fleet-figures/box-watch.ts";
 import { booksBox } from "./fleet-figures/leased.ts";
+import { writeJsonAtomic } from "./fleet-jobs/store.ts";
 import { AWAITED_MARKER, bookShutdown, ledgerOnThisHost, signalsOf } from "./fleet-leases/booking.ts";
 import type { ShutdownLease, Signals } from "./fleet-leases/booking.ts";
 import type { FleetLockState } from "./fleet-lock.ts";
@@ -280,8 +281,10 @@ export function readState(path: string, read: (path: string, encoding: "utf8") =
   }
 }
 
-export function writeState(path: string, state: Partial<AutoOffState> & { idleSince: SinceState; shutdownRequestedAt: SinceState; }, write: (path: string, data: string) => void = writeFileSync) {
-  write(path, `${JSON.stringify(state, null, 2)}\n`);
+/** Written whole and renamed into place: a reader that caught half a file would take every stamp as unread (A11-1118). */
+export function writeState(path: string, state: Partial<AutoOffState> & { idleSince: SinceState; shutdownRequestedAt: SinceState; }, write?: (path: string, data: string) => void) {
+  if (write) write(path, `${JSON.stringify(state, null, 2)}\n`);
+  else writeJsonAtomic(path, state);
 }
 
 /**
@@ -785,9 +788,11 @@ export const realBooking = (): Booking => {
 /**
  * Dispatch `sleep.yml` at every worker decided `off`, stamping each success into `shutdownRequestedAt`. With a `booking`, each shutdown is made under a
  * `maintain` lease on its box; a box whose lease cannot be taken is not dispatched and reads `keep lease-pending` in the report that is returned.
+ * `stamped` writes the stamps while the lease is still held (A11-1118), so a box is leased or stamped from the start of its shutdown on. A write that
+ * fails there is said on stderr and stops no other shutdown: the tick's last write tries again, and fails the tick if it cannot.
  */
-function dispatchOff<T extends { worker: { name: string; }; decision: Decision; }>(decisions: T[], { dispatch, shutdownRequestedAt, now, booking }: {
-        dispatch: typeof dispatchShutdown; shutdownRequestedAt: SinceState; now: number; booking?: Booking; }): T[] {
+function dispatchOff<T extends { worker: { name: string; }; decision: Decision; }>(decisions: T[], { dispatch, shutdownRequestedAt, now, booking, stamped }: {
+        dispatch: typeof dispatchShutdown; shutdownRequestedAt: SinceState; now: number; booking?: Booking; stamped: () => void; }): T[] {
   return decisions.map((entry) => {
     const { worker, decision } = entry;
     if (decision.action !== "off") return entry;
@@ -810,6 +815,7 @@ function dispatchOff<T extends { worker: { name: string; }; decision: Decision; 
           + `(status=${dispatched.status}): ${dispatched.log}\n`);
       } else {
         shutdownRequestedAt[worker.name] = now;
+        try { stamped(); } catch (error) { process.stderr.write(`fleet-auto-off: ${worker.name}'s stamp was not written yet: ${(error as Error).message}\n`); }
       }
     } finally {
       lease.release();
@@ -935,9 +941,10 @@ export async function tick(deps: {
     ? holdBackIfStale(decided, { now, fetchedAt: previous.fetchedAt, previousRefusal: previous.refusal, checkout })
     : { decisions: decided, refusal: null, fetchedAt: previous.fetchedAt };
 
-  const decisions = apply ? dispatchOff(held, { dispatch, shutdownRequestedAt, now, booking: deps.booking }) : held;
+  const save = () => writeState(statePath, { idleSince, shutdownRequestedAt, fetchedAt, refusal }, deps.write);
+  const decisions = apply ? dispatchOff(held, { dispatch, shutdownRequestedAt, now, booking: deps.booking, stamped: save }) : held;
 
-  writeState(statePath, { idleSince, shutdownRequestedAt, fetchedAt, refusal }, deps.write);
+  save();
   return { decisions, refusal, proofPath };
 }
 

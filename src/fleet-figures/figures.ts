@@ -3,7 +3,7 @@
  * is null, and what needs it gives NO figure: never a guess. `a11y_fleet_source_read` says which.
  */
 import { booksBox } from "./leased.ts";
-import { asleepSince } from "../fleet-asleep/asleep.ts";
+import { isAsleep, sweptSilentSince } from "./silence.ts";
 import type { Inputs, Job } from "./inputs.ts";
 import { SILENT_AFTER_MS } from "./box-watch.ts";
 import { STEPS } from "../checkout-follow/failure.ts";
@@ -52,9 +52,7 @@ function unreachable(box: string, inputs: Inputs, on: boolean | null): boolean |
   const { watch, sweep } = inputs;
   if (!watch || !sweep) return null;
   const record = watch.boxes[box];
-  // The sweep woke it and it did not answer, and the watch has heard nothing from it since.
-  const sweptSilent = Boolean(sweep.boxes[box]?.unreachableSince) && !((record?.answeredAt ?? 0) > Date.parse(sweep.sweptAt));
-  if (sweptSilent) return true;
+  if (sweptSilentSince(box, inputs) !== null) return true;
   if (on === null) return null;
   return on && record !== undefined && watch.at - record.quietSince >= SILENT_AFTER_MS;
 }
@@ -66,15 +64,13 @@ function stateOf(box: { name: string; parked: boolean }, inputs: Inputs, capturi
   if (box.parked) return "off_on_purpose";
   const silent = unreachable(box.name, inputs, shouldBeOn(box, leased, inputs.offBoxes));
   if (silent === null) return null;
-  return silent ? "unreachable" : idleOrAsleep(box.name, inputs);
+  // Our power-off is asked before the silence is judged; `unreachable` has told apart a record that could not be read.
+  if (isAsleep(box.name, inputs)) return "asleep";
+  return silent ? "unreachable" : idleUnlessUntold(box.name, inputs);
 }
 
-/** A box the power-off stamped answers no `/health` (the stamp is dropped at the first answer). Null when the wake proofs could not be read. */
-function idleOrAsleep(box: string, { offBoxes, asleepRecords }: Inputs): BoxStateName | null {
-  if (!offBoxes?.includes(box)) return "idle";
-  if (!asleepRecords) return null;
-  return asleepSince({ name: box, answered: false, parked: false }, asleepRecords) === null ? "idle" : "asleep";
-}
+/** A box the power-off stamped may be asleep: with the wake proofs unreadable that cannot be told, so it is not called idle. */
+const idleUnlessUntold = (box: string, { offBoxes, asleepRecords }: Inputs): BoxStateName | null => (offBoxes?.includes(box) && !asleepRecords ? null : "idle");
 
 function boxStates(inputs: Inputs): Sample[] {
   const { inventory, ledger, jobs } = inputs;

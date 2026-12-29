@@ -3,6 +3,8 @@
  * twice is one line: the sender remembers the ids. A line holds closed words, a box name and a job ID, and never a message.
  */
 import { readerOf } from "./figures.ts";
+import { shuttingDown } from "./leased.ts";
+import { sweptSilentSince } from "./silence.ts";
 import type { Inputs, Job } from "./inputs.ts";
 import type { LineReader } from "./kinds.ts";
 import { isFactsJob, isTerminal } from "../fleet-jobs/types.ts";
@@ -123,15 +125,18 @@ function watchErrors({ watch, inventory, jobs }: Inputs, floor: number): ErrorLi
 }
 
 /**
- * A box the sweep woke and got no answer from, told only where the watch cannot tell it: a box the power-off switched off, or one the watch has no
- * record of. A box the watch counts is its to say, so one outage is one line. A parked box is off on purpose.
+ * A box the sweep found silent (`sweptSilentSince`), told only where the watch cannot tell it: a box the power-off switched off, or one the watch has no
+ * record of. A box the watch counts is its to say, so one outage is one line. A parked box is off on purpose, and so is one the power-off is switching
+ * off now: its stamp is not written yet.
  */
-function sweepErrors({ sweep, watch, inventory, offBoxes }: Inputs, floor: number): ErrorLine[] {
+function sweepErrors(inputs: Inputs, floor: number): ErrorLine[] {
+  const { sweep, watch, inventory, offBoxes, ledger } = inputs;
   const theWatchs = (box: string): boolean => Boolean(watch?.boxes[box]) && !offBoxes?.includes(box);
   const expected = new Set((inventory ?? []).filter((box) => !box.parked).map((box) => box.name));
-  return Object.entries(sweep?.boxes ?? {}).flatMap(([box, { unreachableSince }]) => {
-    const at = Date.parse(unreachableSince ?? "");
-    return at >= floor && expected.has(box) && !theWatchs(box) && !watch?.boxes[box]?.silentSaid ? [ofNoJob({ id: `sweep:${box}:${at}`, at, box, kind: "box-unreachable" })] : [];
+  return Object.keys(sweep?.boxes ?? {}).flatMap((box) => {
+    const at = sweptSilentSince(box, inputs);
+    const toTell = at !== null && at >= floor && expected.has(box) && !theWatchs(box) && !watch?.boxes[box]?.silentSaid && !(ledger && shuttingDown(ledger, box));
+    return toTell ? [ofNoJob({ id: `sweep:${box}:${at}`, at, box, kind: "box-unreachable" })] : [];
   });
 }
 

@@ -1,6 +1,7 @@
 import { queuedFor } from "./grant.ts";
 import { LeaseLedger } from "./ledger.ts";
 import { ledgerDirFromEnv, ledgerPathIn } from "./paths.ts";
+import { POWER_OFF_LEASE_LABEL } from "./types.ts";
 import type { Lease, Ledger } from "./types.ts";
 
 /**
@@ -93,6 +94,6 @@ export type ShutdownLease = { held: true; release: () => void } | { held: false;
  */
 export function bookShutdown(ledger: LeaseLedger, box: string, { holder, ttlMs }: { holder: string; ttlMs: number }): ShutdownLease {
   const id = `${holder}:${box}`;
-  const took = tryTake(ledger, { id, holder, kind: "maintain", label: "fleet-auto-off", boxes: [box], ttlMs, respectQueue: true });
+  const took = tryTake(ledger, { id, holder, kind: "maintain", label: POWER_OFF_LEASE_LABEL, boxes: [box], ttlMs, respectQueue: true });
   return took.taken ? { held: true, release: () => ledger.releaseAll(id) } : { held: false, why: took.reason };
 }

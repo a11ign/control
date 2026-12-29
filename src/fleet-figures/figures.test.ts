@@ -208,7 +208,7 @@ test("one outage is one line: the sweep tells a box only when the watch cannot, 
   const f = known();
   const { iso, now } = f;
   const silence = { id: "box:parked:box-unreachable:1", at: now - MINUTE, kind: "box-unreachable", reader: "none" };
-  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: { swept: quiet(now, 0), off: quiet(now, 0), parked: quiet(now, 0, { errors: [silence] }) } });
+  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: { swept: quiet(now, 0), off: quiet(now, 40 * MINUTE, { quietSince: now }), parked: quiet(now, 0, { errors: [silence] }) } });
   f.json(f.sinceRecord, { version: 1, sweptAt: iso(30 * MINUTE), boxes: { swept: { unreachableSince: iso(35 * MINUTE) }, off: { unreachableSince: iso(35 * MINUTE) } } });
   const plays = () => [{ unit: "a11y-fleet-patch.service", box: "localhost", at: now - MINUTE }];
   assert.deepEqual(errors(f, { plays }).errors.filter((e) => e.job === "none").map((e) => `${e.kind} ${e.box}`), ["box-unreachable off"]);
