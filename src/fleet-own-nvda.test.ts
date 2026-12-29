@@ -335,6 +335,7 @@ test("A11-1094, A11-1134: what the command line shows to be wrong starts nothing
     [[...BOXES, "--own-nvda-run=52", "--own-nvda-pin=x"], /refusing --own-nvda-run with --own-nvda-pin/],
     [[...BOXES, "--own-nvda-run=5x2"], /digits only/],
     [[...BOXES, "--own-nvda-pin=/nonexistent/pin.json"], /the pin cannot be read/],
+    [[...TRIAL, "--own-nvda-pin=/nonexistent/pin.json"], /the pin cannot be read/],
     [["--limit=a11y-worker-7"], /owner/],
     [[...BOXES, "--trial=other@1.0.0", CORE], /only the nvda-worker layer/],
     [["--owner=A11-932"], /without --limit/],
