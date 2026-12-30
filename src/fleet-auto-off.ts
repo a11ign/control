@@ -226,7 +226,8 @@ function vitalsOf(json: { vitals?: { captures?: unknown; uptimeMinutes?: unknown
 }
 
 /** @param {string} url the worker's base URL */
-export async function probeIdle(url: string, { timeoutMs = PROBE_TIMEOUT_MS, request = requestJson }: { timeoutMs?: number; request?: typeof requestJson; } = {}): Promise<IdleProbe> {
+export async function probeIdle(url: string, { timeoutMs = PROBE_TIMEOUT_MS, request = requestJson, now = Date.now }: { timeoutMs?: number; request?: typeof requestJson; now?: () => number; } = {}): Promise<IdleProbe> {
+  const sentAt = now();
   let response;
   try {
     response = await request(`${url}/health`, { timeoutMs });
@@ -235,7 +236,7 @@ export async function probeIdle(url: string, { timeoutMs = PROBE_TIMEOUT_MS, req
     return { outcome: "no-answer", detail: `${code ? `${code}: ` : ""}${message}` };
   }
   if (!response.ok) return { outcome: "no-answer", detail: `/health answered HTTP ${response.status}` };
-  const health = healthOf(response.json);
+  const health = healthOf(response.json, { sentAt, receivedAt: now() });
   const read = { ...vitalsOf(response.json), ...(health ? { health } : {}) };
   if (response.json?.busy === true) return { outcome: "busy", ...read };
   if (response.json?.busy === false) return { outcome: "idle", ...read };

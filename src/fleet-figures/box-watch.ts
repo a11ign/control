@@ -8,8 +8,8 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { writeJsonAtomic } from "../fleet-jobs/store.ts";
-import { BOX_KINDS } from "./kinds.ts";
-import type { LineReader } from "./kinds.ts";
+import { BOX_KINDS, BROWSER_MOMENTS, EXIT_CODE } from "./kinds.ts";
+import type { BrowserExit, BrowserMoment, LineReader } from "./kinds.ts";
 
 /** Relative to control's checkout on the control plane, as auto-off's own state is. */
 export const BOX_WATCH_PATH = "runs/fleet-box-watch.json";
@@ -23,14 +23,23 @@ const ERROR_ID = /^[A-Za-z0-9._:-]{1,80}$/;
 const PROGRAM_NAME = /^[\w.-]{1,40}$/;
 /** The worker samples its programs only during and after captures: an older sample does not say what holds the memory now. */
 const PROGRAM_SAMPLE_MAX_AGE_MS = 60_000;
+/** The worker builds `environment.measuredAt` at most this long before it is asked (`ENVIRONMENT_CACHE_MS` in screenreader-worker's `server.ts`). */
+const MEASURED_AT_MAX_AGE_MS = 5_000;
 
 export type Counts = { captures: number; failures: number; recoveries: number };
 /** What one `/health` answer says that the watch keeps. Every part is absent when the answer does not say it. */
 export type Program = { name: string; mb: number };
-export type BoxHealth = { counts?: Counts; uptimeMinutes?: number; memoryOk?: boolean; freeMemoryMb?: number; largestProgram?: Program; recentErrors?: unknown[] };
+/** When `/health` was asked and when its answer arrived, on this machine's clock. */
+export type Asked = { sentAt: number; receivedAt: number };
+/** How far the box's clock is ahead of this machine's: somewhere from `least` to `most` milliseconds. */
+export type ClockAhead = { least: number; most: number };
+/** A stretch of this machine's clock. */
+export type Window = { from: number; to: number };
+export type BoxHealth = { clockAhead?: ClockAhead; counts?: Counts; uptimeMinutes?: number; memoryOk?: boolean; freeMemoryMb?: number; largestProgram?: Program; recentErrors?: unknown[] };
 export type BoxAnswer = { name: string; answered: boolean; expectedOn: boolean; health?: BoxHealth };
 /** `process` and `processMb` are on a `memory-low` error whose box named its largest program. */
-export type BoxError = { id: string; at: number; kind: string; reader: LineReader; process?: string; processMb?: number };
+/** `here` is when a crashed browser's `at`, a time of the box's clock, was on this machine's: absent when the box's answer did not tell its clock. */
+export type BoxError = { id: string; at: number; kind: string; reader: LineReader; process?: string; processMb?: number; here?: Window } & BrowserExit;
 export type BoxRecord = {
   answeredAt: number | null;
   /** The last answer, or the last tick at which the box was not expected to be on: silence is counted from here. */
@@ -66,31 +75,55 @@ function largestProgramOf(browserMemory: unknown): Program | undefined {
   return recent && typeof name === "string" && PROGRAM_NAME.test(name) && isNumber(mb) ? { name, mb } : undefined;
 }
 
-/** What the watch keeps of a `/health` body, or undefined when the body says none of it. */
-export function healthOf(body: unknown): BoxHealth | undefined {
-  const { vitals, readiness, recentErrors } = fieldsOf(body);
+/** The box's clock against this one's, from the time the box wrote in its answer. */
+function clockAheadOf(environment: unknown, { sentAt, receivedAt }: Asked): ClockAhead | undefined {
+  const { measuredAt } = fieldsOf(environment);
+  const boxTime = typeof measuredAt === "string" ? Date.parse(measuredAt) : NaN;
+  return Number.isFinite(boxTime) ? { least: boxTime - receivedAt, most: boxTime - (sentAt - MEASURED_AT_MAX_AGE_MS) } : undefined;
+}
+
+/** What the watch keeps of a `/health` body, or undefined when the body says none of it. `asked` is what the box's clock is told from. */
+export function healthOf(body: unknown, asked?: Asked): BoxHealth | undefined {
+  const { vitals, readiness, recentErrors, environment } = fieldsOf(body);
   const counts = countsOf(fieldsOf(vitals));
   const { uptimeMinutes, freeMemoryMb } = fieldsOf(vitals);
   const { checks, browserMemory } = fieldsOf(readiness);
   const memoryOk = fieldsOf(fieldsOf(checks).freeMemory).ok;
   const largestProgram = largestProgramOf(browserMemory);
+  const errors = Array.isArray(recentErrors) && recentErrors.length ? recentErrors : undefined;
+  // Told only beside errors, the one thing it is for.
+  const clockAhead = errors && asked ? clockAheadOf(environment, asked) : undefined;
   const health: BoxHealth = {
     ...(counts ? { counts } : {}),
     ...(counts && isNumber(uptimeMinutes) ? { uptimeMinutes } : {}),
     ...(typeof memoryOk === "boolean" ? { memoryOk } : {}),
     ...(isNumber(freeMemoryMb) ? { freeMemoryMb } : {}),
     ...(largestProgram ? { largestProgram } : {}),
-    ...(Array.isArray(recentErrors) && recentErrors.length ? { recentErrors } : {}),
+    ...(errors ? { recentErrors: errors } : {}),
+    ...(clockAhead ? { clockAhead } : {}),
   };
   return Object.keys(health).length ? health : undefined;
 }
 
+/** The two fields a crashed browser adds. A value of another shape is left out, and the entry is kept. */
+function browserExitOf(entry: Fields): BrowserExit {
+  const { exitCode, during } = entry;
+  const isExitCode = exitCode === null || (typeof exitCode === "string" && EXIT_CODE.test(exitCode));
+  return {
+    ...(isExitCode ? { exitCode: exitCode as string | null } : {}),
+    ...((BROWSER_MOMENTS as readonly unknown[]).includes(during) ? { during: during as BrowserMoment } : {}),
+  };
+}
+
 /** One entry of a box's `recentErrors`, or null when it is not the shape asked for: a kind outside the closed list is dropped, never passed on. */
-function ownError(box: string, value: unknown): BoxError | null {
+function ownError(box: string, value: unknown, clockAhead: ClockAhead | undefined): BoxError | null {
   const { id, at, kind, reader } = fieldsOf(value);
   if (typeof id !== "string" || !ERROR_ID.test(id) || typeof at !== "string" || !Number.isFinite(Date.parse(at))) return null;
   if (!(BOX_KINDS as readonly unknown[]).includes(kind)) return null;
-  return { id: `box:${box}:${id}`, at: Date.parse(at), kind: kind as string, reader: reader === "own" || reader === "guidepup" ? reader : "none" };
+  const error: BoxError = { id: `box:${box}:${id}`, at: Date.parse(at), kind: kind as string, reader: reader === "own" || reader === "guidepup" ? reader : "none" };
+  if (kind !== "browser-crashed") return error;
+  const here = clockAhead && { from: error.at - clockAhead.most, to: error.at - clockAhead.least };
+  return { ...error, ...browserExitOf(fieldsOf(value)), ...(here ? { here } : {}) };
 }
 
 const wentDown = (before: Counts, now: Counts): boolean => now.captures < before.captures || now.failures < before.failures || now.recoveries < before.recoveries;
@@ -120,7 +153,7 @@ function answeredRecord(before: BoxRecord, { name, health = {} }: BoxAnswer, now
     ...(memoryLow && !before.memoryLow ? [lowMemory(name, now, health.largestProgram)] : []),
   ];
   const seen = new Set(before.errors.map((error) => error.id));
-  const own = (health.recentErrors ?? []).flatMap((value) => ownError(name, value) ?? []).filter((error) => !seen.has(error.id) && seen.add(error.id));
+  const own = (health.recentErrors ?? []).flatMap((value) => ownError(name, value, health.clockAhead) ?? []).filter((error) => !seen.has(error.id) && seen.add(error.id));
   return {
     answeredAt: now, quietSince: now, silentSaid: false, counts: health.counts ?? before.counts, bootAt: bootAt ?? before.bootAt, memoryLow,
     freeMemoryMb: health.freeMemoryMb ?? null,
