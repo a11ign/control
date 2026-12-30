@@ -88,9 +88,9 @@ export function healthOf(body: unknown): BoxHealth | undefined {
 /** The two fields a crashed browser adds. A value of another shape is left out, and the entry is kept. */
 function browserExitOf(entry: Fields): BrowserExit {
   const { exitCode, during } = entry;
-  const code = exitCode === null || (typeof exitCode === "string" && EXIT_CODE.test(exitCode));
+  const isExitCode = exitCode === null || (typeof exitCode === "string" && EXIT_CODE.test(exitCode));
   return {
-    ...(code ? { exitCode: exitCode as string | null } : {}),
+    ...(isExitCode ? { exitCode: exitCode as string | null } : {}),
     ...((BROWSER_MOMENTS as readonly unknown[]).includes(during) ? { during: during as BrowserMoment } : {}),
   };
 }

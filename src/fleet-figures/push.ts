@@ -85,7 +85,11 @@ async function send(url: string, body: Buffer | string, headers: Record<string, 
 }
 
 /** How a crashed browser ended. `none` is a worker that had no code to give, `unknown` one too old to say (A11-1151). */
-const browserExit = ({ kind, exitCode, during }: ErrorLine): string => (kind === "browser-crashed" ? ` exit=${exitCode === undefined ? "unknown" : exitCode ?? "none"} during=${during ?? "unknown"}` : "");
+function browserExit({ kind, exitCode, during }: ErrorLine): string {
+  if (kind !== "browser-crashed") return "";
+  const exit = exitCode === null ? "none" : exitCode ?? "unknown";
+  return ` exit=${exit} during=${during ?? "unknown"}`;
+}
 
 /** One error as the log door takes it. */
 export const logLine = (line: ErrorLine): string => {

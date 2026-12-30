@@ -113,6 +113,9 @@ test("A11-1151: the latest errors read a browser-crashed line's exit code and mo
   const { exit, during } = { ...logged({ id: "a", at: 0, ...crash, exitCode: "0xc0000005", during: "closing" }).match(pattern)!.groups };
   assert.deepEqual([exit, during], ["0xc0000005", "closing"]);
   assert.match(panel.targets[0].expr, /\| fields [^|]*, exit, during, /);
+  const { indexByName } = panel.transformations.find((step: { id: string }) => step.id === "organize").options;
+  assert.deepEqual(Object.keys(indexByName), ["Time", "box", "kind", "reader", "job", "exit", "during", "process", "process_mb"]);
+  assert.deepEqual(Object.values(indexByName), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
 test("A11-1095: free memory by box is under the other panels, in bytes, with a line where a box stops taking work and a gap for a silent box", () => {
