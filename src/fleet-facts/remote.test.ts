@@ -198,7 +198,7 @@ function route(t: ReturnType<typeof scratch>) {
   const factsTransport: Transport = (args) => ({ file: "env", args: ["-u", "A11Y_CONTROL_HOST", "A11Y_CONTROL_HOST_FILE=/nonexistent", `A11Y_FLEET_JOBS_DIR=${t.store.dir}`, `A11Y_FLEET_FACTS_FILE=${t.factsFile}`, process.execPath, "--import", TSX, REMOTE, ...args] });
   const out: string[] = [];
   const err: string[] = [];
-  const deps: Deps = { ...realDeps(), factsTransport, out: (text) => { out.push(text); }, err: (text) => { err.push(text); }, submitter: () => "t@h" };
+  const deps: Deps = { ...realDeps(), askPage: async () => null, factsTransport, out: (text) => { out.push(text); }, err: (text) => { err.push(text); }, submitter: () => "t@h" };
   return { deps, out, err };
 }
 

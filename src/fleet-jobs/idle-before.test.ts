@@ -301,7 +301,7 @@ test("the control-plane half refuses minutes that are not a whole number from 1 
 async function cliSubmit(...args: string[]) {
   const stdin = join(mkdtempSync(join(tmpdir(), "fleet-cli-")), "stdin.json");
   let err = "";
-  const deps: Deps = { ...realDeps(), out: () => {}, err: (text) => { err += text; }, readFile: () => JSON.stringify({ cases: [{ id: "c", url: "https://x.test/a", body: {} }] }),
+  const deps: Deps = { ...realDeps(), askPage: async () => null, out: () => {}, err: (text) => { err += text; }, readFile: () => JSON.stringify({ cases: [{ id: "c", url: "https://x.test/a", body: {} }] }),
     transport: ([command]) => ({ file: "sh", args: ["-c", '[ "$1" != submit ] || cat > "$0"; echo \'{"id":"fj-20261025T100000Z-000000"}\'', stdin, command!] }) };
   const code = await main(["capture", "submit", "--boxes", "3", "--label", "A11-1002", ...args], deps);
   const sent = existsSync(stdin) ? JSON.parse(readFileSync(stdin, "utf8")) as SubmitPayload : null;

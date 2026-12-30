@@ -37,7 +37,7 @@ function failureShown(t: ReturnType<typeof harness>, id: string): string[] {
 /** The CLI over a control plane that is a `node -e`: it prints `answer`, and says on stderr what it was sent. */
 function cliDeps(answer: string, out: string[], err: string[] = []): Deps {
   const script = `process.stderr.write(require("fs").readFileSync(0, "utf8")); process.stdout.write(${JSON.stringify(answer)})`;
-  return { ...realDeps(), transport: () => ({ file: process.execPath, args: ["-e", script] }), out: (text) => out.push(text), err: (text) => err.push(text) };
+  return { ...realDeps(), askPage: async () => null, transport: () => ({ file: process.execPath, args: ["-e", script] }), out: (text) => out.push(text), err: (text) => err.push(text) };
 }
 
 /** A wake in which the boxes of `dead` never answer; it counts its calls and can take `ms` of real time. */

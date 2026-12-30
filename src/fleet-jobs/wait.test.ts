@@ -44,7 +44,7 @@ function harness(steps: Step[]) {
   const deps: Deps = {
     transport: (args) => { clock += 1000; return route.transport(args); },
     pollMs: 15_000, now: () => clock, sleep: async (ms) => { clock += ms; },
-    out: (t) => out.push(t), err: (t) => err.push(t), readFile: () => "", submitter: () => "a@h", untar: async () => 0,
+    out: (t) => out.push(t), err: (t) => err.push(t), readFile: () => "", submitter: () => "a@h", askPage: async () => null, untar: async () => 0,
   };
   return { deps, out: () => out.join(""), err: () => err.join(""), route, clock: () => clock };
 }
@@ -127,7 +127,7 @@ test("a poll that hangs is cut at the deadline: the wait ends within a second or
   const deps: Deps = {
     transport: () => (++calls === 1 ? { file: "sh", args: ["-c", `printf '%s' '${running}'`] } : { file: "sleep", args: ["30"] }),
     pollMs: 100, now: Date.now, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    out: () => {}, err: (t) => out.push(t), readFile: () => "", submitter: () => "a@h", untar: async () => 0,
+    out: () => {}, err: (t) => out.push(t), readFile: () => "", submitter: () => "a@h", askPage: async () => null, untar: async () => 0,
   };
   const started = Date.now();
   assert.equal(await waitForJob(deps, ID, 2_000), 124);

@@ -41,7 +41,7 @@ async function submit(answers: JobView[], { code = 0, args = [] as string[], noB
   let out = "";
   let err = "";
   const slept: number[] = [];
-  const deps: Deps = { ...realDeps(), out: (text) => { out += text; }, err: (text) => { err += text; }, readFile: () => "https://x.test/a", submitter: () => "t@h",
+  const deps: Deps = { ...realDeps(), askPage: async () => null, out: (text) => { out += text; }, err: (text) => { err += text; }, readFile: () => "https://x.test/a", submitter: () => "t@h",
     now: () => clock.at, sleep: async (ms) => { slept.push(ms); clock.at += ms; },
     transport: ([command]) => {
       if (command === "submit") return { file: "sh", args: ["-c", 'cat > "$0"; echo \'{"id":"' + ID + '"}\'', sent] };
@@ -104,7 +104,7 @@ test("--all-at-once without a reason is refused, names --same-box-as and sends n
 
 test("`fleet` with no command says in one line each what --same-box-as and --all-at-once are for", async () => {
   let err = "";
-  assert.equal(await main([], { ...realDeps(), err: (text) => { err += text; } }), 2);
+  assert.equal(await main([], { ...realDeps(), askPage: async () => null, err: (text) => { err += text; } }), 2);
   assert.match(err, /^ {2}--same-box-as <job> +to compare two jobs: each page and pass on the box that read it there; no box waits for another$/m);
   assert.match(err, /^ {2}--all-at-once "<why>" only when the proof is about the whole set of boxes: the job starts when every box is free$/m);
 });

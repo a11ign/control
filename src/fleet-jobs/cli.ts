@@ -4,6 +4,7 @@
  *     fleet capture submit --pages <file>|<url>... --boxes <N>|ready|<name,name> --label <ticket key> [--every-box] [--passes N] [--steps N] [--trial nvda-worker@<version> [--trial-nvda <version>]]
  *                          [--probe tables,typing,dialog] [--body-json <file>] [--freeze <freeze.json>] [--idle-before <minutes>] [--each-box] [--all-at-once "<why>"]
  *     fleet capture submit --pages <file>|<url>... --same-box-as <job> --label <ticket key> [--passes N] [--steps N] [--trial ...] [--probe ...] [--body-json <file>] [--freeze <freeze.json>]
+ *       --allow-unreachable   submits a page that answers 400 or above, or not at all, which is refused otherwise (A11-1160)
  *       --same-box-as <job>   to compare two jobs: each page and pass on the box that read it there; no box waits for another
  *       --all-at-once "<why>" only when the proof is about the whole set of boxes: the job starts when every box is free
  *     fleet capture submit --cases <file> --boxes <N>|ready|<name,name> --label <ticket key> [--freeze <freeze.json>] [--every-box] [--idle-before <minutes>]
@@ -42,7 +43,10 @@ import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { parseCasesFile } from "./cases.ts";
 import { idleRefusal } from "./idle.ts";
 import { exitWhenFlushed } from "./exit.ts";
+import { askPage, pagesRefusal } from "./page-answers.ts";
+import type { AskPage } from "./page-answers.ts";
 import { parsePages } from "./pages.ts";
+import { DEFAULT_BODY, PROBES } from "./request-fields.ts";
 import { parseTrialNvda, parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
 import { trialClient } from "../fleet-trial-waits/client.ts";
@@ -106,6 +110,8 @@ export type Deps = Io & {
   standingForMs?: number;
   readFile: (path: string) => string;
   submitter: () => string;
+  /** Asks a page for its address before a job is made (A11-1160). */
+  askPage: AskPage;
   /** `fetch` streams a tar from the control plane into `dest`. */
   untar: (source: Invocation, dest: string) => Promise<number>;
 };
@@ -179,9 +185,6 @@ function endOf(deps: Deps, view: JobView): number | null {
   }
   return null;
 }
-
-const DEFAULT_BODY = { probeForms: false, probeFocus: true, probeNavigation: true, probeFocusContext: true, probeFocusReveal: true, steps: 600 };
-const PROBES: Record<string, string> = { tables: "probeTables", typing: "probeTyping", dialog: "probeDialog" };
 
 export function parseBoxes(text: string): BoxRequest | { refusal: string } {
   if (text === "ready") return { kind: "ready" };
@@ -298,7 +301,7 @@ function submitPayload(args: string[], deps: Deps): SubmitPayload | { refusal: s
   if (lacksReason(args)) return { refusal: ALL_AT_ONCE_NEEDS_REASON };
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
     pages: { type: "string", multiple: true }, boxes: { type: "string" }, passes: { type: "string" }, steps: { type: "string" }, probe: { type: "string" },
-    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" }, "idle-before": { type: "string" }, "each-box": { type: "boolean" }, "all-at-once": { type: "string" }, "same-box-as": { type: "string" } } });
+    "body-json": { type: "string" }, freeze: { type: "string" }, label: { type: "string" }, cases: { type: "string" }, trial: { type: "string" }, "trial-nvda": { type: "string" }, "every-box": { type: "boolean" }, "idle-before": { type: "string" }, "each-box": { type: "boolean" }, "allow-unreachable": { type: "boolean" }, "all-at-once": { type: "string" }, "same-box-as": { type: "string" } } });
   if (!values.label) return { refusal: "--label is required: the ticket key" };
   const boxOption = boxOptionRefusal(values);
   if (boxOption) return { refusal: boxOption };
@@ -358,10 +361,15 @@ function lineOf(status: Status, id: string): string {
   return `submitted, but its state could not be read: ${why}; ask with fleet job status ${id}`;
 }
 
+/** Every address a submit would capture, once each: its pages, or its cases' own. */
+const pagesAsked = ({ pages, cases }: SubmitPayload): string[] => [...new Set(cases ? cases.map((one) => one.url) : pages)];
+
 async function submitJob(args: string[], deps: Deps): Promise<number> {
   let payload;
   try { payload = submitPayload(args, deps); } catch (cause) { deps.err(`${(cause as Error).message}\n`); return EXIT.USAGE; }
   if ("refusal" in payload) { deps.err(`${payload.refusal}\n`); return EXIT.USAGE; }
+  const unanswered = args.includes("--allow-unreachable") ? null : await pagesRefusal(pagesAsked(payload), deps.askPage);
+  if (unanswered) { deps.err(`${unanswered}\n`); return EXIT.USAGE; }
   const reply = call(deps.transport, ["submit"], { input: JSON.stringify(payload) });
   if (!reply.reached || reply.code !== REMOTE_EXIT.OK) {
     deps.err(`${failureOf(reply)}\n`);
@@ -605,6 +613,7 @@ export const realDeps = (): Deps => ({
   sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
   readFile: (path) => readFileSync(path, "utf8"),
   submitter: () => `${userInfo().username}@${hostname()}`,
+  askPage: (url) => askPage(url),
   untar: untarFrom,
 });
 
