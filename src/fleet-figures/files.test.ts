@@ -99,10 +99,20 @@ test("A11-1095: the latest errors read a line with a program and one without, an
   const [, quoted] = panel.targets[0].expr.match(/extract_regexp ("(?:[^"\\]|\\.)*")/)!;
   const pattern = new RegExp((JSON.parse(quoted!) as string).replaceAll("(?P<", "(?<"));
   const read = (processMb?: number) => ({ ...logged({ id: "a", at: 0, box: "b", kind: "memory-low", job: "none", reader: "own", ...(processMb ? { process: "node.exe", processMb } : {}) }).match(pattern)!.groups });
-  const plain = { kind: "memory-low", box: "b", job: "none", reader: "own" };
+  const plain = { kind: "memory-low", box: "b", job: "none", reader: "own", exit: undefined, during: undefined };
   assert.deepEqual(read(12), { ...plain, process: "node.exe", process_mb: "12" });
   assert.deepEqual(read(), { ...plain, process: undefined, process_mb: undefined });
   assert.match(panel.targets[0].expr, /\| fields [^|]*, process, process_mb \|/);
+});
+
+test("A11-1151: the latest errors read a browser-crashed line's exit code and moment, and show them", () => {
+  const panel = DASHBOARD.panels.find((p: Panel) => p.title === "Latest errors");
+  const [, quoted] = panel.targets[0].expr.match(/extract_regexp ("(?:[^"\\]|\\.)*")/)!;
+  const pattern = new RegExp((JSON.parse(quoted!) as string).replaceAll("(?P<", "(?<"));
+  const crash = { kind: "browser-crashed", box: "b", job: "none", reader: "own" } as const;
+  const { exit, during } = { ...logged({ id: "a", at: 0, ...crash, exitCode: "0xc0000005", during: "closing" }).match(pattern)!.groups };
+  assert.deepEqual([exit, during], ["0xc0000005", "closing"]);
+  assert.match(panel.targets[0].expr, /\| fields [^|]*, exit, during, /);
 });
 
 test("A11-1095: free memory by box is under the other panels, in bytes, with a line where a box stops taking work and a gap for a silent box", () => {

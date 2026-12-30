@@ -6,13 +6,13 @@ import { readerOf } from "./figures.ts";
 import { shuttingDown } from "./leased.ts";
 import { sweptSilentSince } from "./silence.ts";
 import type { Inputs, Job } from "./inputs.ts";
-import type { LineReader } from "./kinds.ts";
+import type { BrowserExit, LineReader } from "./kinds.ts";
 import { isFactsJob, isTerminal } from "../fleet-jobs/types.ts";
 import type { CaptureEntry } from "../fleet-jobs/types.ts";
 import { JOB_ID } from "../fleet-jobs/store.ts";
 
-/** `process` and `processMb` are optional because the control machine and the sender can be on different commits. */
-export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader; process?: string; processMb?: number };
+/** `process`, `processMb` and `BrowserExit`'s two are optional because the control machine and the sender can be on different commits. */
+export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader; process?: string; processMb?: number } & BrowserExit;
 
 /** A job's next capture is sent within this of the one before, so memory seen low in between still belongs to the job. */
 const CAPTURE_GAP_MS = 60_000;
@@ -111,6 +111,9 @@ function captureAt(jobs: Job[], box: string, at: number): { job: string; reader:
   return best ? { job: best.job, reader: best.reader } : null;
 }
 
+/** The box errors whose job is named: it leads to the page on the control plane, and no line holds a page address. */
+const NAMES_THE_CAPTURE = new Set(["memory-low", "browser-crashed"]);
+
 /**
  * Held to the lookback and not to `since`: a box's own error carries the box's clock, and the sender's memory keeps it one line. A parked box is off on
  * purpose, so its silence is no error.
@@ -118,9 +121,9 @@ function captureAt(jobs: Job[], box: string, at: number): { job: string; reader:
 function watchErrors({ watch, inventory, jobs }: Inputs, floor: number): ErrorLine[] {
   const parked = new Set((inventory ?? []).filter((box) => box.parked).map((box) => box.name));
   return Object.entries(watch?.boxes ?? {}).flatMap(([box, record]) => record.errors.filter((e) => e.at >= floor && !(e.kind === "box-unreachable" && parked.has(box)))
-    .map(({ id, at, kind, reader, process: program, processMb }) => {
-      const line = ofNoJob({ id, at, box, kind, ...(program === undefined ? {} : { process: program, processMb }) }, reader);
-      return kind === "memory-low" ? { ...line, ...captureAt(jobs ?? [], box, at) } : line;
+    .map(({ reader, ...error }) => {
+      const line = ofNoJob({ ...error, box }, reader);
+      return NAMES_THE_CAPTURE.has(line.kind) ? { ...line, ...captureAt(jobs ?? [], box, line.at) } : line;
     }));
 }
 

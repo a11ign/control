@@ -84,10 +84,15 @@ async function send(url: string, body: Buffer | string, headers: Record<string, 
   return response.status;
 }
 
+/** How a crashed browser ended. `none` is a worker that had no code to give, `unknown` one too old to say (A11-1151). */
+const browserExit = ({ kind, exitCode, during }: ErrorLine): string => (kind === "browser-crashed" ? ` exit=${exitCode === undefined ? "unknown" : exitCode ?? "none"} during=${during ?? "unknown"}` : "");
+
 /** One error as the log door takes it. */
-export const logLine = ({ at, box, kind, job, reader, process: program, processMb }: ErrorLine): string => {
+export const logLine = (line: ErrorLine): string => {
+  const { at, box, kind, job, reader, process: program, processMb } = line;
   const largest = program === undefined || processMb === undefined ? "" : ` process=${program} process_mb=${processMb}`;
-  return JSON.stringify({ timestamp: new Date(at).toISOString(), message: `error=${kind} box=${box} job=${job} reader=${reader}${largest}`, host: box, unit: "a11y-box", level: "error" });
+  const message = `error=${kind} box=${box} job=${job} reader=${reader}${largest}${browserExit(line)}`;
+  return JSON.stringify({ timestamp: new Date(at).toISOString(), message, host: box, unit: "a11y-box", level: "error" });
 };
 
 const reason = (error: unknown): string => ((error as Error).cause as Error | undefined)?.message ?? (error as Error).message;

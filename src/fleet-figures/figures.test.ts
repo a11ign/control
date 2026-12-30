@@ -313,6 +313,17 @@ test("A11-1095: the program goes with a low-memory line, and other errors get no
   assert.deepEqual(told.sort(), [["memory-low", false, "msedge.exe", 1345], ["reader-restarted", true, undefined, undefined]]);
 });
 
+test("A11-1151: a crashed browser's line names the job and reader of the capture under way, and keeps its exit code and moment", () => {
+  const f = known();
+  f.job(8, { captures: [{ box: "idle", status: "dispatched", startedAt: f.iso(6 * MINUTE) }] });
+  const crash = (box: string, over: object) => ({ id: `box:${box}:1`, at: f.now - MINUTE, kind: "browser-crashed", reader: "none", ...over });
+  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: {
+    idle: quiet(f.now, 0, { errors: [crash("idle", { exitCode: "0xc0000005", during: "capture" })] }),
+    spare: quiet(f.now, 0, { errors: [crash("spare", { exitCode: null })] }) } });
+  const told = errors(f).errors.filter((e) => e.kind === "browser-crashed").map(({ box, job, reader, exitCode, during }) => [box, job === "none" ? "none" : job.slice(-1), reader, exitCode, during]);
+  assert.deepEqual(told.sort(), [["idle", "8", "guidepup", "0xc0000005", "capture"], ["spare", "none", "none", null, undefined]]);
+});
+
 test("A11-1095: a box the power-off switched off has no free-memory figure, however fresh its answer, unless a lease holds it", () => {
   const f = known();
   const free = quiet(f.now, 0, { freeMemoryMb: 1 });

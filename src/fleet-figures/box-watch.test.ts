@@ -90,10 +90,27 @@ test("a pause between ticks longer than the gap says nothing of any box", () => 
 });
 
 test("the worker's own sample answer is taken whole: the same file is its fixture (screenreader-worker src/fixtures/recent-errors.json)", () => {
-  const recentErrors = JSON.parse(readFileSync(join(import.meta.dirname, "worker-recent-errors.json"), "utf8")) as { id: string; at: string; kind: string; reader: string }[];
+  const recentErrors = JSON.parse(readFileSync(join(import.meta.dirname, "worker-recent-errors.json"), "utf8")) as { id: string; at: string; kind: string; reader: string; exitCode?: string; during?: string }[];
   const watch = fed([answer(body({ recentErrors }))]);
-  assert.deepEqual(watch.boxes.b!.errors, recentErrors.map(({ id, at, kind, reader }) => ({ id: `box:b:${id}`, at: Date.parse(at), kind, reader })));
+  assert.deepEqual(watch.boxes.b!.errors, recentErrors.map(({ id, at, ...rest }) => ({ id: `box:b:${id}`, at: Date.parse(at), ...rest })));
   assert.deepEqual(recentErrors.map((error) => error.kind), [...BOX_KINDS], "one of each kind a box tells");
+});
+
+test("A11-1151: a crashed browser keeps its exit code and moment in their shapes only, and no other kind does", () => {
+  const taken = (over: object) => {
+    const entry = { id: "1", at: "2026-12-27T10:00:00Z", kind: "browser-crashed", reader: "none", ...over };
+    const [error] = fed([answer(body({ recentErrors: [entry] }))]).boxes.b!.errors;
+    return Object.fromEntries(Object.entries(error!).filter(([name]) => !["id", "at", "reader"].includes(name)));
+  };
+  const crashed = { kind: "browser-crashed" };
+  for (const during of ["capture", "closing", "waiting"]) assert.deepEqual(taken({ exitCode: "0xc0000005", during }), { ...crashed, exitCode: "0xc0000005", during });
+  assert.deepEqual(taken({ exitCode: null, during: "capture" }), { ...crashed, exitCode: null, during: "capture" });
+  assert.deepEqual(taken({}), crashed, "an older worker says neither");
+  for (const exitCode of ["it crashed", "https://secret.example", "0xC0000005", "0xc0000005 https://secret.example", "see 0xc0000005", "0xc000005", 5, ["0xc0000005"]]) {
+    assert.deepEqual(taken({ exitCode, during: "capture" }), { ...crashed, during: "capture" }, String(exitCode));
+  }
+  for (const during of ["https://secret.example", "Capture", "", 1, null]) assert.deepEqual(taken({ exitCode: null, during }), { ...crashed, exitCode: null }, String(during));
+  assert.deepEqual(taken({ kind: "disk-low", exitCode: "0xc0000005", during: "capture" }), { kind: "disk-low" });
 });
 
 test("A11-1095: a low-memory error names the largest program of a recent sample, and only an image name", () => {

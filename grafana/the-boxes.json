@@ -78,7 +78,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "victorialogs"
           },
-          "expr": "unit:=\"a11y-box\" | extract_regexp \"error=(?P<kind>\\\\S+) box=(?P<box>\\\\S+) job=(?P<job>\\\\S+) reader=(?P<reader>\\\\S+)(?: process=(?P<process>\\\\S+) process_mb=(?P<process_mb>\\\\d+))?\" from _msg | fields _time, box, kind, reader, job, process, process_mb | sort by (_time desc) | limit 200",
+          "expr": "unit:=\"a11y-box\" | extract_regexp \"error=(?P<kind>\\\\S+) box=(?P<box>\\\\S+) job=(?P<job>\\\\S+) reader=(?P<reader>\\\\S+)(?: process=(?P<process>\\\\S+) process_mb=(?P<process_mb>\\\\d+))?(?: exit=(?P<exit>\\\\S+) during=(?P<during>\\\\S+))?\" from _msg | fields _time, box, kind, reader, job, exit, during, process, process_mb | sort by (_time desc) | limit 200",
           "queryType": "instant"
         },
         {

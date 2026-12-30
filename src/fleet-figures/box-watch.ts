@@ -8,8 +8,8 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { writeJsonAtomic } from "../fleet-jobs/store.ts";
-import { BOX_KINDS } from "./kinds.ts";
-import type { LineReader } from "./kinds.ts";
+import { BOX_KINDS, BROWSER_MOMENTS, EXIT_CODE } from "./kinds.ts";
+import type { BrowserExit, BrowserMoment, LineReader } from "./kinds.ts";
 
 /** Relative to control's checkout on the control plane, as auto-off's own state is. */
 export const BOX_WATCH_PATH = "runs/fleet-box-watch.json";
@@ -30,7 +30,7 @@ export type Program = { name: string; mb: number };
 export type BoxHealth = { counts?: Counts; uptimeMinutes?: number; memoryOk?: boolean; freeMemoryMb?: number; largestProgram?: Program; recentErrors?: unknown[] };
 export type BoxAnswer = { name: string; answered: boolean; expectedOn: boolean; health?: BoxHealth };
 /** `process` and `processMb` are on a `memory-low` error whose box named its largest program. */
-export type BoxError = { id: string; at: number; kind: string; reader: LineReader; process?: string; processMb?: number };
+export type BoxError = { id: string; at: number; kind: string; reader: LineReader; process?: string; processMb?: number } & BrowserExit;
 export type BoxRecord = {
   answeredAt: number | null;
   /** The last answer, or the last tick at which the box was not expected to be on: silence is counted from here. */
@@ -85,12 +85,23 @@ export function healthOf(body: unknown): BoxHealth | undefined {
   return Object.keys(health).length ? health : undefined;
 }
 
+/** The two fields a crashed browser adds. A value of another shape is left out, and the entry is kept. */
+function browserExitOf(entry: Fields): BrowserExit {
+  const { exitCode, during } = entry;
+  const code = exitCode === null || (typeof exitCode === "string" && EXIT_CODE.test(exitCode));
+  return {
+    ...(code ? { exitCode: exitCode as string | null } : {}),
+    ...((BROWSER_MOMENTS as readonly unknown[]).includes(during) ? { during: during as BrowserMoment } : {}),
+  };
+}
+
 /** One entry of a box's `recentErrors`, or null when it is not the shape asked for: a kind outside the closed list is dropped, never passed on. */
 function ownError(box: string, value: unknown): BoxError | null {
   const { id, at, kind, reader } = fieldsOf(value);
   if (typeof id !== "string" || !ERROR_ID.test(id) || typeof at !== "string" || !Number.isFinite(Date.parse(at))) return null;
   if (!(BOX_KINDS as readonly unknown[]).includes(kind)) return null;
-  return { id: `box:${box}:${id}`, at: Date.parse(at), kind: kind as string, reader: reader === "own" || reader === "guidepup" ? reader : "none" };
+  const error: BoxError = { id: `box:${box}:${id}`, at: Date.parse(at), kind: kind as string, reader: reader === "own" || reader === "guidepup" ? reader : "none" };
+  return kind === "browser-crashed" ? { ...error, ...browserExitOf(fieldsOf(value)) } : error;
 }
 
 const wentDown = (before: Counts, now: Counts): boolean => now.captures < before.captures || now.failures < before.failures || now.recoveries < before.recoveries;
