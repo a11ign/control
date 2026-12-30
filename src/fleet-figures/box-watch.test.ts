@@ -126,6 +126,7 @@ test("A11-1151: a crash is put on this machine's clock from the box's own time i
   const environment = { measuredAt: crash.at };
   assert.equal(fed([answer({}, { health: healthOf({ recentErrors: [disk], environment }, asked) })]).boxes.b!.errors[0]!.here, undefined, "only a crash is matched by it");
   assert.equal(healthOf({ environment }, asked), undefined, "the clock alone is nothing to keep");
+  assert.equal(healthOf({ recentErrors: [], environment }, asked), undefined, "nor is an empty list of errors");
 });
 
 test("A11-1095: a low-memory error names the largest program of a recent sample, and only an image name", () => {
