@@ -37,10 +37,13 @@ import { CHANNELS, diffOfPage, passesOfJob, selfAgreementOf } from "./self-agree
 import type { SelfAgreement } from "./self-agreement.ts";
 import { HEARTBEAT_STALE_MS, viewJob } from "./view.ts";
 import type { JobView, ServiceBeat } from "./view.ts";
-import { parseTrialNvda, parseTrialSpec, trialOf } from "./trial.ts";
+import { TRIAL_LAYER, parseTrialNvda, parseTrialSpec, trialOf } from "./trial.ts";
+import { readDeployPins } from "../layer-pins.ts";
 import type { Trial } from "./trial.ts";
 import { exitWhenFlushed } from "./exit.ts";
 import { trialOfRelease } from "./trial-release.ts";
+import { checkFields, fieldsIn, pinnedFields } from "./request-fields.ts";
+import type { Fields } from "./request-fields.ts";
 import { trialEndDone, trialEndNext, trialFigures, trialIdle, trialKeep, trialTold, trialWait } from "../fleet-trial-waits/commands.ts";
 import type { Answer, TrialDeps } from "../fleet-trial-waits/commands.ts";
 import { sourcesHere } from "../fleet-trial-waits/inputs.ts";
@@ -598,6 +601,17 @@ export async function withResolvedTrial(text: string, resolve: (version: string)
   return JSON.stringify({ ...rest, trial: { ...resolved, ...named } });
 }
 
+/** A submit with its trial resolved and its fields held to the release it runs on; throws the refusal of either. The release is fetched once for both. */
+async function resolvedSubmit(input: string): Promise<{ text: string; warning: string }> {
+  let trialFields: Fields | null = null;
+  const text = await withResolvedTrial(input, (version) => trialOfRelease(version, { alsoRead: async (dir) => { trialFields = await fieldsIn(dir); } }));
+  let asked: SubmitPayload;
+  // What is not JSON is refused by `submit` itself, in its own words.
+  try { asked = JSON.parse(text) as SubmitPayload; } catch { return { text, warning: "" }; }
+  const pinnedVersion = () => readDeployPins().layers[TRIAL_LAYER]!.version;
+  return { text, warning: await checkFields(asked ?? {}, { trialFields, pinned: pinnedFields, pinnedVersion }) };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   const store = new JobStore(storeDirFromEnv());
   const argv = process.argv.slice(2);
@@ -621,7 +635,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
     readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes, trialIdle: () => trialRead(now) });
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
   if (argv[0] === "submit") {
-    try { input = await withResolvedTrial(input); } catch (error) {
+    try {
+      const submitted = await resolvedSubmit(input);
+      input = submitted.text;
+      process.stderr.write(submitted.warning);
+    } catch (error) {
       process.stderr.write(`submit: ${(error as Error).message}\n`);
       await exitWhenFlushed(REMOTE_EXIT.REFUSED);
     }

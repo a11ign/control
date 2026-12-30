@@ -18,6 +18,8 @@ export const localTransport = (dir: string, tsx: string = TSX): Transport => (ar
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exit(await main(process.argv.slice(2), { ...realDeps(), transport: localTransport(storeDirFromEnv()), pollMs: Number(process.env.FLEET_WAIT_POLL_MS ?? 500),
+    // The tests' pages are names nothing serves: `submit-refuses.test.ts` asks real ones.
+    askPage: async () => null,
     // A test with no job service running would otherwise wait out `submit`'s look at the job.
     standingForMs: Number(process.env.FLEET_STANDING_FOR_MS ?? 0) }));
 }

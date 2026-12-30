@@ -440,7 +440,7 @@ test("a case job's status says N cases, counts skipped as done, and a failed cas
   const dir = mkdtempSync(join(tmpdir(), "fleet-cases-cli-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const out: string[] = [];
-  const code = await main(["job", "status", id], { ...realDeps(), transport: localRoute(t.dir), out: (x) => out.push(x), err: (x) => out.push(x) });
+  const code = await main(["job", "status", id], { ...realDeps(), askPage: async () => null, transport: localRoute(t.dir), out: (x) => out.push(x), err: (x) => out.push(x) });
   assert.equal(code, 0, out.join(""));
   const text = out.join("");
   assert.match(text, /captures: 4 of 4 done, 1 failed, 2 skipped, 0 left {2}\(4 cases\)/);
@@ -473,7 +473,7 @@ async function cli(t: Harness, argv: string[], files: Record<string, string> = {
   let stdout = "";
   let stderr = "";
   const code = await main(argv.map((a) => a.replace("<dir>", dir)), {
-    ...realDeps(), transport: localRoute(t.dir), out: (x) => { stdout += x; }, err: (x) => { stderr += x; }, submitter: () => "t@h" });
+    ...realDeps(), askPage: async () => null, transport: localRoute(t.dir), out: (x) => { stdout += x; }, err: (x) => { stderr += x; }, submitter: () => "t@h" });
   return { code, stdout, stderr };
 }
 
