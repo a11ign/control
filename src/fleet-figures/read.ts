@@ -21,8 +21,13 @@ import type { Inputs, Job, PlayFailure, Source } from "./inputs.ts";
 
 /** Literals held equal to their owners' by a test: importing those modules would bring a box client or an ssh route with them. */
 export const SINCE_RECORD = "/var/lib/a11y-fleet-sweep/since.json";
-/** The units of the plays that change what a box runs (`a11y-fleet-<playbook>`), and of each deploy of named boxes (A11-1094). `journalctl -u` takes a pattern. */
-export const UPDATE_UNITS = ["a11y-fleet-deploy.service", "a11y-fleet-deploy-*.service", "a11y-fleet-patch.service", "a11y-fleet-provision-role.service"];
+/** The plays that change what a box runs. A play's unit is `a11y-fleet-<playbook>.service`, and a deploy of named boxes is `a11y-fleet-deploy-<id>.service` (A11-1094). */
+const UPDATE_UNIT = /^a11y-fleet-(deploy(-.+)?|patch|provision-role)\.service$/;
+/**
+ * The program every play's unit starts, by which the journal finds its lines. Never `-u` with a pattern: `journalctl` then goes through every unit name the journal holds, which took 20 s of the control
+ * machine's one core each minute, where this takes under one.
+ */
+const PLAY_PROGRAM = "SYSLOG_IDENTIFIER=ansible-playbook";
 
 const RECAP = /^(\S+)\s*:\s+ok=\d+\s+changed=\d+\s+unreachable=(\d+)\s+failed=(\d+)/;
 const DAY_MS = 24 * 3_600_000;
@@ -37,13 +42,13 @@ const runProcess: Run = (file, args) => {
 
 /** The recap lines since `since` that count a failure, from the journal of the update plays' units. Null when the journal could not be read. */
 export function readPlayFailures(since: number, run: Run = runProcess): PlayFailure[] | null {
-  const done = run("journalctl", ["--no-pager", "-o", "json", ...UPDATE_UNITS.flatMap((unit) => ["-u", unit]),
-    "--since", `@${Math.floor(since / 1000)}`, "--grep", "unreachable=[0-9]+ +failed=[0-9]+"]);
+  const done = run("journalctl", ["--no-pager", "-o", "json", "--since", `@${Math.floor(since / 1000)}`, "--grep", "unreachable=[0-9]+ +failed=[0-9]+", PLAY_PROGRAM]);
   // `journalctl --grep` exits 1 for no match, and says nothing.
   if (done.status !== 0 && !(done.status === 1 && !done.stdout.trim() && !done.stderr.trim())) return null;
   try {
     return done.stdout.split("\n").filter(Boolean).flatMap((text) => {
       const line = JSON.parse(text) as { MESSAGE?: unknown; _SYSTEMD_UNIT?: unknown; __REALTIME_TIMESTAMP?: unknown };
+      if (!UPDATE_UNIT.test(String(line._SYSTEMD_UNIT))) return [];
       const recap = RECAP.exec(typeof line.MESSAGE === "string" ? line.MESSAGE : "");
       if (!recap || (recap[2] === "0" && recap[3] === "0")) return [];
       return [{ unit: String(line._SYSTEMD_UNIT), box: recap[1]!, at: Math.floor(Number(line.__REALTIME_TIMESTAMP) / 1000) }];
