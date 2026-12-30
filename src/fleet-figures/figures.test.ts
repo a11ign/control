@@ -187,6 +187,22 @@ test("errors are never asked for further back than seven days, and an unreadable
   assert.equal(remote(["errors"], { store: f.store }).code, 2);
 });
 
+test("a failure of a deploy of named boxes counts, and one of a play that updates nothing does not", () => {
+  const failed = (unit?: string) => JSON.stringify({ MESSAGE: "a : ok=3 changed=0 unreachable=0 failed=1 skipped=1", _SYSTEMD_UNIT: unit, __REALTIME_TIMESTAMP: "5000000" });
+  const updates = ["a11y-fleet-deploy.service", "a11y-fleet-deploy-my9cx8en-886363.service", "a11y-fleet-patch.service", "a11y-fleet-provision-role.service"];
+  const others = ["a11y-fleet-freeze-daily.service", "a11y-fleet-deployed.service", "a11y-fleet-patch-notes.service", undefined];
+  const stdout = [...updates, ...others].map(failed).join("\n");
+  assert.deepEqual(readPlayFailures(1000, () => ({ status: 0, stdout, stderr: "" }))?.map(({ unit }) => unit), updates);
+});
+
+test("the journal is asked for the plays' program, never for units by a pattern, which reads every unit name it holds", () => {
+  const asked: string[] = [];
+  readPlayFailures(1000, (file, args) => { asked.push(file, ...args); return { status: 0, stdout: "", stderr: "" }; });
+  assert.ok(asked.includes("SYSLOG_IDENTIFIER=ansible-playbook"));
+  assert.deepEqual(asked.filter((word) => word === "-u" || word.includes("*")), []);
+  assert.equal(asked[asked.indexOf("--since") + 1], "@1");
+});
+
 test("an update play's failures are the recap lines that count one, and a journal that cannot be read is null", () => {
   const entry = (MESSAGE: string) => JSON.stringify({ MESSAGE, _SYSTEMD_UNIT: "a11y-fleet-patch.service", __REALTIME_TIMESTAMP: "5000000" });
   const recap = (box: string, unreachable: number, failed: number) => `${box}              : ok=3    changed=0    unreachable=${unreachable}    failed=${failed}    skipped=1`;
