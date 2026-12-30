@@ -8,6 +8,7 @@ import { sweptSilentSince } from "./silence.ts";
 import type { BoxError, Window } from "./box-watch.ts";
 import type { Inputs, Job } from "./inputs.ts";
 import type { BrowserExit, LineReader } from "./kinds.ts";
+import { endsACapturesBrowser } from "./kinds.ts";
 import { isFactsJob, isTerminal } from "../fleet-jobs/types.ts";
 import type { CaptureEntry } from "../fleet-jobs/types.ts";
 import { JOB_ID } from "../fleet-jobs/store.ts";
@@ -36,12 +37,16 @@ function failureKind(inputs: Inputs, job: string, entry: CaptureEntry): string {
   return CLIENT_DEADLINE.test(entry.error ?? "") ? "capture-timed-out" : "capture-no-answer";
 }
 
-/** A capture that was sent and failed. One never sent is its box's leaving, which has its own line. */
+/**
+ * A capture that was sent and failed. One never sent is its box's leaving, which has its own line. One that failed as `edge-frozen` has no line here: the box
+ * tells each freeze itself (`recentErrors`), also the one its own retry absorbed (A11-1161).
+ */
 function failedCaptures(inputs: Inputs, { id, request, state }: Job, since: number): ErrorLine[] {
   return state!.captures.flatMap((entry) => {
     const at = Date.parse(entry.finishedAt ?? "");
     if (entry.status !== "failed" || !entry.startedAt || !(at >= since)) return [];
-    return [{ id: `${id}:${entry.file}:${at}`, at, box: entry.box, kind: failureKind(inputs, id, entry), job: id, reader: readerOf(request, entry) }];
+    const kind = failureKind(inputs, id, entry);
+    return kind === "edge-frozen" ? [] : [{ id: `${id}:${entry.file}:${at}`, at, box: entry.box, kind, job: id, reader: readerOf(request, entry) }];
   });
 }
 
@@ -121,10 +126,10 @@ function captureAt(jobs: Job[], box: string, at: number): Named | null {
 }
 
 /**
- * The job and reader of a crashed browser's capture, or null when they cannot be told: the box's clock is not this one's, so the crash is only known to lie
+ * The job and reader of a crashed or frozen browser's capture, or null when they cannot be told: the box's clock is not this one's, so it is only known to lie
  * in `here`, and two different answers in it name neither. A `waiting` browser was no capture's. One lost while closing may outlast its capture.
  */
-function crashedCapture(jobs: Job[], box: string, { during, here }: BoxError): Named | null {
+function endedBrowserCapture(jobs: Job[], box: string, { during, here }: BoxError): Named | null {
   if (during === "waiting" || !here) return null;
   const couldBe = capturesNear(jobs, box, here, during === "closing" ? CAPTURE_GAP_MS : 0);
   const [first, ...others] = couldBe.map(({ job, reader }) => ({ job, reader }));
@@ -134,7 +139,7 @@ function crashedCapture(jobs: Job[], box: string, { during, here }: BoxError): N
 /** The job and reader a box's own error is given. A job leads to the page on the control plane, and no line holds a page address. */
 function captureOf(jobs: Job[], box: string, error: BoxError): Named | null {
   if (error.kind === "memory-low") return captureAt(jobs, box, error.at);
-  return error.kind === "browser-crashed" ? crashedCapture(jobs, box, error) : null;
+  return endsACapturesBrowser(error.kind) ? endedBrowserCapture(jobs, box, error) : null;
 }
 
 /**

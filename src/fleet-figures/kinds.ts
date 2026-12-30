@@ -8,7 +8,13 @@ export type Reader = (typeof READERS)[number];
 export type LineReader = Reader | "none";
 
 /** The kinds a box itself tells in `recentErrors` of its `/health` answer (step 2 of the plan). */
-export const BOX_KINDS = ["reader-crashed", "reader-start-failed", "browser-crashed", "browser-start-failed", "capture-server-crashed", "disk-low"] as const;
+export const BOX_KINDS = ["reader-crashed", "reader-start-failed", "browser-crashed", "edge-frozen", "browser-start-failed", "capture-server-crashed", "disk-low"] as const;
+
+/**
+ * The kinds that end a capture's browser: it crashed, or (A11-1161) it lives and its DevTools port is silent. The box's line for one is matched to the
+ * capture on the box's clock.
+ */
+export const endsACapturesBrowser = (kind: string): boolean => kind === "browser-crashed" || kind === "edge-frozen";
 
 /** Where a browser was when it was lost (A11-1151): made ready ahead with no capture yet, in a capture, or asked by the worker to close. */
 export const BROWSER_MOMENTS = ["capture", "closing", "waiting"] as const;

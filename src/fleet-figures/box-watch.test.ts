@@ -113,6 +113,14 @@ test("A11-1151: a crashed browser keeps its exit code and moment in their shapes
   assert.deepEqual(taken({ kind: "disk-low", exitCode: "0xc0000005", during: "capture" }), { kind: "disk-low" });
 });
 
+test("A11-1161: a frozen browser keeps when it froze on this machine's clock, and no exit code or moment", () => {
+  const asked = { sentAt: T0 - 3_000, receivedAt: T0 };
+  const frozen = { id: "1", at: new Date(T0 + 13_000).toISOString(), kind: "edge-frozen", reader: "own", exitCode: "0xc0000005", during: "waiting" };
+  const answered = { ...body({ recentErrors: [frozen] }), environment: { measuredAt: new Date(T0 + 13_000).toISOString() } };
+  const [error] = fed([answer(answered, { health: healthOf(answered, asked) })]).boxes.b!.errors;
+  assert.deepEqual(error, { id: "box:b:1", at: T0 + 13_000, kind: "edge-frozen", reader: "own", here: { from: T0 - 8_000, to: T0 } });
+});
+
 test("A11-1151: a crash is put on this machine's clock from the box's own time in the answer", () => {
   const asked = { sentAt: T0 - 3_000, receivedAt: T0 };
   const crash = { id: "1", at: new Date(T0 + 13_000).toISOString(), kind: "browser-crashed" };

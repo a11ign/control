@@ -8,7 +8,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { writeJsonAtomic } from "../fleet-jobs/store.ts";
-import { BOX_KINDS, BROWSER_MOMENTS, EXIT_CODE } from "./kinds.ts";
+import { BOX_KINDS, BROWSER_MOMENTS, endsACapturesBrowser, EXIT_CODE } from "./kinds.ts";
 import type { BrowserExit, BrowserMoment, LineReader } from "./kinds.ts";
 
 /** Relative to control's checkout on the control plane, as auto-off's own state is. */
@@ -38,7 +38,7 @@ export type Window = { from: number; to: number };
 export type BoxHealth = { clockAhead?: ClockAhead; counts?: Counts; uptimeMinutes?: number; memoryOk?: boolean; freeMemoryMb?: number; largestProgram?: Program; recentErrors?: unknown[] };
 export type BoxAnswer = { name: string; answered: boolean; expectedOn: boolean; health?: BoxHealth };
 /** `process` and `processMb` are on a `memory-low` error whose box named its largest program. */
-/** `here` is when a crashed browser's `at`, a time of the box's clock, was on this machine's: absent when the box's answer did not tell its clock. */
+/** `here` is when a crashed or frozen browser's `at`, a time of the box's clock, was on this machine's: absent when the box's answer did not tell its clock. */
 export type BoxError = { id: string; at: number; kind: string; reader: LineReader; process?: string; processMb?: number; here?: Window } & BrowserExit;
 export type BoxRecord = {
   answeredAt: number | null;
@@ -121,9 +121,10 @@ function ownError(box: string, value: unknown, clockAhead: ClockAhead | undefine
   if (typeof id !== "string" || !ERROR_ID.test(id) || typeof at !== "string" || !Number.isFinite(Date.parse(at))) return null;
   if (!(BOX_KINDS as readonly unknown[]).includes(kind)) return null;
   const error: BoxError = { id: `box:${box}:${id}`, at: Date.parse(at), kind: kind as string, reader: reader === "own" || reader === "guidepup" ? reader : "none" };
-  if (kind !== "browser-crashed") return error;
+  if (!endsACapturesBrowser(error.kind)) return error;
+  const exit = error.kind === "browser-crashed" ? browserExitOf(fieldsOf(value)) : {};
   const here = clockAhead && { from: error.at - clockAhead.most, to: error.at - clockAhead.least };
-  return { ...error, ...browserExitOf(fieldsOf(value)), ...(here ? { here } : {}) };
+  return { ...error, ...exit, ...(here ? { here } : {}) };
 }
 
 const wentDown = (before: Counts, now: Counts): boolean => now.captures < before.captures || now.failures < before.failures || now.recoveries < before.recoveries;

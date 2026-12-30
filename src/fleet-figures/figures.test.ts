@@ -330,15 +330,15 @@ test("A11-1095: the program goes with a low-memory line, and other errors get no
 });
 
 type Captures = Parameters<ReturnType<typeof known>["job"]>[1]["captures"];
-type Crash = { during?: string; here?: { from: number; to: number }; reader?: string };
+type Crash = { kind?: "browser-crashed" | "edge-frozen"; during?: string; here?: { from: number; to: number }; reader?: string };
 
 /** The one crash line of `idle`, with these jobs on it, each by its number. `here` is when the crash was, on the control machine's clock. */
-function crashLine(jobs: Record<number, Captures>, { reader = "none", ...crash }: Crash) {
+function crashLine(jobs: Record<number, Captures>, { reader = "none", kind = "browser-crashed", ...crash }: Crash) {
   const f = known(NOW);
   for (const [n, captures] of Object.entries(jobs)) f.job(Number(n), { captures });
-  const error = { id: "box:idle:1", at: f.now - 5 * MINUTE, kind: "browser-crashed", reader, ...crash };
+  const error = { id: "box:idle:1", at: f.now - 5 * MINUTE, kind, reader, ...crash };
   f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [error] }) } });
-  const [line] = errors(f).errors.filter((e) => e.kind === "browser-crashed");
+  const [line] = errors(f).errors.filter((e) => e.kind === kind);
   assert.ok(!("here" in line!), "the window is no part of a line");
   return `${line!.job === "none" ? "none" : line!.job.slice(-1)} ${line!.reader}`;
 }
@@ -357,6 +357,21 @@ test("A11-1151: a crashed browser's line names the job and reader of the one cap
   assert.equal(crashLine({ 8: [ran(3 * MINUTE)] }, { during: "capture", here }), "8 guidepup", "started at its end");
   assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 8 * SECOND)] }, { during: "capture", here }), "8 guidepup", "ended at its start");
   assert.equal(crashLine({ 8: [ran(6 * MINUTE, undefined, "cap")] }, { during: "capture", here }), "none none", "on another box");
+});
+
+test("A11-1161: a frozen browser's line names the job and reader of the one capture that could have held it, or no job where two could", () => {
+  const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { kind: "edge-frozen", here }), "8 guidepup");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 4 * SECOND)], 9: [ran(3 * MINUTE + 2 * SECOND)] }, { kind: "edge-frozen", here, reader: "own" }), "none own");
+});
+
+test("A11-1161: a capture that failed as edge-frozen adds no second line, and one that failed as browser-lost keeps its own", () => {
+  const f = known(NOW);
+  const failed = (file: string) => ({ box: "idle", status: "failed" as const, httpStatus: 500, file, startedAt: f.iso(8 * MINUTE), finishedAt: f.iso(5 * MINUTE) });
+  const id = f.job(8, { captures: [failed("1.json"), failed("2.json")] });
+  f.record(id, "1.json", { fault: "edge-frozen" });
+  f.record(id, "2.json", { fault: "browser-lost" });
+  assert.deepEqual(errors(f).errors.filter((e) => e.box === "idle").map((e) => e.kind), ["browser-lost"]);
 });
 
 test("A11-1151: a box 13 s ahead at a capture boundary is not given the next capture's job", () => {
