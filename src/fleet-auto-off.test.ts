@@ -72,6 +72,14 @@ test("probeIdle: busy:false is `idle` -- the positive control for the whole poll
   assert.deepEqual(await probeIdle("http://x", { request }), { outcome: "idle" });
 });
 
+test("probeIdle: the box's clock is told from when `/health` was asked and when it answered (A11-1151)", async () => {
+  const json = { busy: false, environment: { measuredAt: "2026-12-30T12:00:13.000Z" }, recentErrors: [{ id: "1" }] };
+  const request = async () => ({ status: 200, ok: true, text: "", json });
+  const times = [Date.parse("2026-12-30T11:59:57.000Z"), Date.parse("2026-12-30T12:00:00.000Z")];
+  const probe = await probeIdle("http://x", { request, now: () => times.shift()! });
+  assert.deepEqual(probe.outcome === "no-answer" ? null : probe.health?.clockAhead, { least: 13_000, most: 21_000 });
+});
+
 test("probeIdle: a silent probe (timeout/refused/unreachable) is `no-answer`, never `busy` or `idle`", async () => {
   const request = async () => { const e = new Error("Request to http://x/health timed out after 12000 ms");
     (e as NodeJS.ErrnoException).code = "ETIMEDOUT"; throw e; };

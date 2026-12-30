@@ -113,6 +113,21 @@ test("A11-1151: a crashed browser keeps its exit code and moment in their shapes
   assert.deepEqual(taken({ kind: "disk-low", exitCode: "0xc0000005", during: "capture" }), { kind: "disk-low" });
 });
 
+test("A11-1151: a crash is put on this machine's clock from the box's own time in the answer", () => {
+  const asked = { sentAt: T0 - 3_000, receivedAt: T0 };
+  const crash = { id: "1", at: new Date(T0 + 13_000).toISOString(), kind: "browser-crashed" };
+  const taken = (environment: unknown, when: typeof asked | undefined = asked) =>
+    fed([answer({ ...body({ recentErrors: [crash] }), environment }, { health: healthOf({ ...body({ recentErrors: [crash] }), environment }, when) })]).boxes.b!.errors[0]!.here;
+  // The box wrote its time 13 s ahead, at some moment from 5 s before the question to the answer: it is 13 s to 21 s ahead.
+  assert.deepEqual(taken({ measuredAt: new Date(T0 + 13_000).toISOString() }), { from: T0 - 8_000, to: T0 });
+  for (const environment of [undefined, {}, { measuredAt: 5 }, { measuredAt: "soon" }]) assert.equal(taken(environment), undefined, JSON.stringify(environment));
+  assert.equal(fed([answer({ ...body({ recentErrors: [crash] }), environment: { measuredAt: crash.at } })]).boxes.b!.errors[0]!.here, undefined, "nobody said when it was asked");
+  const disk = { ...crash, kind: "disk-low" };
+  const environment = { measuredAt: crash.at };
+  assert.equal(fed([answer({}, { health: healthOf({ recentErrors: [disk], environment }, asked) })]).boxes.b!.errors[0]!.here, undefined, "only a crash is matched by it");
+  assert.equal(healthOf({ environment }, asked), undefined, "the clock alone is nothing to keep");
+});
+
 test("A11-1095: a low-memory error names the largest program of a recent sample, and only an image name", () => {
   const low = (browserMemory: object) => ({ readiness: { checks: { freeMemory: { ok: false } }, browserMemory } });
   const told = (browserMemory: object) => fed([answer(low(browserMemory))]).boxes.b!.errors.map(({ kind, process, processMb }) => ({ kind, process, processMb }));

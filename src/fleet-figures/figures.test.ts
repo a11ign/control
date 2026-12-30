@@ -313,15 +313,60 @@ test("A11-1095: the program goes with a low-memory line, and other errors get no
   assert.deepEqual(told.sort(), [["memory-low", false, "msedge.exe", 1345], ["reader-restarted", true, undefined, undefined]]);
 });
 
-test("A11-1151: a crashed browser's line names the job and reader of the capture under way, and keeps its exit code and moment", () => {
-  const f = known();
-  f.job(8, { captures: [{ box: "idle", status: "dispatched", startedAt: f.iso(6 * MINUTE) }] });
-  const crash = (box: string, over: object) => ({ id: `box:${box}:1`, at: f.now - MINUTE, kind: "browser-crashed", reader: "none", ...over });
-  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: {
-    idle: quiet(f.now, 0, { errors: [crash("idle", { exitCode: "0xc0000005", during: "capture" })] }),
-    spare: quiet(f.now, 0, { errors: [crash("spare", { exitCode: null })] }) } });
-  const told = errors(f).errors.filter((e) => e.kind === "browser-crashed").map(({ box, job, reader, exitCode, during }) => [box, job === "none" ? "none" : job.slice(-1), reader, exitCode, during]);
-  assert.deepEqual(told.sort(), [["idle", "8", "guidepup", "0xc0000005", "capture"], ["spare", "none", "none", null, undefined]]);
+type Captures = Parameters<ReturnType<typeof known>["job"]>[1]["captures"];
+type Crash = { during?: string; here?: { from: number; to: number }; reader?: string };
+
+/** The one crash line of `idle`, with these jobs on it, each by its number. `here` is when the crash was, on the control machine's clock. */
+function crashLine(jobs: Record<number, Captures>, { reader = "none", ...crash }: Crash) {
+  const f = known(NOW);
+  for (const [n, captures] of Object.entries(jobs)) f.job(Number(n), { captures });
+  const error = { id: "box:idle:1", at: f.now - 5 * MINUTE, kind: "browser-crashed", reader, ...crash };
+  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [error] }) } });
+  const [line] = errors(f).errors.filter((e) => e.kind === "browser-crashed");
+  assert.ok(!("here" in line!), "the window is no part of a line");
+  return `${line!.job === "none" ? "none" : line!.job.slice(-1)} ${line!.reader}`;
+}
+
+/** A window of the control machine's clock, from and to so long ago. */
+const between = (fromAgo: number, toAgo: number) => ({ from: NOW - fromAgo, to: NOW - toAgo });
+const ran = (startedAgo: number, endedAgo?: number, box = "idle") => ({ box, startedAt: new Date(NOW - startedAgo).toISOString(),
+  ...(endedAgo === undefined ? { status: "dispatched" as const } : { status: "done" as const, finishedAt: new Date(NOW - endedAgo).toISOString() }) });
+const SECOND = 1000;
+
+test("A11-1151: a crashed browser's line names the job and reader of the one capture that could have held it", () => {
+  const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { during: "capture", here }), "8 guidepup");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { here }), "8 guidepup", "a worker too old to say when");
+  assert.equal(crashLine({ 8: [ran(3 * MINUTE + 4 * SECOND)] }, { during: "capture", here }), "8 guidepup", "started inside the window");
+  assert.equal(crashLine({ 8: [ran(3 * MINUTE)] }, { during: "capture", here }), "8 guidepup", "started at its end");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 8 * SECOND)] }, { during: "capture", here }), "8 guidepup", "ended at its start");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE, undefined, "cap")] }, { during: "capture", here }), "none none", "on another box");
+});
+
+test("A11-1151: a box 13 s ahead at a capture boundary is not given the next capture's job", () => {
+  // Job 8 ended 3 min 10 s ago and job 9 started 3 min ago. The box's clock puts a crash of job 8 inside job 9.
+  const jobs = { 8: [ran(6 * MINUTE, 3 * MINUTE + 10 * SECOND)], 9: [ran(3 * MINUTE)] };
+  const crashedAt = 3 * MINUTE + 11 * SECOND;
+  assert.equal(crashLine(jobs, { during: "capture", here: between(crashedAt + 6 * SECOND, crashedAt - 2 * SECOND) }), "8 guidepup", "job 9 had not started");
+  assert.equal(crashLine(jobs, { during: "capture", here: between(3 * MINUTE + 12 * SECOND, 3 * MINUTE - 2 * SECOND) }), "none none", "either could be it");
+  assert.equal(crashLine(jobs, { during: "capture", here: between(3 * MINUTE + 12 * SECOND, 3 * MINUTE - 2 * SECOND), reader: "own" }), "none own", "the box's own reader is kept");
+});
+
+test("A11-1151: two captures of one job across the window still name it", () => {
+  const passes = [ran(6 * MINUTE, 3 * MINUTE + 2 * SECOND), ran(3 * MINUTE)];
+  assert.equal(crashLine({ 8: passes }, { during: "capture", here: between(3 * MINUTE + 6 * SECOND, 3 * MINUTE - 2 * SECOND) }), "8 guidepup");
+});
+
+test("A11-1151: no job is named without the box's clock or for a browser no capture had, and only a closing one may have outlasted its capture", () => {
+  const running = { 8: [ran(6 * MINUTE)] };
+  const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
+  assert.equal(crashLine(running, { during: "capture" }), "none none", "the box's clock is unknown");
+  assert.equal(crashLine(running, { during: "waiting", here }), "none none");
+  const ended = (before: number) => ({ 8: [ran(9 * MINUTE, 3 * MINUTE + 8 * SECOND + before)] });
+  assert.equal(crashLine(ended(60 * SECOND), { during: "closing", here }), "8 guidepup");
+  assert.equal(crashLine(ended(61 * SECOND), { during: "closing", here }), "none none");
+  assert.equal(crashLine(ended(SECOND), { during: "capture", here }), "none none", "that capture was over");
+  assert.equal(crashLine(ended(SECOND), { here }), "none none");
 });
 
 test("A11-1095: a box the power-off switched off has no free-memory figure, however fresh its answer, unless a lease holds it", () => {
