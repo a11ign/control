@@ -37,8 +37,8 @@ test("A11-1134: a trial of box 7 passes both plays' gates with boxes 2 to 5 park
 });
 
 test("A11-1134: a box that is off and not parked still refuses, and so does a run over the whole fleet", async () => {
-  const off = await gate("deploy.yml", "a11y-worker-7", [], [6]);
-  assert.match(String(off.refusal), /off the network: {2}a11y-worker-6\n/);
+  // A11-1175: a box the run does not name holds nothing, off or not.
+  assert.equal((await gate("deploy.yml", "a11y-worker-7", [], [6])).refusal, null);
   for (const limit of [undefined, "a11y_workers"]) assert.match(String((await gate("deploy.yml", limit)).refusal), /a11y-worker-2, a11y-worker-3/);
   // provision-role.yml is unchanged: it still needs the flag.
   assert.match(String((await gate("provision-role.yml", "a11y-worker-7")).refusal), /a11y-worker-2/);

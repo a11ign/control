@@ -1908,3 +1908,22 @@ test("A11-835: a box off the build only for its owned trial leaves `overdue`, a 
   assert.equal(status.drift.failed, true);
   assert.equal(exitCodeOf(status), EXIT.BUILD_SPLIT);
 });
+
+test("A11-1175: fleet:status tells nobody to wake a parked box; beside an unparked silent box the advice stays", async () => {
+  const parked = { since: "2026-12-22", reason: "no answer to Wake on LAN" };
+  const boxes = [{ name: "a11y-worker-2", url: "http://192.0.2.2:8765", parked }, { name: "a11y-worker-3", url: "http://192.0.2.3:8765" }];
+  const linesFor = async (workers: typeof boxes, verdict: typeof LINK.OFF | typeof LINK.NO_VERDICT = LINK.OFF) => (await fleetStatus({ workers: () => workers,
+    probe: async (w) => ({ ...w, reachable: false }), linkRead: (rows) => new Map(rows.map(({ name }) => [name, { verdict, detail: "FAILED" }])),
+    macRead: () => new Map(), switchRead: () => ({ lines: [], states: [], table: null, ifIndexIsPort: null }), sinceRead: () => ({ missing: true }),
+    trialsRead: () => ({ records: [] }) })).linkLayer.lines;
+  const line = "  a11y-worker-2 is parked since 2026-12-22: no answer to Wake on LAN; do not wake it";
+  for (const verdict of [LINK.OFF, LINK.NO_VERDICT] as const) {
+    const only = await linesFor([boxes[0]!], verdict);
+    assert.ok(only.includes(line), only.join("\n"));
+    assert.doesNotMatch(only.join("\n"), /fleet:wake|needs:chairman/);
+    assert.match(only.at(-1)!, /^fleet write: HOLD/, "a parked box still counts");
+  }
+  const both = (await linesFor(boxes)).join("\n");
+  assert.ok(both.split("\n").includes(line), both);
+  assert.match(both, /fleet:wake[^]*needs:chairman/);
+});
