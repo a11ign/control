@@ -141,6 +141,13 @@ test("A11-1163: a deploy that could not wake its box is reported as not started,
   assert.equal(s.calls[1]![2], "not-started");
 });
 
+test("A11-1108: the asleep refusal names its boxes, alone and beside a hold", () => {
+  const refusal = (hold: boolean, off: string[]) =>
+    linkGate({ chosen: "deploy.yml", gate: { hold, off, unknown: [], asleep: ["a11y-worker-10"] }, allowOffline: [], limitFlag: "a11y-worker-10" }).refusal!;
+  assert.deepEqual(heldBoxes(refusal(false, [])), ["a11y-worker-10"]);
+  assert.deepEqual(heldBoxes(refusal(true, ["a11y-worker-2"])), ["a11y-worker-2", "a11y-worker-10"]);
+});
+
 test("a command that could not be run started nothing, whatever it says; a stopped one may be running", () => {
   const unrun: Ran = { status: null, output: STARTED, neverRan: true };
   assert.deepEqual([outcomeOf(unrun), mayStillRun(unrun)], ["not-started", false]);
