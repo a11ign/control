@@ -55,7 +55,7 @@ test("A11-1094: another pin than the repository's is checked whole and handed to
     assert.ok("refusal" in at({ ...pin, archive: "a'; reboot" }));
     assert.ok("refusal" in at({ ...pin, runId: undefined }));
     const pinned = ownNvdaRun({ owner: "A11-1", off: true, pinPath: undefined }) as OwnNvdaRun;
-    assert.equal(ownNvdaExtraVars(pinned), " -e own_nvda_state=absent");
+    assert.equal(ownNvdaExtraVars(pinned), " -e own_nvda_state=pinned");
     assert.ok("refusal" in ownNvdaRun({ owner: "A11-1", off: true, pinPath: join(dir, "pin.json") }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

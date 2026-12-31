@@ -2,14 +2,19 @@
  * `pnpm run fleet:own-nvda` (A11-1094, A11-1134): put our NVDA on named boxes, or take it off, for a ticket that `--owner` names.
  *
  * With `--trial` it does both halves of a trial under ONE lease: the trial worker (`deploy.yml --trial`), then our NVDA, so no other ticket gets the boxes
- * in between. `--put-back` undoes both: the manifest's worker, then our NVDA off, then the ticket's own folder on the control machine.
+ * in between. `--put-back` undoes both: the manifest's worker, then the pinned build of our NVDA, then the ticket's own folder on the control machine.
  *
  * ```
  * pnpm run fleet:own-nvda -- --owner=A11-932 --limit=a11y-worker-7 --trial=nvda-worker@0.30.7 --trial-core=<sha> --own-nvda-run=<run id> --allow-protocol-change
  * pnpm run fleet:own-nvda -- --put-back --owner=A11-932 --limit=a11y-worker-7 --allow-protocol-change
  * pnpm run fleet:own-nvda -- --owner=A11-932 --limit=a11y-worker-7
  * pnpm run fleet:own-nvda -- --off --owner=A11-932 --limit=a11y-worker-7
+ * pnpm run fleet:own-nvda -- --fetch-pinned
  * ```
+ *
+ * EVERY BOX HAS THE PINNED BUILD (A11-933): `fleet:deploy` and provisioning install it. So `--off` and `--put-back` take the ticket's build off by putting the
+ * pinned one back. `--fetch-pinned` touches no box: it puts the build `ansible/files/own-nvda.json` names on the control machine, where a deploy reads it. Run
+ * it once after a pull request moves that pin.
  *
  * ORDER: what the command line shows, the lease, the build on the control machine with its fingerprint, both plays' gates (`--preflight`), and only then a
  * play that changes a box.
@@ -25,11 +30,12 @@ import { ownNvdaRun, type OwnNvdaPin, type OwnNvdaRun } from "./fleet-deploy-run
 import { deployLeaseId, deployLeaseTtlMs, releaseDeployLease, takeOverSsh } from "./fleet-leases/deploy-lease.ts";
 import { controlPlaneInvocation, sshToControlPlane } from "./control-plane-fleet.ts";
 import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
-import { DEFAULT_DIR, findOrFetch, wantedBuild, type BuildDeps } from "./own-nvda-trial/build.ts";
+import { DEFAULT_DIR, findOrFetch, holdPinned, wantedBuild, type BuildDeps } from "./own-nvda-trial/build.ts";
 import { addOnLines, askRelease, type Verdict } from "./own-nvda-trial/release.ts";
 import { discardFetched, removeTicketFolder, type Lease } from "./own-nvda-trial/remove.ts";
 import { commandRefusal, deployArgs, modeOf, ownNvdaPlayArgs } from "./own-nvda-trial/play-args.ts";
 
+const FETCH_PINNED = "--fetch-pinned";
 const DISPATCHER = fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url));
 /** Both plays, each watched for its own half hour. */
 const BOTH_PLAYS_MS = 60 * 60_000;
@@ -218,7 +224,15 @@ function underLease(args: string[], body: (lease: string) => Ended, { remote, sa
   return ended.status;
 }
 
+function fetchPinned(deps: OwnNvdaDeps): number {
+  const pin = deps.production();
+  const fetched = holdPinned(pin, deps);
+  deps.say(`  the pinned build of our NVDA (run ${pin.runId}) ${fetched ? "is now" : "already was"} in ${DEFAULT_DIR} on the control machine.\n`);
+  return 0;
+}
+
 export function ownNvdaCommand(args: string[], deps: OwnNvdaDeps = REAL_DEPS): number {
+  if (args.length === 1 && args[0] === FETCH_PINNED) return fetchPinned(deps);
   const refusal = refusalOf(args);
   if (refusal) {
     deps.say(`${refusal}\n`);

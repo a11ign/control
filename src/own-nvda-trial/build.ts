@@ -154,6 +154,21 @@ function fetchBuild(wanted: Wanted, owner: string, deps: BuildDeps): Build {
   }
 }
 
+/** The pinned build in the folder every deploy reads (A11-933); whether it had to be fetched. The files of the pin before it, which have the same names, are replaced. */
+export function holdPinned(pin: OwnNvdaPin, deps: BuildDeps): boolean {
+  const place = { dir: DEFAULT_DIR, pin };
+  if (holds(place, deps.remote)) return false;
+  const scratch = mkdtempSync(join(tmpdir(), "own-nvda-fetch-"));
+  try {
+    const wanted = { runId: pin.runId, pin, named: false };
+    const unpacked = download(pin.runId, pin.repository, scratch, deps);
+    copyAcross(unpacked, { dir: DEFAULT_DIR, pin: pinOfFiles(unpacked, wanted, pin.repository) }, scratch, deps);
+    return true;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 /** The build asked for, on the control machine and hashed there. Throws what refuses it. */
 export function findOrFetch(ask: BuildAsk, deps: BuildDeps): Build & { named: boolean } {
   const wanted = wantedBuild(ask);

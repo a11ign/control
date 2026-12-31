@@ -299,6 +299,11 @@
         worker_repo_path: "{{ a11y_repo_path }}"
       when: a11y_trial_nvda is defined
 
+    - name: The pinned build of our NVDA, before the worker restarts on the release that captures with it
+      # A11-933. Not on a trial, whose build `fleet:own-nvda` puts on in its next play, nor on the deploy half of a put-back, for the same reason.
+      ansible.builtin.include_tasks: tasks/install-own-nvda.yml
+      when: a11y_trial_version is not defined and not own_nvda_follows | default(false) | bool
+
     - name: Register the worker task on the published launcher, the same way provisioning does
       # A11-204. A deploy lays the code but the TASK decides which code runs: a restart, and the reboot `verify-code.yml`
       # escalates to, both start whatever action `a11ysrv` has. A box registered before a11ign#5551 kept the laid
