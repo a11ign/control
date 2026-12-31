@@ -90,7 +90,7 @@ test("a pause between ticks longer than the gap says nothing of any box", () => 
 });
 
 test("the worker's own sample answer is taken whole: the same file is its fixture (screenreader-worker src/fixtures/recent-errors.json)", () => {
-  const recentErrors = JSON.parse(readFileSync(join(import.meta.dirname, "worker-recent-errors.json"), "utf8")) as { id: string; at: string; kind: string; reader: string; exitCode?: string; during?: string }[];
+  const recentErrors = JSON.parse(readFileSync(join(import.meta.dirname, "worker-recent-errors.json"), "utf8")) as { id: string; at: string; kind: string; reader: string }[];
   const watch = fed([answer(body({ recentErrors }))]);
   assert.deepEqual(watch.boxes.b!.errors, recentErrors.map(({ id, at, ...rest }) => ({ id: `box:b:${id}`, at: Date.parse(at), ...rest })));
   assert.deepEqual(recentErrors.map((error) => error.kind), [...BOX_KINDS], "one of each kind a box tells");
@@ -111,6 +111,33 @@ test("A11-1151: a crashed browser keeps its exit code and moment in their shapes
   }
   for (const during of ["https://secret.example", "Capture", "", 1, null]) assert.deepEqual(taken({ exitCode: null, during }), { ...crashed, exitCode: null }, String(during));
   assert.deepEqual(taken({ kind: "disk-low", exitCode: "0xc0000005", during: "capture" }), { kind: "disk-low" });
+});
+
+test("A11-1183: a crashed browser keeps what its dump said, each value in its shape only, and no other kind does", () => {
+  const taken = (over: object) => {
+    const entry = { id: "1", at: "2026-12-27T10:00:00Z", kind: "browser-crashed", reader: "none", ...over };
+    const [error] = fed([answer(body({ recentErrors: [entry] }))]).boxes.b!.errors;
+    return Object.fromEntries(Object.entries(error!).filter(([name]) => !["id", "at", "reader", "kind"].includes(name)));
+  };
+  const read = { dump: "read", exceptionCode: "0xc0000005", module: "msedge.dll", moduleVersion: "155.0.1.2", offset: "0x1a2b" };
+  assert.deepEqual(taken(read), read);
+  const nothing = { dump: "none", exceptionCode: null, module: null, moduleVersion: null, offset: null };
+  assert.deepEqual(taken(nothing), nothing);
+  assert.deepEqual(taken({ dump: "unreadable" }), { dump: "unreadable" });
+  const wrong: Record<string, unknown[]> = {
+    dump: ["yes", "Read", null, 1],
+    exceptionCode: ["0xC0000005", "c0000005", "0xc000005", "see 0xc0000005", 5],
+    module: ["C:\\Users\\a\\msedge.dll", "https://secret.example", "a b.dll", "", "x".repeat(65), 7, ["msedge.dll"]],
+    moduleVersion: ["155.0 beta", "v1", "", "1".repeat(41), 155],
+    offset: ["1a2b", "0x1A2B", "0x", `0x${"1".repeat(17)}`, 6699],
+  };
+  for (const [name, values] of Object.entries(wrong)) {
+    for (const value of values) {
+      const kept = Object.fromEntries(Object.entries(read).filter(([other]) => other !== name));
+      assert.deepEqual(taken({ ...read, [name]: value }), kept, `${name}=${JSON.stringify(value)}`);
+    }
+  }
+  assert.deepEqual(taken({ kind: "edge-frozen", ...read }), {});
 });
 
 test("A11-1161: a frozen browser keeps when it froze on this machine's clock, and no exit code or moment", () => {

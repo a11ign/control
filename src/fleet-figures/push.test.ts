@@ -149,9 +149,17 @@ test("figures go to the metrics door as remote write and error lines to the log 
 test("A11-1151: a browser-crashed line ends with its exit code and moment, each said when missing, and no other line does", () => {
   const crash = (over: Partial<ErrorLine>) => (JSON.parse(logLine(line("a", { kind: "browser-crashed", ...over }))) as { message: string }).message;
   const head = "error=browser-crashed box=a11y-worker-2 job=none reader=none";
-  assert.equal(crash({ exitCode: "0xc0000005", during: "capture" }), `${head} exit=0xc0000005 during=capture`);
-  assert.equal(crash({ exitCode: null, during: "waiting" }), `${head} exit=none during=waiting`);
-  assert.equal(crash({}), `${head} exit=unknown during=unknown`, "a worker from before the fields");
+  const old = "module=unknown module_version=unknown offset=unknown exception=unknown";
+  assert.equal(crash({ exitCode: "0xc0000005", during: "capture" }), `${head} exit=0xc0000005 during=capture ${old}`);
+  assert.equal(crash({ exitCode: null, during: "waiting" }), `${head} exit=none during=waiting ${old}`);
+  assert.equal(crash({}), `${head} exit=unknown during=unknown ${old}`, "a worker from before the fields");
+  const dumped = (over: Partial<ErrorLine>) => crash({ exitCode: "0xc0000005", during: "capture", ...over }).replace(`${head} exit=0xc0000005 during=capture `, "");
+  const nothing = { exceptionCode: null, module: null, moduleVersion: null, offset: null };
+  assert.equal(dumped({ dump: "read", exceptionCode: "0xc0000005", module: "msedge.dll", moduleVersion: "155.0.1.2", offset: "0x1a2b" }),
+    "module=msedge.dll module_version=155.0.1.2 offset=0x1a2b exception=0xc0000005");
+  assert.equal(dumped({ dump: "read", ...nothing, exceptionCode: "0x80000003" }), "module=none module_version=none offset=none exception=0x80000003", "an address in no module");
+  assert.equal(dumped({ dump: "none", ...nothing }), "module=no-dump module_version=none offset=none exception=none");
+  assert.equal(dumped({ dump: "unreadable", ...nothing }), "module=unreadable module_version=none offset=none exception=none");
   const disk = JSON.parse(logLine(line("a", { kind: "disk-low", exitCode: "0xc0000005", during: "capture" }))) as { message: string };
   assert.equal(disk.message, "error=disk-low box=a11y-worker-2 job=none reader=none");
   const frozen = JSON.parse(logLine(line("a", { kind: "edge-frozen" }))) as { message: string };

@@ -84,11 +84,20 @@ async function send(url: string, body: Buffer | string, headers: Record<string, 
   return response.status;
 }
 
-/** How a crashed browser ended. `none` is a worker that had no code to give, `unknown` one too old to say (A11-1151). */
-function browserExit({ kind, exitCode, during }: ErrorLine): string {
+const told = (value: string | null | undefined): string => (value === null ? "none" : value ?? "unknown");
+
+/** The faulting module, or why there is none to name: no dump, or one that could not be read (A11-1183). */
+function faultingModule({ dump, module }: ErrorLine): string {
+  if (dump === "none") return "no-dump";
+  return dump === "unreadable" ? dump : told(module);
+}
+
+/** How a crashed browser ended. `none` is a worker that had no value to give, `unknown` one too old to say (A11-1151, A11-1183). */
+function browserExit(line: ErrorLine): string {
+  const { kind, exitCode, during, moduleVersion, offset, exceptionCode } = line;
   if (kind !== "browser-crashed") return "";
-  const exit = exitCode === null ? "none" : exitCode ?? "unknown";
-  return ` exit=${exit} during=${during ?? "unknown"}`;
+  const fault = `module=${faultingModule(line)} module_version=${told(moduleVersion)} offset=${told(offset)} exception=${told(exceptionCode)}`;
+  return ` exit=${told(exitCode)} during=${during ?? "unknown"} ${fault}`;
 }
 
 /** One error as the log door takes it. */

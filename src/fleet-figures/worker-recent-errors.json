@@ -1,7 +1,7 @@
 [
   { "id": "1798372800000-4312-1", "at": "2026-12-27T12:00:00.000Z", "kind": "reader-crashed", "reader": "own" },
   { "id": "1798372860000-4312-2", "at": "2026-12-27T12:01:00.000Z", "kind": "reader-start-failed", "reader": "guidepup" },
-  { "id": "1798372920000-4312-3", "at": "2026-12-27T12:02:00.000Z", "kind": "browser-crashed", "reader": "none", "exitCode": "0xc0000005", "during": "capture" },
+  { "id": "1798372920000-4312-3", "at": "2026-12-27T12:02:00.000Z", "kind": "browser-crashed", "reader": "none", "exitCode": "0xc0000005", "during": "capture", "dump": "read", "exceptionCode": "0xc0000005", "module": "msedge.dll", "moduleVersion": "155.0.4123.0", "offset": "0x1a2b3c" },
   { "id": "1798372950000-4312-7", "at": "2026-12-27T12:02:30.000Z", "kind": "edge-frozen", "reader": "own" },
   { "id": "1798372980000-4312-4", "at": "2026-12-27T12:03:00.000Z", "kind": "browser-start-failed", "reader": "none" },
   { "id": "exit-9f2c4b7a1d0e8c3f5a6b7c8d", "at": "2026-12-27T12:04:00.000Z", "kind": "capture-server-crashed", "reader": "none" },
