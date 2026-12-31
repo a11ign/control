@@ -98,7 +98,7 @@ import { handOverRelease, hearSignals, stopHandler } from "./fleet-deploy-runs/s
 import { ownNvdaGates, type GateDeps } from "./own-nvda-trial/preflight.ts";
 import { parkedWords, type Parked } from "./fleet-parked.ts";
 import { anyToWake, doNotWakeLines, gateBoxes } from "./fleet-deploy-runs/gate-boxes.ts";
-import { inventoryName } from "./fleet-status.ts";
+import { inventoryName, parkedByBox } from "./fleet-status.ts";
 import { bookOwnNvda, ownNvdaExtraVars, ownNvdaRun, takenOff, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
 import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
 import { candidatePins, releaseCode, trialFromStaged } from "./fleet-jobs/trial-release.ts";
@@ -1841,11 +1841,6 @@ const wakeField = (wake: string[]): { wake?: string[] } => (wake.length ? { wake
 
 const wakeLines = (wake: string[]): string[] => (wake.length ? [`${wake.join(", ")}: not answering; this run wakes ${wake.length > 1 ? "them" : "it"} once it holds the lease`] : []);
 
-/** The parked workers of the inventory, by name. */
-function parkedOf(workers: { name: string; parked?: Parked }[]): Map<string, Parked> {
-  return new Map(workers.flatMap(({ name, parked }) => (parked ? [[inventoryName(name), parked]] : [])));
-}
-
 /** A11-1134: a parked box is no target of a trial or of our NVDA. */
 function parkedTargetRefusal(boxes: string[], parked: Map<string, Parked>): string | null {
   const named = boxes.flatMap((box) => (parked.has(box) ? [`${box} (${parkedWords(parked.get(box)!)})`] : []));
@@ -1955,7 +1950,7 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
     return couldNotAsk(error, "the control plane's inventory could not be read");
   }
   if (fleet.refusal) return { refusal: fleet.refusal, notice: null, lines: [] };
-  const parked = parkedOf(fleet.workers);
+  const parked = parkedByBox(fleet.workers);
   const named = bookedBoxes(chosen, limitFlag) ?? [];
   const ungated = gated ? null : ungatedAnswer({ chosen, argv, allowOffline, limitFlag, parked });
   if (ungated && (ungated.refusal || !named.length)) return { ...ungated, lines: [] };

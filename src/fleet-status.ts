@@ -1509,7 +1509,8 @@ async function withAsleep(rows: WorkerRow[], workers: { name: string; parked?: P
   return { rows: marked, asleep, asleepUnread: null };
 }
 
-const parkedByBox = (workers: { name: string; parked?: Parked }[]): Map<string, Parked> =>
+/** The parked workers by inventory name, from inventory workers or from status rows. */
+export const parkedByBox = (workers: { name: string; parked?: Parked }[]): Map<string, Parked> =>
   new Map(workers.flatMap(({ name, parked }) => (parked ? [[inventoryName(name), parked]] : [])));
 
 /** `fleet:status --json`'s `parked`: every parked box asked, and whether it answered. */
