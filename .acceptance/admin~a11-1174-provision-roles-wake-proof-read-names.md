@@ -8,5 +8,5 @@ Acceptance:
 
 ```bash
 node_modules/.bin/tsx --test src/fleet-asleep/provision-read.test.ts src/control-runs-under-tsx.test.ts
-! git grep -n 'packages/control/src' -- ansible/roles
+test -z "$(git grep -n 'packages/control/src' -- ansible/roles)"
 ```
