@@ -143,7 +143,7 @@ test("fleet capture submit --trial sends the spec and the named boxes, and accep
   const run = async (args: string[]) => {
     const err: string[] = [];
     const code = await cliMain(["capture", "submit", "--pages", "https://x.test/a", "--label", "A11-673", "--passes", "2", ...args],
-      { ...realDeps(), transport, out: () => {}, err: (text: string) => { err.push(text); }, readFile: () => "https://x.test/a", submitter: () => "t@h" });
+      { ...realDeps(), askPage: async () => null, transport, out: () => {}, err: (text: string) => { err.push(text); }, readFile: () => "https://x.test/a", submitter: () => "t@h" });
     return { code, err: err.join("") };
   };
   try {
@@ -220,7 +220,7 @@ test("A11-813: fleet capture submit sends --trial-nvda with its trial, and refus
   const run = async (args: string[]) => {
     const err: string[] = [];
     const code = await cliMain(["capture", "submit", "--label", "A11-813", "--boxes", "w2,w3", ...args],
-      { ...realDeps(), transport, out: () => {}, err: (text: string) => { err.push(text); }, readFile: () => "https://x.test/a", submitter: () => "t@h" });
+      { ...realDeps(), askPage: async () => null, transport, out: () => {}, err: (text: string) => { err.push(text); }, readFile: () => "https://x.test/a", submitter: () => "t@h" });
     return { code, err: err.join("") };
   };
   const pages = ["--pages", "https://x.test/a"];

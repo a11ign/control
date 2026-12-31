@@ -56,11 +56,12 @@ const assertApart = (t: Rig, id: string): void => {
   assert.equal(new Set(seen).size, seen.length, "no page has two passes on one box");
 };
 
-test("a job starts on any of its boxes when it is a page job for two or more, and on all of them otherwise", () => {
+test("a job starts on any of its boxes when it is a page job that names two or more or asks for a count, and on all of them otherwise", () => {
   assert.equal(startsOnAny({ boxes: named("a", "b") }), true);
+  assert.equal(startsOnAny({ boxes: count(1) }), true, "a count of one needs no head of the line (A11-1114)");
   assert.equal(startsOnAny({ boxes: count(2) }), true);
   for (const request of [
-    { boxes: named("a") }, { boxes: count(1) }, { boxes: { kind: "ready" as const } },
+    { boxes: named("a") }, { boxes: { kind: "ready" as const } },
     { boxes: count(2), allAtOnce: true as const }, { boxes: named("a", "b"), everyBox: true as const }, { boxes: count(2), eachBox: true as const },
     { boxes: count(2), idleBefore: 10 }, { boxes: count(2), cases: [] }, { boxes: count(2), kind: "facts" as const },
   ]) assert.equal(startsOnAny(request), false, JSON.stringify(request));

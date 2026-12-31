@@ -1,10 +1,12 @@
 ---
 # PUT OUR NVDA ON NAMED BOXES, beside guidepup's, or take it off again (A11-814, step 7 of 13).
 #
-#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/own-nvda.yml --limit a11y-worker-2,a11y-worker-3
-#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/own-nvda.yml --limit a11y-worker-2,a11y-worker-3 -e own_nvda_state=absent
+#     pnpm run fleet:own-nvda -- --owner=<ticket> --limit=a11y-worker-2,a11y-worker-3
+#     pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=a11y-worker-2,a11y-worker-3
+#     pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --trial=<package>@<version> --trial-core=<sha> --own-nvda-run=<run id> --allow-protocol-change
+#     pnpm run fleet:own-nvda -- --put-back --owner=<ticket> --limit=<boxes> --allow-protocol-change
 #
-# Run it on the control plane, with `fleet lease list` showing nothing running or held on the boxes.
+# RUN IT THROUGH THAT COMMAND (A11-1094), never by hand: it leases the boxes, refuses one that another ticket holds, and records the build.
 #
 # It installs into `%LOCALAPPDATA%\a11ign\own-nvda` of the worker's account, the folder the worker reads when a capture asks for `"screenReaderBackend": "own"`.
 # guidepup's NVDA is not touched, so the NVDA a box reports does not change and this is not drift.
@@ -17,8 +19,8 @@
 #
 # IT REFUSES THE WHOLE FLEET: `--limit` is required and must leave at least one worker out. Our NVDA is on trial until the timed comparison passes.
 #
-# WHAT IT INSTALLS is one build, pinned by hash in `files/own-nvda.json`. The build is a workflow artifact and the control plane holds no GitHub token, so a
-# person or agent that does fetches it and copies the two files to the control plane first; the refusal below prints the commands.
+# WHAT IT INSTALLS is one build, pinned by hash in `files/own-nvda.json`, or the one the command names (`--own-nvda-run`). The build is a workflow artifact
+# and the control plane holds no GitHub token, so the command fetches it on the machine that runs it and copies the two files here (A11-1134).
 - name: The workers must be in the inventory
   hosts: localhost
   gather_facts: false
@@ -105,10 +107,8 @@
               - own_nvda_fetched.results[1].stat.checksum | default('') == own_nvda_pin.fileListSha256
             fail_msg: |
               {{ own_nvda_archive_dir }} does not hold the pinned build ({{ own_nvda_pin.archive }} and {{ own_nvda_pin.fileList }}). Nothing was changed.
-              On a machine with `gh`, in a new empty directory, then copied to that folder here:
-                ssh root@<control plane> mkdir -p {{ own_nvda_archive_dir }}
-                gh run download {{ own_nvda_pin.runId }} --repo {{ own_nvda_pin.repository }} --name {{ own_nvda_pin.artifact }} --dir .
-                scp {{ own_nvda_pin.archive }} {{ own_nvda_pin.fileList }} root@<control plane>:{{ own_nvda_archive_dir }}/
+              Run it through the command, which fetches the build and copies it here:
+                pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-run={{ own_nvda_pin.runId }}
 
     # Before anything is written to the box or our NVDA is ended. `any_errors_fatal` then leaves every box as it was.
     - name: Refuse a build that the worker on the box would refuse

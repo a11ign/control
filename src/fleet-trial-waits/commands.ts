@@ -11,6 +11,7 @@ import { parseOwner } from "../fleet-jobs/trial.ts";
 import { TRIAL_ENDED, closeLapsed, decide, endHolder, isEndLeaseOn, liveKeeps, liveWaits } from "./decide.ts";
 import type { Inputs, TrialBox } from "./decide.ts";
 import { deployLeaseTtlMs } from "../fleet-leases/deploy-lease.ts";
+import { isOwnNvdaOnly } from "../fleet-trials.ts";
 import { readInputs, sourcesHere } from "./inputs.ts";
 import type { Sources } from "./inputs.ts";
 import { ANSWER_MS } from "../fleet-trials.ts";
@@ -284,7 +285,8 @@ export function trialEndDone(args: string[], deps: TrialDeps): Answer<EndDoneAns
   return deps.waits.change<Answer<EndDoneAnswer>>((record) => {
     // The ask may be gone: the deploy clears the trial record before it ends, and a wait refreshed then closes it.
     const ask = record.asks.find((entry) => entry.box === box && entry.endingSince !== null);
-    const trialStands = ask !== undefined && trials.records.some((entry) => entry.box === box && entry.startedAt === ask.trialStartedAt);
+    // A record of our own NVDA alone outlives the worker's trial, with its start.
+    const trialStands = ask !== undefined && trials.records.filter((entry) => !isOwnNvdaOnly(entry)).some((entry) => entry.box === box && entry.startedAt === ask.trialStartedAt);
     const next = ask ? ended(record, ask, { outcome, reason: reason.trim() }, { trialStands, now: deps.now() }) : null;
     releaseEndLeases(deps.ledger, box);
     return { record: next, answer: { value: { box, outcome } } };

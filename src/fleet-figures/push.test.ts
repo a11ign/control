@@ -146,6 +146,18 @@ test("figures go to the metrics door as remote write and error lines to the log 
   await Promise.all([metrics.close(), logs.close()]);
 });
 
+test("A11-1151: a browser-crashed line ends with its exit code and moment, each said when missing, and no other line does", () => {
+  const crash = (over: Partial<ErrorLine>) => (JSON.parse(logLine(line("a", { kind: "browser-crashed", ...over }))) as { message: string }).message;
+  const head = "error=browser-crashed box=a11y-worker-2 job=none reader=none";
+  assert.equal(crash({ exitCode: "0xc0000005", during: "capture" }), `${head} exit=0xc0000005 during=capture`);
+  assert.equal(crash({ exitCode: null, during: "waiting" }), `${head} exit=none during=waiting`);
+  assert.equal(crash({}), `${head} exit=unknown during=unknown`, "a worker from before the fields");
+  const disk = JSON.parse(logLine(line("a", { kind: "disk-low", exitCode: "0xc0000005", during: "capture" }))) as { message: string };
+  assert.equal(disk.message, "error=disk-low box=a11y-worker-2 job=none reader=none");
+  const frozen = JSON.parse(logLine(line("a", { kind: "edge-frozen" }))) as { message: string };
+  assert.equal(frozen.message, "error=edge-frozen box=a11y-worker-2 job=none reader=none", "A11-1161: a frozen browser did not exit");
+});
+
 test("a closed port, a door that never answers and one that answers 500 each end within the limit, and the lines go once when the door answers", async () => {
   const closed = await door();
   await closed.close();

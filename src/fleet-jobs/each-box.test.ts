@@ -170,7 +170,7 @@ test("the CLI refuses --each-box with --passes, even one, or with --cases, and n
   const submit = async (...args: string[]) => {
     let err = "";
     const code = await main(["capture", "submit", "--boxes", "3", "--label", "A11-1002", ...args], {
-      ...realDeps(), transport: () => ({ file: "echo", args: ['{"id":"fj-20261025T100000Z-000000"}'] }), out: () => {}, err: (text) => { err += text; } });
+      ...realDeps(), askPage: async () => null, transport: () => ({ file: "echo", args: ['{"id":"fj-20261025T100000Z-000000"}'] }), out: () => {}, err: (text) => { err += text; } });
     return { code, err };
   };
   assert.deepEqual(await submit("--each-box", "--passes", "1", "--pages", "https://x.test/a"), { code: 2, err: "--each-box cannot be used with --passes: the boxes are the passes\n" });
@@ -183,7 +183,7 @@ test("the CLI refuses --each-box with --passes, even one, or with --cases, and n
 test("with and without the options, the boxes are chosen with the same arguments, so an option wakes none", async () => {
   const calls: unknown[] = [];
   const resolver = staticResolver(BOXES);
-  const t = harness({ sleep: async () => {}, now: (() => { let now = 0; return () => (now += 60_000); })(),
+  const t = harness({ sleep: async () => {}, now: (() => { let now = 0; return () => (now += 10_000); })(),
     boxes: { ...resolver, choose: async (...args) => { calls.push([args[0], [...args[1]], args[2]]); return resolver.choose(...args); } } });
   const ids: string[] = [];
   for (const over of [{}, { eachBox: true as const, idleBefore: 1, version: IDLE_STORE_VERSION }] as Partial<JobRequest>[]) {

@@ -81,3 +81,45 @@ test("a moved box's second address is in neither a named refusal nor a count's",
     assert.doesNotMatch(choice.refusal, ADDRESS);
   }
 });
+
+test("A11-1114: the inventory gives each box its parked mark, and no address", async () => {
+  const both = () => [...inventory(), { name: "a11y-worker-3", url: "http://127.0.0.1:1" }];
+  assert.deepEqual(await inventoryResolver({ inventory: both }).inventory(), [{ name: "a11y-worker-2", parked }, { name: "a11y-worker-3" }]);
+});
+
+/** `w1` is on and the rest are powered down, as auto-off leaves an idle fleet. Every wake is noted, and `dead` never comes up. */
+function idleFleet({ dead = [], now = () => 0 }: { dead?: string[]; now?: () => number } = {}) {
+  const asked: string[][] = [];
+  const boxes = ["w1", "w2", "w3"].map((name, i) => ({ name, url: `http://10.0.0.${i + 1}:8765` }));
+  const wake = (async (targets) => { asked.push(targets.map((t) => t.name)); return targets.map((t) => ({ ...t, state: dead.includes(t.name) ? "no-answer" : "woken", packets: 1 })); }) as typeof wakeFleet;
+  const dispatch: typeof resolveDispatch = (question, deps) => resolveDispatch(question, { ...deps, readLoad: () => ({ w1: 9, w2: 5, w3: 1 }),
+    probe: async (url) => (url.includes("10.0.0.1:") ? { outcome: "ready" } : { outcome: "no-answer", message: "EHOSTUNREACH" }) });
+  return { asked, resolver: inventoryResolver({ inventory: () => boxes as never, wake, dispatch, now }) };
+}
+
+const namesOf = (choice: Awaited<ReturnType<ReturnType<typeof inventoryResolver>["choose"]>>) => "refusal" in choice ? choice.refusal : choice.chosen.boxes.map((box) => box.name);
+
+test("a count wakes sleeping boxes, the least loaded first, when too few are on", async () => {
+  const { asked, resolver } = idleFleet();
+  assert.deepEqual(namesOf(await resolver.choose({ kind: "count", count: 2 }, new Set())), ["w1", "w3"]);
+  assert.deepEqual(namesOf(await resolver.choose({ kind: "count", count: 2 }, new Set(["w1"]))), ["w3", "w2"], "with every box that is on held by another job");
+  assert.deepEqual(asked, [["w1", "w3"], ["w2", "w3"]]);
+});
+
+test("a count that enough ready boxes meet wakes no other, and `ready` takes what is on", async () => {
+  const { asked, resolver } = idleFleet();
+  assert.deepEqual(namesOf(await resolver.choose({ kind: "count", count: 1 }, new Set())), ["w1"]);
+  assert.deepEqual(namesOf(await resolver.choose({ kind: "ready" }, new Set())), ["w1"]);
+  assert.deepEqual(asked, [["w1"], ["w1"]]);
+});
+
+test("a box that did not come up is left alone for half an hour, and another is woken instead", async () => {
+  let clock = 0;
+  const { asked, resolver } = idleFleet({ dead: ["w3"], now: () => clock });
+  const claimed = new Set(["w1"]);
+  assert.match(String(namesOf(await resolver.choose({ kind: "count", count: 1 }, claimed))), /did not come up when woken, so left out: +w3 /);
+  assert.deepEqual(namesOf(await resolver.choose({ kind: "count", count: 1 }, claimed)), ["w2"]);
+  clock = 30 * 60_000;
+  await resolver.choose({ kind: "count", count: 1 }, claimed);
+  assert.deepEqual(asked, [["w3"], ["w2"], ["w3"]]);
+});

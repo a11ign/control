@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NO_TRIALS, TRIAL_MAX_MS, excuseTrials, withoutTrialDifferences, afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand } from "./fleet-trials.ts";
+import { NO_TRIALS, TRIAL_MAX_MS, excuseTrials, withoutTrialDifferences, afterPutBack, putBackFromText, OWNER_GRACE_MS, TRIALS_PATH, ownershipOf, parseTrials, readTrialsCommand, recordsForDeploy, trialLines, trialStatuses, withTrials, withoutBoxes, writeTrialsCommand, NO_WORKER_TRIAL, isOwnNvdaOnly } from "./fleet-trials.ts";
 import type { OwnerJob, TrialIdle, TrialIdleRead, TrialReading, TrialRecord } from "./fleet-trials.ts";
 
 const HOUR = 3_600_000;
@@ -246,4 +246,23 @@ test("A11-1092: each box's line takes that box's answer, not another of the same
   const lines = trialLines(trialStatuses({ records: [record("w2", ago(HOUR)), record("w3", ago(HOUR))], jobsOf: () => [{ state: "running" }], now: NOW, idle: { boxes: [box("w3", 7), box("w2", 42)] } }), NOW);
   assert.match(lines[0]!, /w2: .*; idle 42 min$/);
   assert.match(lines[1]!, /w3: .*; idle 7 min$/);
+});
+
+const ownOnly = (): TrialRecord => ({ ...record("w2", ago(HOUR)), release: NO_WORKER_TRIAL, code: NO_WORKER_TRIAL, core: NO_WORKER_TRIAL, ownNvda: "a.addon (run 1)" });
+
+test("A11-1094: a record of our NVDA alone is no worker trial: it excuses nothing and refuses nothing", () => {
+  const judged = judge([CODE, NVDA], owners([], ownOnly()));
+  assert.deepEqual([judged.refusals, judged.differences.filter(({ trial }) => trial)], [[], []]);
+  assert.equal(isOwnNvdaOnly({ ...ownOnly(), release: "p@1" }), false);
+  assert.equal(isOwnNvdaOnly(record("w2", ago(HOUR))), false);
+});
+
+test("A11-1094: the advice for an orphaned box names the command for each thing its record holds", () => {
+  const advice = (over: Partial<TrialRecord>) => trialLines([{ ...record("w2", ago(HOUR)), ...over, owned: false, orphaned: true, unownedSince: ago(HOUR), lastSeen: ago(3 * HOUR) }], NOW)[0]!;
+  const own = `pnpm run fleet:own-nvda -- --off --owner=${record("w2", ago(HOUR)).owner} --limit=w2`;
+  assert.ok(advice(ownOnly()).endsWith(`put it back with ${own}`), advice(ownOnly()));
+  // A11-1134: a box with both is put back by one command.
+  const both = own.replace("--off", "--put-back");
+  assert.ok(advice({ ownNvda: "a.addon (run 1)" }).endsWith(`put it back with ${both} --allow-protocol-change`), advice({ ownNvda: "a.addon (run 1)" }));
+  assert.ok(advice({}).endsWith("put it back with pnpm run fleet:deploy"));
 });

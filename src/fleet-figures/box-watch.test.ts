@@ -90,10 +90,51 @@ test("a pause between ticks longer than the gap says nothing of any box", () => 
 });
 
 test("the worker's own sample answer is taken whole: the same file is its fixture (screenreader-worker src/fixtures/recent-errors.json)", () => {
-  const recentErrors = JSON.parse(readFileSync(join(import.meta.dirname, "worker-recent-errors.json"), "utf8")) as { id: string; at: string; kind: string; reader: string }[];
+  const recentErrors = JSON.parse(readFileSync(join(import.meta.dirname, "worker-recent-errors.json"), "utf8")) as { id: string; at: string; kind: string; reader: string; exitCode?: string; during?: string }[];
   const watch = fed([answer(body({ recentErrors }))]);
-  assert.deepEqual(watch.boxes.b!.errors, recentErrors.map(({ id, at, kind, reader }) => ({ id: `box:b:${id}`, at: Date.parse(at), kind, reader })));
+  assert.deepEqual(watch.boxes.b!.errors, recentErrors.map(({ id, at, ...rest }) => ({ id: `box:b:${id}`, at: Date.parse(at), ...rest })));
   assert.deepEqual(recentErrors.map((error) => error.kind), [...BOX_KINDS], "one of each kind a box tells");
+});
+
+test("A11-1151: a crashed browser keeps its exit code and moment in their shapes only, and no other kind does", () => {
+  const taken = (over: object) => {
+    const entry = { id: "1", at: "2026-12-27T10:00:00Z", kind: "browser-crashed", reader: "none", ...over };
+    const [error] = fed([answer(body({ recentErrors: [entry] }))]).boxes.b!.errors;
+    return Object.fromEntries(Object.entries(error!).filter(([name]) => !["id", "at", "reader"].includes(name)));
+  };
+  const crashed = { kind: "browser-crashed" };
+  for (const during of ["capture", "closing", "waiting"]) assert.deepEqual(taken({ exitCode: "0xc0000005", during }), { ...crashed, exitCode: "0xc0000005", during });
+  assert.deepEqual(taken({ exitCode: null, during: "capture" }), { ...crashed, exitCode: null, during: "capture" });
+  assert.deepEqual(taken({}), crashed, "an older worker says neither");
+  for (const exitCode of ["it crashed", "https://secret.example", "0xC0000005", "0xc0000005 https://secret.example", "see 0xc0000005", "0xc000005", 5, ["0xc0000005"]]) {
+    assert.deepEqual(taken({ exitCode, during: "capture" }), { ...crashed, during: "capture" }, String(exitCode));
+  }
+  for (const during of ["https://secret.example", "Capture", "", 1, null]) assert.deepEqual(taken({ exitCode: null, during }), { ...crashed, exitCode: null }, String(during));
+  assert.deepEqual(taken({ kind: "disk-low", exitCode: "0xc0000005", during: "capture" }), { kind: "disk-low" });
+});
+
+test("A11-1161: a frozen browser keeps when it froze on this machine's clock, and no exit code or moment", () => {
+  const asked = { sentAt: T0 - 3_000, receivedAt: T0 };
+  const frozen = { id: "1", at: new Date(T0 + 13_000).toISOString(), kind: "edge-frozen", reader: "own", exitCode: "0xc0000005", during: "waiting" };
+  const answered = { ...body({ recentErrors: [frozen] }), environment: { measuredAt: new Date(T0 + 13_000).toISOString() } };
+  const [error] = fed([answer(answered, { health: healthOf(answered, asked) })]).boxes.b!.errors;
+  assert.deepEqual(error, { id: "box:b:1", at: T0 + 13_000, kind: "edge-frozen", reader: "own", here: { from: T0 - 8_000, to: T0 } });
+});
+
+test("A11-1151: a crash is put on this machine's clock from the box's own time in the answer", () => {
+  const asked = { sentAt: T0 - 3_000, receivedAt: T0 };
+  const crash = { id: "1", at: new Date(T0 + 13_000).toISOString(), kind: "browser-crashed" };
+  const taken = (environment: unknown, when: typeof asked | undefined = asked) =>
+    fed([answer({ ...body({ recentErrors: [crash] }), environment }, { health: healthOf({ ...body({ recentErrors: [crash] }), environment }, when) })]).boxes.b!.errors[0]!.here;
+  // The box wrote its time 13 s ahead, at some moment from 5 s before the question to the answer: it is 13 s to 21 s ahead.
+  assert.deepEqual(taken({ measuredAt: new Date(T0 + 13_000).toISOString() }), { from: T0 - 8_000, to: T0 });
+  for (const environment of [undefined, {}, { measuredAt: 5 }, { measuredAt: "soon" }]) assert.equal(taken(environment), undefined, JSON.stringify(environment));
+  assert.equal(fed([answer({ ...body({ recentErrors: [crash] }), environment: { measuredAt: crash.at } })]).boxes.b!.errors[0]!.here, undefined, "nobody said when it was asked");
+  const disk = { ...crash, kind: "disk-low" };
+  const environment = { measuredAt: crash.at };
+  assert.equal(fed([answer({}, { health: healthOf({ recentErrors: [disk], environment }, asked) })]).boxes.b!.errors[0]!.here, undefined, "only a crash is matched by it");
+  assert.equal(healthOf({ environment }, asked), undefined, "the clock alone is nothing to keep");
+  assert.equal(healthOf({ recentErrors: [], environment }, asked), undefined, "nor is an empty list of errors");
 });
 
 test("A11-1095: a low-memory error names the largest program of a recent sample, and only an image name", () => {

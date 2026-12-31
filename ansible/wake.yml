@@ -111,21 +111,40 @@
         label: "packet {{ item }} -> {{ mac }}"
       when: already_up.status is not defined or already_up.status != 200
 
-    - name: Wait for it to serve /health
-      # A cold boot has to POST, start Windows, auto-log-on, fire the at-logon task and warm NVDA up. The
-      # budget is generous for the same reason every deadline in this project is: a check that gives up
-      # early turns "still coming up" and "did not wake" into the same observation, and here the two have
-      # completely different remedies (wait, versus go and check the firmware).
-      ansible.builtin.uri:
-        url: "http://{{ ansible_host }}:{{ a11y_port }}/health"
-        method: GET
-        status_code: 200
-        timeout: 10
-      register: woke
-      retries: 30
-      delay: 10
-      until: woke.status is defined and woke.status == 200
+    - name: Wait for it, and keep the wake-proof ledger true when it does not come
       when: already_up.status is not defined or already_up.status != 200
+      block:
+        - name: Wait for it to serve /health
+          # A cold boot has to POST, start Windows, auto-log-on, fire the at-logon task and warm NVDA up. The
+          # budget is generous for the same reason every deadline in this project is: a check that gives up
+          # early turns "still coming up" and "did not wake" into the same observation, and here the two have
+          # completely different remedies (wait, versus go and check the firmware).
+          ansible.builtin.uri:
+            url: "http://{{ ansible_host }}:{{ a11y_port }}/health"
+            method: GET
+            status_code: 200
+            timeout: 10
+          register: woke
+          retries: "{{ a11y_wake_retries | default(30) }}"
+          delay: "{{ a11y_wake_delay | default(10) }}"
+          until: woke.status is defined and woke.status == 200
+      rescue:
+        - name: Drop its wake proof, so fleet:status does not go on calling it asleep (A11-1108)
+          # The command takes the ledger's own lock, so two boxes failing together cannot lose each other's drop.
+          ansible.builtin.command:
+            argv:
+              - flock
+              - "{{ playbook_dir }}/../runs/fleet-wake-proof.json.lock"
+              - node
+              - src/fleet-asleep/wake-failed.ts
+              - "{{ playbook_dir }}/../runs/fleet-wake-proof.json"
+              - "{{ inventory_hostname }}"
+            chdir: "{{ playbook_dir }}/.."
+          changed_when: true
+
+        - name: It did not wake
+          ansible.builtin.fail:
+            msg: "{{ inventory_hostname }} did not serve /health after the magic packet"
 
     - name: Report
       ansible.builtin.debug:

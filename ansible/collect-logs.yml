@@ -17,6 +17,9 @@
 #   in the previous file. Taking just the current one collects the log of the healthy session that
 #   replaced the interesting one.
 #
+# - What Windows recorded of an Edge crash (A11-1151): the two event logs' `msedge.exe` entries, as a time, an exception code and the faulting module, and
+#   the names, sizes and times of its report folders. No crash dump is copied: a dump holds page content.
+#
 # `/diagnostics` is deliberately not fetched here: it walks the Edge profile and shells out, so it is
 # expensive exactly when the guest is struggling. Ask for it directly when you want it.
 - name: Collect worker logs
@@ -74,6 +77,67 @@
       loop:
         - { src: 'C:\$WINDOWS.~BT\Sources\Panther\setupact.log', dest: setup-setupact.log }
         - { src: 'C:\$WINDOWS.~BT\Sources\Panther\setuperr.log', dest: setup-setuperr.log }
+
+    - name: Read what Windows recorded of an Edge crash (A11-1151)
+      # Two JSON texts: the events, then the report folders. An event's fields are free text, so a value is written only in the shape asked for, and
+      # nothing else of the event is. `[]` is an answer: Edge has its own crash handler, which can end it before Windows records anything.
+      ansible.windows.win_powershell:
+        error_action: stop
+        script: |
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          try {
+            $events = @(Get-WinEvent -FilterHashtable @{
+                LogName = 'Application'; ProviderName = 'Application Error', 'Windows Error Reporting'; Id = 1000, 1001
+                StartTime = (Get-Date).AddDays(-14) })
+          } catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+            $events = @()
+          }
+          function Keep($value, $shape) { if ("$value" -match $shape) { "$value" } else { $null } }
+          $hex = '^(0x)?[0-9a-f]{1,16}\z'
+          $crashes = @(foreach ($e in $events) {
+            $p = @($e.Properties | ForEach-Object { "$($_.Value)" })
+            $module = $version = $code = $offset = $null
+            if ($e.Id -eq 1000) {
+              $app = $p[0]; $module = $p[3]; $version = $p[4]; $code = $p[6]; $offset = $p[7]
+            } else {
+              # A report's parameters sit in another order for each event name. A hang names no module and no code.
+              $app = $p[5]
+              if ($p[2] -eq 'APPCRASH') { $module = $p[8]; $version = $p[9]; $code = $p[11]; $offset = $p[12] }
+              elseif ($p[2] -like 'BEX*') { $module = $p[8]; $version = $p[9]; $offset = $p[11]; $code = $p[12] }
+            }
+            if ($app -ne 'msedge.exe') { continue }
+            [ordered]@{
+              time = $e.TimeCreated.ToUniversalTime().ToString('o')
+              exceptionCode = Keep $code $hex
+              faultingModule = Keep $module '^[\w.+-]{1,64}\z'
+              moduleVersion = Keep $version '^[0-9.]{1,40}\z'
+              offset = Keep $offset $hex
+            }
+          })
+          $reports = @(foreach ($queue in 'ReportArchive', 'ReportQueue') {
+            $dir = Join-Path $env:ProgramData "Microsoft\Windows\WER\$queue"
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            foreach ($report in Get-ChildItem -LiteralPath $dir -Directory | Where-Object { $_.Name -like '*msedge.exe*' }) {
+              # A report still being written can lose a file between the list and the sum.
+              $bytes = (Get-ChildItem -LiteralPath $report.FullName -File -Recurse -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+              [ordered]@{ queue = $queue; name = $report.Name; bytes = [long]$bytes; time = $report.LastWriteTimeUtc.ToString('o') }
+            }
+          })
+          ConvertTo-Json -InputObject $crashes
+          ConvertTo-Json -InputObject $reports
+      register: edge_crashes
+
+    - name: Keep what Windows recorded with the box's logs
+      ansible.builtin.copy:
+        content: "{{ edge_crashes.output[item.output] }}"
+        dest: "{{ a11y_log_dir }}/{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - { output: 0, dest: edge-crashes.json }
+        - { output: 1, dest: edge-crash-reports.json }
+      delegate_to: localhost
 
     - name: Say where they went
       ansible.builtin.debug:

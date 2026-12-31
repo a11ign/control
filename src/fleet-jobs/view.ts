@@ -9,7 +9,7 @@ import { hadBoxes, unplaced } from "./partial-start.ts";
 import type { Channel, Rate, SelfAgreement } from "./self-agreement.ts";
 import type { Trial } from "./trial.ts";
 import { stampMismatches } from "./manifest.ts";
-import type { Awaiting, CaptureEntry, JobRequest, JobState, JobStateFile } from "./types.ts";
+import type { Awaiting, CaptureEntry, JobRequest, JobState, JobStateFile, Moved } from "./types.ts";
 
 /** `drains`: the service keeps its boxes booked while it stops, so it may be moved with jobs running. A service from before A11-1068 does not say it. */
 export type ServiceBeat = { pid: number; commit: string; startedAt: string; heartbeatAt: string; drains?: boolean };
@@ -45,6 +45,12 @@ export type JobView = {
   eachBox: { boxes: number | null } | null;
   /** The boxes an `--idle-before` job is idling now and until when; null once the idle has ended, and for a job without one. */
   idle: Idling | null;
+  /** Why the job was submitted with `--all-at-once` (its `reason` null for a job from before one was required), or null for a job without it. */
+  allAtOnce: { reason: string | null } | null;
+  /** The job whose boxes this one's pages go to (`--same-box-as`), and its state; null for a job without it. */
+  sameBoxAs: { job: string; state: string } | null;
+  /** The captures of a `--same-box-as` job that are not on the box that read them. */
+  moved: Moved[];
   /** The candidate worker release this job tries on its boxes (A11-673), or null for a job on the manifest's release. */
   trial: Trial | null;
   total: number;
@@ -105,13 +111,13 @@ const boxProgress = (captures: CaptureEntry[]): BoxProgress[] => [...new Set(cap
 });
 
 /** The estimate as `status` states it: nothing once the job has ended, "unknown" before a first capture has, otherwise a time. */
-const estimateText = (ended: boolean, eta: number | null, waiting: number): string => {
+const estimateText = (ended: boolean, eta: number | null, waiting: number, source: string | undefined): string => {
   if (ended) return "ended";
-  if (waiting) return `unknown: ${waitForBox(waiting)}`;
+  if (waiting) return `unknown: ${waitForBox(waiting, source)}`;
   return eta === null ? "unknown until the first capture ends" : new Date(eta).toISOString();
 };
 
-const waitForBox = (captures: number): string => `${captures} ${captures === 1 ? "capture waits" : "captures wait"} for another box`;
+const waitForBox = (captures: number, source: string | undefined): string => `${captures} ${captures === 1 ? "capture waits" : "captures wait"} for ${source === undefined ? "another box" : `the box that reads each in ${source}`}`;
 
 /** The boxes a job has: those it was given and has not dropped. */
 const holdingOf = (request: JobRequest, state: JobStateFile | null): JobView["holding"] => ({
@@ -153,30 +159,39 @@ function tallyOf(request: JobRequest, captures: CaptureEntry[]): Pick<JobView, "
 }
 
 /** When the job should end, and how many of its captures wait for a box: an end that leaves those out would read as the job's, so none is said. */
-function endOf(over: boolean, captures: CaptureEntry[], now: number): Pick<JobView, "unplaced" | "estimatedFinish" | "estimate"> {
+function endOf(over: boolean, captures: CaptureEntry[], now: number, source?: string): Pick<JobView, "unplaced" | "estimatedFinish" | "estimate"> {
   const waiting = over ? 0 : unplaced(captures).length;
   const eta = over || waiting ? null : estimateFinish(captures, now);
-  return { unplaced: waiting, estimatedFinish: isoOrNull(eta), estimate: estimateText(over, eta, waiting) };
+  return { unplaced: waiting, estimatedFinish: isoOrNull(eta), estimate: estimateText(over, eta, waiting, source) };
 }
 
+/** What the view says of `--all-at-once` and `--same-box-as`. */
+const pairingOf = (request: JobRequest, state: JobStateFile | null, sourceState: string = "unknown"): Pick<JobView, "allAtOnce" | "sameBoxAs" | "moved"> => ({
+  allAtOnce: request.allAtOnce ? { reason: request.allAtOnceReason ?? null } : null,
+  sameBoxAs: request.sameBoxAs === undefined ? null : { job: request.sameBoxAs, state: sourceState },
+  moved: state?.moved ?? [],
+});
+
 /** One job as `status` shows it. PURE given what the store held. */
-export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null, selfAgreement }: {
+export function viewJob({ request, state, cancelled, beat, now, storeDir = STORE_DIR, queue = null, selfAgreement, sourceState }: {
   request: JobRequest; state: JobStateFile | null; cancelled: boolean; beat: ServiceBeat | null; now: number; storeDir?: string; queue?: QueueView | null;
   selfAgreement?: { selfAgreement: SelfAgreement | null; selfAgreementReason?: string } | null;
+  /** The state of the job named by `--same-box-as`. */
+  sourceState?: string;
 }): JobView {
   const { state: jobState, reason, captures, dropped, startedAt, finishedAt } = state ?? NOT_STARTED;
   return {
     id: request.id, label: request.label, state: jobState, reason: reasonOf(reason, jobState, cancelled),
     submittedAt: request.submittedAt, startedAt, finishedAt: finishedAt ?? null,
     pages: request.pages.length, passes: request.passes, cases: request.cases?.length ?? null, kind: isFactsJob(request) ? "facts" : null, recaptureOf: request.recaptureOf ?? null, trial: request.trial ?? null,
-    eachBox: eachBoxOf(request, captures), idle: idlingOf(state, now),
+    eachBox: eachBoxOf(request, captures), idle: idlingOf(state, now), ...pairingOf(request, state, sourceState),
     ...tallyOf(request, captures),
     boxes: boxProgress(captures),
     holding: holdingOf(request, state), awaiting: state?.awaiting ?? null,
     failedCaptures: failedCapturesOf(captures),
     dropped,
     stampMismatches: state ? stampMismatches(state) : [],
-    ...endOf(isTerminal(jobState), captures, now),
+    ...endOf(isTerminal(jobState), captures, now, request.sameBoxAs),
     queue: jobState === "queued" && !cancelled ? queue : null,
     results: { location: resultsLocation(request.id, storeDir), fetch: `fleet job fetch ${request.id} --to <dir>` },
     service: serviceOf(beat, now),
@@ -204,9 +219,9 @@ export function waitsFor(awaiting: Awaiting | null | undefined): string | null {
   return `${what}${awaiting.heldBy.length ? `, held by ${awaiting.heldBy.join(", ")}` : ""}`;
 }
 
-function awaitingLines(view: Pick<JobView, "awaiting" | "unplaced">): string[] {
+function awaitingLines(view: Pick<JobView, "awaiting" | "unplaced" | "sameBoxAs">): string[] {
   const waits = waitsFor(view.awaiting);
-  return [...(waits ? [`waits for: ${waits}`] : []), ...(view.unplaced ? [waitForBox(view.unplaced)] : [])];
+  return [...(waits ? [`waits for: ${waits}`] : []), ...(view.unplaced ? [waitForBox(view.unplaced, view.sameBoxAs?.job)] : [])];
 }
 
 const boxesWord = (count: number): string => count === 1 ? "box" : "boxes";
@@ -217,15 +232,36 @@ export function standingLine(view: JobView): string {
   if (view.state === "running") {
     const on = holding.of === null ? `${holding.on} ${boxesWord(holding.on)}` : `${holding.on} of ${holding.of} ${boxesWord(holding.of)}`;
     const waits = waitsFor(view.awaiting);
-    return `running on ${on}${waits ? `; waits for ${waits}` : ""}`;
+    return `running on ${on}${waits ? `; waits for ${waits}` : ""}${view.sameBoxAs ? `; same box as ${sameBoxWords(view.sameBoxAs)}` : ""}`;
   }
   if (view.state !== "queued") return `${view.state}${view.reason ? `: ${view.reason}` : ""}`;
-  const queue = view.queue;
+  return queuedLine(view);
+}
+
+/** What `standingLine` says of a queued job. */
+function queuedLine(view: JobView): string {
+  const { holding, queue } = view;
   const on = holding.of === null ? "0 boxes" : `0 of ${holding.of} ${boxesWord(holding.of)}`;
   const place = queue?.place ? `, place ${queue.place} of ${queue.of}` : "";
   const held = queue?.heldBoxes?.length ? queue.heldBoxes.join(", ") : holding.of === null ? "boxes" : "its boxes";
-  const waits = queue?.waitingOn.length ? `waits for ${held}, held by ${queue.waitingOn.join(", ")}` : "its boxes are being woken and checked";
-  return `queued on ${on}${place}; ${waits}`;
+  const idle = view.sameBoxAs ? `waits for ${sameBoxWords(view.sameBoxAs)}` : "its boxes are being woken and checked";
+  const waits = queue?.waitingOn.length ? `waits for ${held}, held by ${queue.waitingOn.join(", ")}` : idle;
+  const paired = view.sameBoxAs && queue?.waitingOn.length ? `; same box as ${sameBoxWords(view.sameBoxAs)}` : "";
+  return `queued on ${on}${place}; ${waits}${paired}`;
+}
+
+const sameBoxWords = ({ job, state }: NonNullable<JobView["sameBoxAs"]>): string => `${job} (${state})`;
+
+const movedLine = ({ page, pass, from, to, reason }: Moved): string =>
+  `not on the same box: ${page} pass ${pass} was read by ${from ?? "no box"}, goes to ${to} (${reason})`;
+
+/** The lines for `--all-at-once` and `--same-box-as`. A view from an older service has neither. */
+function pairingLines(view: JobView): string[] {
+  return [
+    ...(view.allAtOnce ? [`all at once: ${view.allAtOnce.reason ?? "no reason was given"}`] : []),
+    ...(view.sameBoxAs ? [`same box as: ${sameBoxWords(view.sameBoxAs)}`] : []),
+    ...(view.moved ?? []).map(movedLine),
+  ];
 }
 
 /** What a job's entries are called: a facts job reads boxes, the others capture pages. */
@@ -276,6 +312,7 @@ export function renderView(view: JobView): string[] {
   const lines = [
     `${view.id}  ${view.state}${view.reason ? ` (${view.reason})` : ""}  label ${view.label}`,
     ...queueLines(view.queue),
+    ...pairingLines(view),
     ...(view.idle ? [idlingLine(view.idle)] : []),
     `${entryNoun(view)}: ${view.done} of ${view.total} done${view.failed ? `, ${view.failed} failed` : ""}${view.skipped ? `, ${view.skipped} skipped` : ""}, ${view.remaining} left  (${shapeOf(view)})`,
     ...(view.recaptureOf ? [`re-capture of: ${view.recaptureOf}`] : []),

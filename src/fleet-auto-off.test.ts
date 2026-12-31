@@ -72,6 +72,14 @@ test("probeIdle: busy:false is `idle` -- the positive control for the whole poll
   assert.deepEqual(await probeIdle("http://x", { request }), { outcome: "idle" });
 });
 
+test("probeIdle: the box's clock is told from when `/health` was asked and when it answered (A11-1151)", async () => {
+  const json = { busy: false, environment: { measuredAt: "2026-12-30T12:00:13.000Z" }, recentErrors: [{ id: "1" }] };
+  const request = async () => ({ status: 200, ok: true, text: "", json });
+  const times = [Date.parse("2026-12-30T11:59:57.000Z"), Date.parse("2026-12-30T12:00:00.000Z")];
+  const probe = await probeIdle("http://x", { request, now: () => times.shift()! });
+  assert.deepEqual(probe.outcome === "no-answer" ? null : probe.health?.clockAhead, { least: 13_000, most: 21_000 });
+});
+
 test("probeIdle: a silent probe (timeout/refused/unreachable) is `no-answer`, never `busy` or `idle`", async () => {
   const request = async () => { const e = new Error("Request to http://x/health timed out after 12000 ms");
     (e as NodeJS.ErrnoException).code = "ETIMEDOUT"; throw e; };
@@ -1738,4 +1746,65 @@ test("A11-1094 readPlaysInFlight: a box deploy's own unit is a play, beside the 
     stdout: JSON.stringify([{ unit: "a11y-fleet-deploy-lz3k-41.service", active: "active", sub }]) })) as never }).reading;
   assert.equal(says("running"), "running");
   assert.equal(says("exited"), "none");
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// A11-1118: a box is leased or stamped from the start of its shutdown on.
+// ---------------------------------------------------------------------------------------------------------
+
+const TWO = [...WORKERS, { name: "a11y-worker-3", host: "192.0.2.13", mac: "aa:bb:cc:dd:ee:00" }];
+
+/** One `--apply` tick over two idle, proven boxes and a real state file; `stampedAt` reads that file back. */
+async function twoBoxTick(statuses: number[], write?: (path: string, data: string) => void) {
+  const t = ledgerAtNow();
+  const dir = mkdtempSync(join(tmpdir(), "auto-off-stamps-"));
+  const statePath = join(dir, "state.json");
+  writeFileSync(statePath, JSON.stringify({ idleSince: { "a11y-worker-2": 0, "a11y-worker-3": 0 }, shutdownRequestedAt: {} }));
+  const stampedAt = () => Object.keys(readState(statePath).shutdownRequestedAt);
+  const atDispatch: string[][] = [];
+  const atRelease: string[][] = [];
+  const booking = { signals: t.booking.signals, shutdown: (box: string) => {
+    const lease = t.booking.shutdown(box);
+    return lease.held ? { ...lease, release: () => { atRelease.push(stampedAt()); lease.release(); } } : lease;
+  } };
+  try {
+    await tick({ workers: TWO, probe: async () => ({ outcome: "idle" }), now: () => IDLE_THRESHOLD_MS, statePath, booking, write: write as never, apply: true, checkout: PROCEED,
+      proofTransport: ledgerSays(JSON.stringify({ provenAt: { "a11y-worker-2": 0, "a11y-worker-3": 0 } })), capturesPath: join(dir, "captures.json"),
+      dispatch: () => { atDispatch.push(stampedAt()); return { status: statuses[atDispatch.length - 1]!, log: "" }; } });
+    return { atDispatch, atRelease, after: stampedAt() };
+  } finally { rmSync(dir, { recursive: true, force: true }); t.done(); }
+}
+
+test("A11-1118 each box's stamp is in the state file when its lease is let go, so before the next box is switched off", async () => {
+  const { atDispatch, atRelease, after } = await twoBoxTick([0, 0]);
+  assert.deepEqual(atDispatch, [[], ["a11y-worker-2"]]);
+  assert.deepEqual(atRelease, [["a11y-worker-2"], ["a11y-worker-2", "a11y-worker-3"]]);
+  assert.deepEqual(after, ["a11y-worker-2", "a11y-worker-3"]);
+});
+
+test("A11-1118 a failed dispatch writes no stamp", async () => {
+  const { atRelease, after } = await twoBoxTick([1, 0]);
+  assert.deepEqual(atRelease, [[], ["a11y-worker-3"]]);
+  assert.deepEqual(after, ["a11y-worker-3"]);
+});
+
+test("A11-1118 a stamp that cannot be written stops no other shutdown, and the tick's last write still fails it", async () => {
+  const written: string[] = [];
+  const full = (_path: string, data: string) => { written.push(data); if (data.includes("a11y-worker-2\": " + IDLE_THRESHOLD_MS)) throw new Error("no space left"); };
+  await assert.rejects(twoBoxTick([0, 0], full), /no space left/);
+  const last = JSON.parse(written.at(-1)!) as { shutdownRequestedAt: object };
+  assert.deepEqual(Object.keys(last.shutdownRequestedAt), ["a11y-worker-2", "a11y-worker-3"], "the second box was switched off all the same");
+});
+
+test("A11-1118 the state file is renamed into place, so a reader never catches half of it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auto-off-whole-"));
+  const statePath = join(dir, "state.json");
+  const held = join(dir, "held-open");
+  writeFileSync(statePath, "the earlier record");
+  linkSync(statePath, held);
+  writeState(statePath, { idleSince: {}, shutdownRequestedAt: { "a11y-worker-2": 1 } });
+  assert.equal(readFileSync(held, "utf8"), "the earlier record", "the earlier file was replaced, not written over");
+  assert.deepEqual(readState(statePath).shutdownRequestedAt, { "a11y-worker-2": 1 });
+  assert.deepEqual(readdirSync(dir).sort(), ["held-open", "state.json"], "and no part file is left");
+  rmSync(dir, { recursive: true, force: true });
 });

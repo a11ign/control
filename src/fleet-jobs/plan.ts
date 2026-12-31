@@ -33,7 +33,8 @@ export function planEachBox(pages: string[], boxes: string[]): CaptureEntry[] {
 }
 
 /** Whether a capture is never handed to another box on its own: a case is held with its group, and an each-box capture is that box's proof. */
-export const staysOnItsBox = (request: Pick<JobRequest, "cases" | "eachBox">): boolean => request.cases !== undefined || request.eachBox === true;
+export const staysOnItsBox = (request: Pick<JobRequest, "cases" | "eachBox" | "sameBoxAs">): boolean =>
+  request.cases !== undefined || request.eachBox === true || request.sameBoxAs !== undefined;
 
 /**
  * Give a dropped box's unfinished captures to the boxes that are left. A capture goes to the box with the fewest unfinished captures that holds no

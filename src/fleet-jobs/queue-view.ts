@@ -58,7 +58,16 @@ export type QueueDeps = { ledger: LeaseLedger; store: JobStore; now: number; fle
 export function estimateFor(deps: QueueDeps, waiterId: string): Estimate {
   const read = deps.ledger.live();
   if (!read.ok) return { estimatedStart: null, reason: read.reason };
-  return estimateStart({ ledger: read.ledger, now: deps.now, waiterId, fleet: deps.fleet, durationOf: durationOf(deps.store, meanCaptureMs(deps.store)) });
+  const estimate = estimateStart({ ledger: read.ledger, now: deps.now, waiterId, fleet: deps.fleet, durationOf: durationOf(deps.store, meanCaptureMs(deps.store)) });
+  const source = namesNoBoxFor(read.ledger.queue.find((w) => w.id === waiterId), deps.store);
+  return source === null ? estimate : { estimatedStart: null, reason: `which boxes it takes is decided by ${source}, which has not said yet` };
+}
+
+/** The job a `--same-box-as` waiter waits on to learn any box of its own, or null. */
+function namesNoBoxFor(waiter: Waiter | undefined, store: JobStore): string | null {
+  if (!waiter || !("named" in waiter.want) || waiter.want.named.length) return null;
+  const request = store.readRequest(waiter.id);
+  return request?.ok ? request.value.sameBoxAs ?? null : null;
 }
 
 /** A queued job's standing: its place, the estimated start, and who it waits on. `null` when the job is not in the queue. */
@@ -68,7 +77,7 @@ export function queueViewOf(deps: QueueDeps, jobId: string): QueueView | null {
   const place = placeOf(read.ledger, jobId);
   if (!place) return null;
   const estimate = estimateFor(deps, jobId);
-  const { excluded, waitingOn } = availability(read.ledger, jobId);
+  const { excluded, waitingOn } = availability(read.ledger, jobId, deps.fleet);
   const want = read.ledger.queue.find((w) => w.id === jobId)!.want;
   return {
     heldBoxes: "named" in want ? want.named.filter((box) => excluded[box]) : [],

@@ -30,7 +30,9 @@ export const npmView: View = (spec) => {
   return { integrity };
 };
 
-export type ReleaseDeps = { view?: View; pack?: Pack; extract?: Extract; read?: (path: string) => Uint8Array; pins?: DeployPins; codeOf?: (dir: string) => Promise<string> };
+export type ReleaseDeps = { view?: View; pack?: Pack; extract?: Extract; read?: (path: string) => Uint8Array; pins?: DeployPins; codeOf?: (dir: string) => Promise<string>;
+  /** Read from the same unpacked release, before it is removed again (A11-1160: the fields it takes). */
+  alsoRead?: (dir: string) => Promise<void> };
 
 /** The code a release answers, from its own `dist/code-version.mjs` called with no directory (it returns the version its build stamped). */
 export const releaseCode = async (dir: string): Promise<string> => String((await import(pathToFileURL(join(dir, "dist", "code-version.mjs")).href)).codeVersion());
@@ -62,6 +64,7 @@ export async function trialOfRelease(version: string, deps: ReleaseDeps = {}): P
   try {
     const staged = stagePublished({ pins: { layers: { [TRIAL_LAYER]: candidate.pins.layers[TRIAL_LAYER]! } }, into, pack: deps.pack, extract: deps.extract, read: deps.read });
     if ("refusal" in staged) return staged;
+    await deps.alsoRead?.(staged.dirs[TRIAL_LAYER]!);
     return await trialFromStaged({ version, pkg: candidate.package, dir: staged.dirs[TRIAL_LAYER]!, codeOf: deps.codeOf });
   } finally { rmSync(into, { recursive: true, force: true }); }
 }

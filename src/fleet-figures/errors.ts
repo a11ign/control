@@ -3,14 +3,18 @@
  * twice is one line: the sender remembers the ids. A line holds closed words, a box name and a job ID, and never a message.
  */
 import { readerOf } from "./figures.ts";
+import { shuttingDown } from "./leased.ts";
+import { sweptSilentSince } from "./silence.ts";
+import type { BoxError, Window } from "./box-watch.ts";
 import type { Inputs, Job } from "./inputs.ts";
-import type { LineReader } from "./kinds.ts";
+import type { BrowserExit, LineReader } from "./kinds.ts";
+import { endsACapturesBrowser } from "./kinds.ts";
 import { isFactsJob, isTerminal } from "../fleet-jobs/types.ts";
 import type { CaptureEntry } from "../fleet-jobs/types.ts";
 import { JOB_ID } from "../fleet-jobs/store.ts";
 
-/** `process` and `processMb` are optional because the control machine and the sender can be on different commits. */
-export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader; process?: string; processMb?: number };
+/** `process`, `processMb` and `BrowserExit`'s two are optional because the control machine and the sender can be on different commits. */
+export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader; process?: string; processMb?: number } & BrowserExit;
 
 /** A job's next capture is sent within this of the one before, so memory seen low in between still belongs to the job. */
 const CAPTURE_GAP_MS = 60_000;
@@ -33,12 +37,16 @@ function failureKind(inputs: Inputs, job: string, entry: CaptureEntry): string {
   return CLIENT_DEADLINE.test(entry.error ?? "") ? "capture-timed-out" : "capture-no-answer";
 }
 
-/** A capture that was sent and failed. One never sent is its box's leaving, which has its own line. */
+/**
+ * A capture that was sent and failed. One never sent is its box's leaving, which has its own line. One that failed as `edge-frozen` has no line here: the box
+ * tells each freeze itself (`recentErrors`), also the one its own retry absorbed (A11-1161).
+ */
 function failedCaptures(inputs: Inputs, { id, request, state }: Job, since: number): ErrorLine[] {
   return state!.captures.flatMap((entry) => {
     const at = Date.parse(entry.finishedAt ?? "");
     if (entry.status !== "failed" || !entry.startedAt || !(at >= since)) return [];
-    return [{ id: `${id}:${entry.file}:${at}`, at, box: entry.box, kind: failureKind(inputs, id, entry), job: id, reader: readerOf(request, entry) }];
+    const kind = failureKind(inputs, id, entry);
+    return kind === "edge-frozen" ? [] : [{ id: `${id}:${entry.file}:${at}`, at, box: entry.box, kind, job: id, reader: readerOf(request, entry) }];
   });
 }
 
@@ -100,13 +108,38 @@ function bouncedRuns(entry: CaptureEntry, at: number): Run[] {
 const runsOf = (job: Job, entry: CaptureEntry, at: number): Run[] =>
   [{ box: entry.box, startedAt: Date.parse(entry.startedAt ?? ""), endedAt: endOf(job, entry) }, ...bouncedRuns(entry, at)];
 
+type Named = { job: string; reader: LineReader };
+type Near = Named & { startedAt: number; endedAt: number };
+
+/** The captures on `box` that were under way at some time of `window`, or had ended at most `gap` before it. */
+function capturesNear(jobs: Job[], box: string, { from, to }: Window, gap: number): Near[] {
+  return jobs.flatMap((job) => (!job.state || isFactsJob(job.request) || !JOB_ID.test(job.id) ? [] : job.state.captures.flatMap((entry) => runsOf(job, entry, to)
+    .filter((run) => run.box === box && run.startedAt <= to && run.endedAt >= from - gap)
+    .map(({ startedAt, endedAt }) => ({ job: job.id, reader: readerOf(job.request, entry), startedAt, endedAt })))));
+}
+
 /** The job and reader of the capture on `box` at `at`: the one under way, else the last one that ended just before. Null when there is neither. */
-function captureAt(jobs: Job[], box: string, at: number): { job: string; reader: LineReader } | null {
-  const near = jobs.flatMap((job) => (!job.state || isFactsJob(job.request) || !JOB_ID.test(job.id) ? [] : job.state.captures.flatMap((entry) => runsOf(job, entry, at)
-    .filter((run) => run.box === box && run.startedAt <= at && run.endedAt >= at - CAPTURE_GAP_MS)
-    .map((run) => ({ job: job.id, reader: readerOf(job.request, entry), startedAt: run.startedAt, sinceEnd: Math.max(0, at - run.endedAt) })))));
-  const [best] = near.sort((a, b) => a.sinceEnd - b.sinceEnd || b.startedAt - a.startedAt);
+function captureAt(jobs: Job[], box: string, at: number): Named | null {
+  const sinceEnd = (capture: Near) => Math.max(0, at - capture.endedAt);
+  const [best] = capturesNear(jobs, box, { from: at, to: at }, CAPTURE_GAP_MS).sort((a, b) => sinceEnd(a) - sinceEnd(b) || b.startedAt - a.startedAt);
   return best ? { job: best.job, reader: best.reader } : null;
+}
+
+/**
+ * The job and reader of a crashed or frozen browser's capture, or null when they cannot be told: the box's clock is not this one's, so it is only known to lie
+ * in `here`, and two different answers in it name neither. A `waiting` browser was no capture's. One lost while closing may outlast its capture.
+ */
+function endedBrowserCapture(jobs: Job[], box: string, { during, here }: BoxError): Named | null {
+  if (during === "waiting" || !here) return null;
+  const couldBe = capturesNear(jobs, box, here, during === "closing" ? CAPTURE_GAP_MS : 0);
+  const [first, ...others] = couldBe.map(({ job, reader }) => ({ job, reader }));
+  return first && others.every(({ job, reader }) => job === first.job && reader === first.reader) ? first : null;
+}
+
+/** The job and reader a box's own error is given. A job leads to the page on the control plane, and no line holds a page address. */
+function captureOf(jobs: Job[], box: string, error: BoxError): Named | null {
+  if (error.kind === "memory-low") return captureAt(jobs, box, error.at);
+  return endsACapturesBrowser(error.kind) ? endedBrowserCapture(jobs, box, error) : null;
 }
 
 /**
@@ -116,22 +149,27 @@ function captureAt(jobs: Job[], box: string, at: number): { job: string; reader:
 function watchErrors({ watch, inventory, jobs }: Inputs, floor: number): ErrorLine[] {
   const parked = new Set((inventory ?? []).filter((box) => box.parked).map((box) => box.name));
   return Object.entries(watch?.boxes ?? {}).flatMap(([box, record]) => record.errors.filter((e) => e.at >= floor && !(e.kind === "box-unreachable" && parked.has(box)))
-    .map(({ id, at, kind, reader, process: program, processMb }) => {
-      const line = ofNoJob({ id, at, box, kind, ...(program === undefined ? {} : { process: program, processMb }) }, reader);
-      return kind === "memory-low" ? { ...line, ...captureAt(jobs ?? [], box, at) } : line;
+    .map((error) => {
+      const { reader, ...told } = error;
+      // `here` is for finding the capture, and is no part of a line.
+      delete told.here;
+      return { ...ofNoJob({ ...told, box }, reader), ...captureOf(jobs ?? [], box, error) };
     }));
 }
 
 /**
- * A box the sweep woke and got no answer from, told only where the watch cannot tell it: a box the power-off switched off, or one the watch has no
- * record of. A box the watch counts is its to say, so one outage is one line. A parked box is off on purpose.
+ * A box the sweep found silent (`sweptSilentSince`), told only where the watch cannot tell it: a box the power-off switched off, or one the watch has no
+ * record of. A box the watch counts is its to say, so one outage is one line. A parked box is off on purpose, and so is one the power-off is switching
+ * off now: its stamp is not written yet.
  */
-function sweepErrors({ sweep, watch, inventory, offBoxes }: Inputs, floor: number): ErrorLine[] {
+function sweepErrors(inputs: Inputs, floor: number): ErrorLine[] {
+  const { sweep, watch, inventory, offBoxes, ledger } = inputs;
   const theWatchs = (box: string): boolean => Boolean(watch?.boxes[box]) && !offBoxes?.includes(box);
   const expected = new Set((inventory ?? []).filter((box) => !box.parked).map((box) => box.name));
-  return Object.entries(sweep?.boxes ?? {}).flatMap(([box, { unreachableSince }]) => {
-    const at = Date.parse(unreachableSince ?? "");
-    return at >= floor && expected.has(box) && !theWatchs(box) && !watch?.boxes[box]?.silentSaid ? [ofNoJob({ id: `sweep:${box}:${at}`, at, box, kind: "box-unreachable" })] : [];
+  return Object.keys(sweep?.boxes ?? {}).flatMap((box) => {
+    const at = sweptSilentSince(box, inputs);
+    const toTell = at !== null && at >= floor && expected.has(box) && !theWatchs(box) && !watch?.boxes[box]?.silentSaid && !(ledger && shuttingDown(ledger, box));
+    return toTell ? [ofNoJob({ id: `sweep:${box}:${at}`, at, box, kind: "box-unreachable" })] : [];
   });
 }
 

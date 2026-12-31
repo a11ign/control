@@ -9,11 +9,13 @@ import { join } from "node:path";
 import { remote } from "../fleet-jobs/remote.ts";
 import { HEARTBEAT_STALE_MS } from "../fleet-jobs/view.ts";
 import { DEFAULT_STATE_PATH } from "../fleet-auto-off.ts";
+import { DEFAULT_PROOF_PATH } from "../fleet-wake.ts";
+import { AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE } from "../fleet-asleep/records.ts";
 import { SINCE_RECORD_PATH } from "../fleet-since.ts";
 import { SERVICE_STALE_MS } from "./figures.ts";
 import type { Sample } from "./figures.ts";
 import type { ErrorLine } from "./errors.ts";
-import { AUTO_OFF_STATE, SINCE_RECORD, WATCH_STALE_MS, readInputs, readPlayFailures } from "./read.ts";
+import { SINCE_RECORD, WATCH_STALE_MS, readInputs, readPlayFailures } from "./read.ts";
 import type { ReadOptions } from "./read.ts";
 import { fleet, jobId, MINUTE, PRIVATE } from "./fleet.fixture.ts";
 
@@ -66,7 +68,7 @@ test("each box is in one state, the first that applies, and every state of every
   const f = known();
   const samples = figures(f);
   assert.deepEqual(states(samples), { cap: "capturing", held: "held", freeze: "held", shared: "idle", parked: "off_on_purpose", gone: "unreachable", off: "idle", swept: "unreachable", idle: "idle" });
-  assert.equal(lines(samples, "box_state").length, BOXES.length * 5);
+  assert.equal(lines(samples, "box_state").length, BOXES.length * 6);
 });
 
 test("capturing plus held is the capture and maintain boxes of `fleet lease list`", () => {
@@ -185,6 +187,22 @@ test("errors are never asked for further back than seven days, and an unreadable
   assert.equal(remote(["errors"], { store: f.store }).code, 2);
 });
 
+test("a failure of a deploy of named boxes counts, and one of a play that updates nothing does not", () => {
+  const failed = (unit?: string) => JSON.stringify({ MESSAGE: "a : ok=3 changed=0 unreachable=0 failed=1 skipped=1", _SYSTEMD_UNIT: unit, __REALTIME_TIMESTAMP: "5000000" });
+  const updates = ["a11y-fleet-deploy.service", "a11y-fleet-deploy-my9cx8en-886363.service", "a11y-fleet-patch.service", "a11y-fleet-provision-role.service"];
+  const others = ["a11y-fleet-freeze-daily.service", "a11y-fleet-deployed.service", "a11y-fleet-patch-notes.service", undefined];
+  const stdout = [...updates, ...others].map(failed).join("\n");
+  assert.deepEqual(readPlayFailures(1000, () => ({ status: 0, stdout, stderr: "" }))?.map(({ unit }) => unit), updates);
+});
+
+test("the journal is asked for the plays' program, never for units by a pattern, which reads every unit name it holds", () => {
+  const asked: string[] = [];
+  readPlayFailures(1000, (file, args) => { asked.push(file, ...args); return { status: 0, stdout: "", stderr: "" }; });
+  assert.ok(asked.includes("SYSLOG_IDENTIFIER=ansible-playbook"));
+  assert.deepEqual(asked.filter((word) => word === "-u" || word.includes("*")), []);
+  assert.equal(asked[asked.indexOf("--since") + 1], "@1");
+});
+
 test("an update play's failures are the recap lines that count one, and a journal that cannot be read is null", () => {
   const entry = (MESSAGE: string) => JSON.stringify({ MESSAGE, _SYSTEMD_UNIT: "a11y-fleet-patch.service", __REALTIME_TIMESTAMP: "5000000" });
   const recap = (box: string, unreachable: number, failed: number) => `${box}              : ok=3    changed=0    unreachable=${unreachable}    failed=${failed}    skipped=1`;
@@ -197,7 +215,8 @@ test("an update play's failures are the recap lines that count one, and a journa
 });
 
 test("the paths the reader spells are the ones their writers use", () => {
-  assert.equal(AUTO_OFF_STATE, DEFAULT_STATE_PATH);
+  assert.equal(AUTO_OFF_STATE_FILE, DEFAULT_STATE_PATH);
+  assert.ok(DEFAULT_PROOF_PATH.endsWith(`/${WAKE_PROOF_FILE}`));
   assert.equal(SINCE_RECORD, SINCE_RECORD_PATH);
 });
 
@@ -205,7 +224,7 @@ test("one outage is one line: the sweep tells a box only when the watch cannot, 
   const f = known();
   const { iso, now } = f;
   const silence = { id: "box:parked:box-unreachable:1", at: now - MINUTE, kind: "box-unreachable", reader: "none" };
-  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: { swept: quiet(now, 0), off: quiet(now, 0), parked: quiet(now, 0, { errors: [silence] }) } });
+  f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: { swept: quiet(now, 0), off: quiet(now, 40 * MINUTE, { quietSince: now }), parked: quiet(now, 0, { errors: [silence] }) } });
   f.json(f.sinceRecord, { version: 1, sweptAt: iso(30 * MINUTE), boxes: { swept: { unreachableSince: iso(35 * MINUTE) }, off: { unreachableSince: iso(35 * MINUTE) } } });
   const plays = () => [{ unit: "a11y-fleet-patch.service", box: "localhost", at: now - MINUTE }];
   assert.deepEqual(errors(f, { plays }).errors.filter((e) => e.job === "none").map((e) => `${e.kind} ${e.box}`), ["box-unreachable off"]);
@@ -308,6 +327,77 @@ test("A11-1095: the program goes with a low-memory line, and other errors get no
   f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [lowAt(MINUTE, f.now, { process: "msedge.exe", processMb: 1345 }), restarted] }) } });
   const told = errors(f).errors.filter((e) => e.box === "idle").map(({ kind, job, process, processMb }) => [kind, job === "none", process, processMb]);
   assert.deepEqual(told.sort(), [["memory-low", false, "msedge.exe", 1345], ["reader-restarted", true, undefined, undefined]]);
+});
+
+type Captures = Parameters<ReturnType<typeof known>["job"]>[1]["captures"];
+type Crash = { kind?: "browser-crashed" | "edge-frozen"; during?: string; here?: { from: number; to: number }; reader?: string };
+
+/** The one crash line of `idle`, with these jobs on it, each by its number. `here` is when the crash was, on the control machine's clock. */
+function crashLine(jobs: Record<number, Captures>, { reader = "none", kind = "browser-crashed", ...crash }: Crash) {
+  const f = known(NOW);
+  for (const [n, captures] of Object.entries(jobs)) f.job(Number(n), { captures });
+  const error = { id: "box:idle:1", at: f.now - 5 * MINUTE, kind, reader, ...crash };
+  f.runs("fleet-box-watch.json", { version: 1, at: f.now, boxes: { idle: quiet(f.now, 0, { errors: [error] }) } });
+  const [line] = errors(f).errors.filter((e) => e.kind === kind);
+  assert.ok(!("here" in line!), "the window is no part of a line");
+  return `${line!.job === "none" ? "none" : line!.job.slice(-1)} ${line!.reader}`;
+}
+
+/** A window of the control machine's clock, from and to so long ago. */
+const between = (fromAgo: number, toAgo: number) => ({ from: NOW - fromAgo, to: NOW - toAgo });
+const ran = (startedAgo: number, endedAgo?: number, box = "idle") => ({ box, startedAt: new Date(NOW - startedAgo).toISOString(),
+  ...(endedAgo === undefined ? { status: "dispatched" as const } : { status: "done" as const, finishedAt: new Date(NOW - endedAgo).toISOString() }) });
+const SECOND = 1000;
+
+test("A11-1151: a crashed browser's line names the job and reader of the one capture that could have held it", () => {
+  const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { during: "capture", here }), "8 guidepup");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { here }), "8 guidepup", "a worker too old to say when");
+  assert.equal(crashLine({ 8: [ran(3 * MINUTE + 4 * SECOND)] }, { during: "capture", here }), "8 guidepup", "started inside the window");
+  assert.equal(crashLine({ 8: [ran(3 * MINUTE)] }, { during: "capture", here }), "8 guidepup", "started at its end");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 8 * SECOND)] }, { during: "capture", here }), "8 guidepup", "ended at its start");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE, undefined, "cap")] }, { during: "capture", here }), "none none", "on another box");
+});
+
+test("A11-1161: a frozen browser's line names the job and reader of the one capture that could have held it, or no job where two could", () => {
+  const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { kind: "edge-frozen", here }), "8 guidepup");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 4 * SECOND)], 9: [ran(3 * MINUTE + 2 * SECOND)] }, { kind: "edge-frozen", here, reader: "own" }), "none own");
+});
+
+test("A11-1161: a capture that failed as edge-frozen adds no second line, and one that failed as browser-lost keeps its own", () => {
+  const f = known(NOW);
+  const failed = (file: string) => ({ box: "idle", status: "failed" as const, httpStatus: 500, file, startedAt: f.iso(8 * MINUTE), finishedAt: f.iso(5 * MINUTE) });
+  const id = f.job(8, { captures: [failed("1.json"), failed("2.json")] });
+  f.record(id, "1.json", { fault: "edge-frozen" });
+  f.record(id, "2.json", { fault: "browser-lost" });
+  assert.deepEqual(errors(f).errors.filter((e) => e.box === "idle").map((e) => e.kind), ["browser-lost"]);
+});
+
+test("A11-1151: a box 13 s ahead at a capture boundary is not given the next capture's job", () => {
+  // Job 8 ended 3 min 10 s ago and job 9 started 3 min ago. The box's clock puts a crash of job 8 inside job 9.
+  const jobs = { 8: [ran(6 * MINUTE, 3 * MINUTE + 10 * SECOND)], 9: [ran(3 * MINUTE)] };
+  const crashedAt = 3 * MINUTE + 11 * SECOND;
+  assert.equal(crashLine(jobs, { during: "capture", here: between(crashedAt + 6 * SECOND, crashedAt - 2 * SECOND) }), "8 guidepup", "job 9 had not started");
+  assert.equal(crashLine(jobs, { during: "capture", here: between(3 * MINUTE + 12 * SECOND, 3 * MINUTE - 2 * SECOND) }), "none none", "either could be it");
+  assert.equal(crashLine(jobs, { during: "capture", here: between(3 * MINUTE + 12 * SECOND, 3 * MINUTE - 2 * SECOND), reader: "own" }), "none own", "the box's own reader is kept");
+});
+
+test("A11-1151: two captures of one job across the window still name it", () => {
+  const passes = [ran(6 * MINUTE, 3 * MINUTE + 2 * SECOND), ran(3 * MINUTE)];
+  assert.equal(crashLine({ 8: passes }, { during: "capture", here: between(3 * MINUTE + 6 * SECOND, 3 * MINUTE - 2 * SECOND) }), "8 guidepup");
+});
+
+test("A11-1151: no job is named without the box's clock or for a browser no capture had, and only a closing one may have outlasted its capture", () => {
+  const running = { 8: [ran(6 * MINUTE)] };
+  const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
+  assert.equal(crashLine(running, { during: "capture" }), "none none", "the box's clock is unknown");
+  assert.equal(crashLine(running, { during: "waiting", here }), "none none");
+  const ended = (before: number) => ({ 8: [ran(9 * MINUTE, 3 * MINUTE + 8 * SECOND + before)] });
+  assert.equal(crashLine(ended(60 * SECOND), { during: "closing", here }), "8 guidepup");
+  assert.equal(crashLine(ended(61 * SECOND), { during: "closing", here }), "none none");
+  assert.equal(crashLine(ended(SECOND), { during: "capture", here }), "none none", "that capture was over");
+  assert.equal(crashLine(ended(SECOND), { here }), "none none");
 });
 
 test("A11-1095: a box the power-off switched off has no free-memory figure, however fresh its answer, unless a lease holds it", () => {

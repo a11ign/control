@@ -9,6 +9,9 @@ import { controlStatePath, readCheckedState } from "../checkout-follow/state.ts"
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
+import { parseStamps } from "../fleet-asleep/asleep.ts";
+import { AUTO_OFF_STATE_FILE } from "../fleet-asleep/records.ts";
+import { readAsleepHere } from "../fleet-asleep/here.ts";
 import { FREEZE_DAY_PATH, parseFreezeDay } from "../fleet-leases/freeze-day.ts";
 import type { SinceRecord } from "../fleet-since.ts";
 import type { ServiceBeat } from "../fleet-jobs/view.ts";
@@ -17,10 +20,14 @@ import { SOURCES } from "./inputs.ts";
 import type { Inputs, Job, PlayFailure, Source } from "./inputs.ts";
 
 /** Literals held equal to their owners' by a test: importing those modules would bring a box client or an ssh route with them. */
-export const AUTO_OFF_STATE = "runs/fleet-auto-off-state.json";
 export const SINCE_RECORD = "/var/lib/a11y-fleet-sweep/since.json";
-/** The units of the plays that change what a box runs (`a11y-fleet-<playbook>`). */
-export const UPDATE_UNITS = ["a11y-fleet-deploy.service", "a11y-fleet-patch.service", "a11y-fleet-provision-role.service"];
+/** The plays that change what a box runs. A play's unit is `a11y-fleet-<playbook>.service`, and a deploy of named boxes is `a11y-fleet-deploy-<id>.service` (A11-1094). */
+const UPDATE_UNIT = /^a11y-fleet-(deploy(-.+)?|patch|provision-role)\.service$/;
+/**
+ * The program every play's unit starts, by which the journal finds its lines. Never `-u` with a pattern: `journalctl` then goes through every unit name the journal holds, which took 20 s of the control
+ * machine's one core each minute, where this takes under one.
+ */
+const PLAY_PROGRAM = "SYSLOG_IDENTIFIER=ansible-playbook";
 
 const RECAP = /^(\S+)\s*:\s+ok=\d+\s+changed=\d+\s+unreachable=(\d+)\s+failed=(\d+)/;
 const DAY_MS = 24 * 3_600_000;
@@ -35,13 +42,13 @@ const runProcess: Run = (file, args) => {
 
 /** The recap lines since `since` that count a failure, from the journal of the update plays' units. Null when the journal could not be read. */
 export function readPlayFailures(since: number, run: Run = runProcess): PlayFailure[] | null {
-  const done = run("journalctl", ["--no-pager", "-o", "json", ...UPDATE_UNITS.flatMap((unit) => ["-u", unit]),
-    "--since", `@${Math.floor(since / 1000)}`, "--grep", "unreachable=[0-9]+ +failed=[0-9]+"]);
+  const done = run("journalctl", ["--no-pager", "-o", "json", "--since", `@${Math.floor(since / 1000)}`, "--grep", "unreachable=[0-9]+ +failed=[0-9]+", PLAY_PROGRAM]);
   // `journalctl --grep` exits 1 for no match, and says nothing.
   if (done.status !== 0 && !(done.status === 1 && !done.stdout.trim() && !done.stderr.trim())) return null;
   try {
     return done.stdout.split("\n").filter(Boolean).flatMap((text) => {
       const line = JSON.parse(text) as { MESSAGE?: unknown; _SYSTEMD_UNIT?: unknown; __REALTIME_TIMESTAMP?: unknown };
+      if (!UPDATE_UNIT.test(String(line._SYSTEMD_UNIT))) return [];
       const recap = RECAP.exec(typeof line.MESSAGE === "string" ? line.MESSAGE : "");
       if (!recap || (recap[2] === "0" && recap[3] === "0")) return [];
       return [{ unit: String(line._SYSTEMD_UNIT), box: recap[1]!, at: Math.floor(Number(line.__REALTIME_TIMESTAMP) / 1000) }];
@@ -55,11 +62,6 @@ const fileOf = <T>(path: string, parse: (text: string) => T | null): T | null =>
 function parseSince(text: string): SinceRecord | null {
   const record = JSON.parse(text) as Partial<SinceRecord> | null;
   return record?.version === 1 && typeof record.sweptAt === "string" && typeof record.boxes === "object" && record.boxes !== null ? (record as SinceRecord) : null;
-}
-
-function parseOffBoxes(text: string): string[] | null {
-  const stamps = (JSON.parse(text) as { shutdownRequestedAt?: unknown } | null)?.shutdownRequestedAt;
-  return typeof stamps === "object" && stamps !== null ? Object.keys(stamps) : null;
 }
 
 /** When the job's state was last written, or null for a job that has none yet. */
@@ -101,6 +103,7 @@ export type ReadOptions = {
 export function readInputs({ storeDir, ledgerPath, now, since, inventory, checkout = CONTROL_PLANE_CHECKOUT_PATH, sinceRecord = SINCE_RECORD, plays = readPlayFailures,
   copyStates = { control: controlStatePath("control"), jobs: controlStatePath("fleet-jobs") }, trialIdle }: ReadOptions): Inputs {
   const store = new JobStore(storeDir);
+  // The ledger is read before the power-off's state: the power-off stamps a box before it lets the lease go, so a reader that finds no lease finds the stamp.
   const ledger = attempt(() => new LeaseLedger(ledgerPath, { now: () => now }).live());
   const read = {
     inventory: attempt(() => inventory().map((box) => ({ name: box.name, parked: Boolean(box.parked) }))),
@@ -113,16 +116,20 @@ export function readInputs({ storeDir, ledgerPath, now, since, inventory, checko
       const watch = parseBoxWatch(text);
       return watch && now - watch.at <= WATCH_STALE_MS ? watch : null;
     }),
-    offBoxes: fileOf(join(checkout, AUTO_OFF_STATE), parseOffBoxes),
+    offBoxes: fileOf(join(checkout, AUTO_OFF_STATE_FILE), (text) => { const stamps = parseStamps(text); return stamps && Object.keys(stamps); }),
     beat: fileOf(store.servicePath(), (text) => { const beat = JSON.parse(text) as Partial<ServiceBeat>; return typeof beat.heartbeatAt === "string" ? (beat as ServiceBeat) : null; }),
   };
   const copies = { control: readCheckedState(copyStates.control), jobs: readCheckedState(copyStates.jobs) };
   const keyOf: Record<Exclude<Source, "copies" | "trial_waits">, keyof typeof read> = { inventory: "inventory", ledger: "ledger", jobs: "jobs", sweep: "sweep", freeze: "freeze", plays: "plays", box_watch: "watch", power: "offBoxes", service: "beat" };
   const trials = attempt(trialIdle);
+  const asleep = readAsleepHere(checkout);
+  const asleepRecords = read.offBoxes === null || "unreadable" in asleep ? null : asleep;
   const readable = (source: Source): boolean => {
     if (source === "copies") return copies.control !== null && copies.jobs !== null;
+    // The power-off's record is read only when both of its files are.
+    if (source === "power") return asleepRecords !== null;
     return source === "trial_waits" ? trials !== null : read[keyOf[source]] !== null;
   };
   const sources = Object.fromEntries(SOURCES.map((source) => [source, readable(source)])) as Record<Source, boolean>;
-  return { now, ...read, copies, trials, record: (job, file) => store.readRecord(job, file), sources };
+  return { now, ...read, asleepRecords, copies, trials, record: (job, file) => store.readRecord(job, file), sources };
 }

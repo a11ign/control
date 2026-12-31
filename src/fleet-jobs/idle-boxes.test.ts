@@ -9,7 +9,7 @@ import { holderOf, ledgerClaims } from "./claims.ts";
 import { EXIT, main, realDeps } from "./cli.ts";
 import { idleBoxLines, idleFleetOf } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
-import { remote, submitRefusal } from "./remote.ts";
+import { remote, ALL_AT_ONCE_NEEDS_REASON, submitRefusal } from "./remote.ts";
 import type { SubmitPayload } from "./remote.ts";
 import { harness } from "./runner.fixture.ts";
 import type { BoxRequest, JobRequest } from "./types.ts";
@@ -241,9 +241,17 @@ test("a submit's `allAtOnce` is true or absent, and not beside `ready`", () => {
   const payload: SubmitPayload = { label: "A11-1", pages: ["https://x.test/a"], boxes: count(2), passes: 1, body: {}, freeze: null, submittedBy: "t@h" };
   const refusal = (over: Partial<Record<keyof SubmitPayload, unknown>>) => submitRefusal({ ...payload, ...over } as SubmitPayload, { now: NOW, known: null });
   assert.equal(refusal({}), null);
-  assert.equal(refusal({ allAtOnce: true }), null);
+  assert.equal(refusal({ allAtOnce: true, allAtOnceReason: "one reading of every box" }), null);
   assert.equal(refusal({ allAtOnce: false }), "allAtOnce is true or absent");
-  assert.match(refusal({ allAtOnce: true, boxes: { kind: "ready" } })!, /^--all-at-once is for a number of boxes/);
+  assert.match(refusal({ allAtOnce: true, allAtOnceReason: "why", boxes: { kind: "ready" } })!, /^--all-at-once is for a number of boxes/);
+});
+
+test("the control plane refuses `allAtOnce` with no reason, as an older `fleet` sends it, and names --same-box-as", () => {
+  const payload: SubmitPayload = { label: "A11-1", pages: ["https://x.test/a"], boxes: count(2), passes: 1, body: {}, freeze: null, submittedBy: "t@h", allAtOnce: true };
+  for (const allAtOnceReason of [undefined, "", "   ", "--boxes", "https://x.test/a"]) {
+    assert.equal(submitRefusal({ ...payload, allAtOnceReason }, { now: NOW, known: null }), ALL_AT_ONCE_NEEDS_REASON, String(allAtOnceReason));
+  }
+  assert.match(ALL_AT_ONCE_NEEDS_REASON, /use --same-box-as <job>, which holds no box idle\.$/);
 });
 
 test("a count job that needs all its boxes counts only those it could be given, and is not short when enough are free", () => {
@@ -282,11 +290,20 @@ test("a job that takes some of its boxes is not said to need all of them", () =>
   t.done();
 });
 
-test("a trial job behind a job that holds the whole line is said to wait for it", () => {
+test("a trial job behind a job that has not said what it cannot use is said to wait for it", () => {
   const t = rig({ drifting: { w3: "off the manifest: Worker code" } });
   const head = t.queue(count(2), { allAtOnce: true });
   const trial = t.queue(named("w3"), { trial: { layer: "nvda-worker", package: "p", version: "1.0.0", code: "c" } });
-  assert.ok(t.lines().includes(`${trial} (A11-243) waits: fleet-jobs:${head} is ahead of it in the queue, waiting for 2 boxes (this holds back w3)`), t.lines().join("\n"));
+  assert.ok(t.lines().includes(`${trial} (A11-243) waits: w3 is held by fleet-jobs:${head} (this holds back w3)`), t.lines().join("\n"));
+  t.done();
+});
+
+test("a job that needs all its boxes at once does not say it waits for a held box it cannot use (A11-1114)", () => {
+  const t = rig({ drifting: { w4: "off the manifest: Worker code" } });
+  t.hold(["w3", "w4"]);
+  const id = t.queue(count(2), { allAtOnce: true });
+  t.claims.enqueue(t.requestOf(id), { want: { count: 2 }, cannotUse: ["w4"] });
+  assert.equal(t.lines()[1], `${id} (A11-243) needs all 2 boxes at once and 1 is free; waits for w3, held by ${HOLDER}`);
   t.done();
 });
 
@@ -337,5 +354,17 @@ test("boxes passed over for the same reason share one line, in number order", ()
   t.queue(named("w4"), { allAtOnce: true });
   t.hold(["w4"]);
   assert.deepEqual(t.lines(), ["3 boxes are idle and no waiting job can use them: w2, w3, w10 (the waiting jobs name other boxes)"]);
+  t.done();
+});
+
+test("an idle box a --same-box-as job has had and let go is said to be one it does not name, since it takes a box again when it has work there", () => {
+  const t = rig({}, ["w2", "w3"]);
+  t.hold(["w3"]);
+  const follower = t.queue(named("w2", "w3"), { sameBoxAs: "fj-20261229T100000Z-000001" });
+  assert.ok(t.ledger.take(follower, ["w2"]).taken);
+  t.store.writeState(follower, { version: 1, state: "running", boxes: ["w2"], readings: {}, dropped: [], captures: [], notes: [], startedAt: null });
+  t.ledger.releaseBoxes(follower, ["w2"]);
+  t.claims.enqueue(t.requestOf(follower), { want: { named: ["w3"] } });
+  assert.deepEqual(t.lines(), ["1 box is idle and no waiting job can use it: w2 (the waiting jobs name other boxes)"]);
   t.done();
 });

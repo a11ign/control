@@ -5,6 +5,9 @@
  */
 export const LEDGER_VERSION = 1;
 
+/** The label of the lease the idle power-off holds across one shutdown: what a reader knows it by. */
+export const POWER_OFF_LEASE_LABEL = "fleet-auto-off";
+
 /** `capture` (a job) and `maintain` (the freeze, a shutdown) are exclusive; `read` (the drift check) is shared with `capture` and refused by `maintain`. */
 export type LeaseKind = "capture" | "maintain" | "read";
 
@@ -38,7 +41,10 @@ export type Waiter = {
   label: string;
   /** It may take some of its boxes now and the rest later (A11-1065). `want` is then what it still wants. */
   partial?: boolean;
-  /** Free boxes a partial count waiter looked at and could not use (drifting, on trial, not ready): it does not reserve them. */
+  /**
+   * Boxes a count or `ready` waiter cannot use (parked, drifting, on trial; for a partial one also free boxes it looked at and did not get, or has had):
+   * it does not reserve them (A11-1114).
+   */
   cannotUse?: string[];
 };
 

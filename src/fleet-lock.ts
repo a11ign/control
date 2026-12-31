@@ -53,11 +53,11 @@ import { sshToControlPlane } from "./control-plane-fleet.ts";
 export const FLEET_LOCK_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/runs/fleet-lock.json`;
 
 /**
- * The plays that take the lock: the three that walk the whole fleet and are re-run in sequence when one box fails.
- * `sleep.yml` never (it is what auto-off dispatches: a lock it took would hold off its own successor), and
- * `recover.yml` and the rest act on one named box and are not a sequence.
+ * The plays that take the lock: the three that walk the whole fleet and are re-run in sequence when one box fails, `recover.yml`, which reboots a box and
+ * so may not start beside a deploy of named boxes, and `own-nvda.yml`, whose run claims its boxes as a deploy of them does (A11-1094).
+ * `sleep.yml` never (it is what auto-off dispatches: a lock it took would hold off its own successor).
  */
-export const FLEET_LOCK_PLAYBOOKS = ["deploy.yml", "provision-role.yml", "patch.yml"];
+export const FLEET_LOCK_PLAYBOOKS = ["deploy.yml", "provision-role.yml", "patch.yml", "recover.yml", "own-nvda.yml"];
 
 /**
  * HOW LONG AN ENDED OPERATION'S LOCK KEEPS THE FLEET AWAKE. A JUDGMENT, NOT A MEASUREMENT (the row names 30 minutes):
@@ -78,6 +78,8 @@ export type FleetLock = {
   unit?: string; earlierInvocation?: string;
   /** A fleet run that waits for the claims for boxes to end. */
   waiting?: boolean;
+  /** Never in the file: a take that asked to be `idle` answers it, with the deploy units that still run though no claim is left. */
+  running?: string[];
 };
 export type FleetLockReading =
   | { state: "none" }
@@ -167,7 +169,14 @@ const REMOTE_END_DEAD_CLAIMS = [
  * sequence's next attempt, or a re-run after a crash that never ended it), and a run's own earlier claim; ended and expired claims are dropped. A file that cannot
  * be read is REPLACED and says so: it names no operation to protect, and a refusal only an operator with a shell could lift is worse than the overwrite.
  */
-const REMOTE_TAKE = REMOTE_READ + REMOTE_END_DEAD_CLAIMS + [
+/** The claims that refuse nothing new but the start of a run that waited for every deploy to end: a deploy unit that runs with no claim left (A11-1094). */
+const REMOTE_DEPLOYS_RUNNING = [
+  ' const deploys = () => require("child_process").execFileSync("systemctl", ["list-units", "--no-legend", "--plain",',
+  '  "--state=running,activating,deactivating,reloading", "a11y-fleet-deploy.service", "a11y-fleet-deploy-*.service"], { encoding: "utf8" }).trim();',
+  'if (want.idle && deploys()) { console.log(JSON.stringify({ taken: false, running: deploys().split("\\n").map((l) => l.trim().split(" ")[0]) })); process.exit(0); }',
+].join(" ");
+
+const REMOTE_TAKE = REMOTE_READ + REMOTE_END_DEAD_CLAIMS + REMOTE_DEPLOYS_RUNNING + [
   ' const mine = (c) => c.operation === want.operation && c.holder === want.holder;',
   'const blocks = (c) => open(c) && !mine(c) && (c.boxes ? !want.boxes && !want.waiting',
   '  : !!want.boxes || c.operation !== want.operation);',
@@ -268,13 +277,18 @@ function answer(text: string, what: string): Record<string, unknown> {
  * (`PLAYBOOK_TIMEOUT_MS`), so this file copies no run length. THROWS when the control plane cannot be asked, because
  * a lock that was not written must never read as one that was.
  */
-export function takeFleetLock({ operation, longestRunMs, now, holder = lockHolder(), boxes, unit, waiting, path = FLEET_LOCK_PATH, transport = sshToControlPlane }:
-  { operation: string; longestRunMs: number; now: number; holder?: string; boxes?: string[]; unit?: string; waiting?: boolean } & LockFiles): TakeOutcome {
+export function takeFleetLock({ operation, longestRunMs, now, holder = lockHolder(), boxes, unit, waiting, idle, path = FLEET_LOCK_PATH, transport = sshToControlPlane }:
+  { operation: string; longestRunMs: number; now: number; holder?: string; boxes?: string[]; unit?: string; waiting?: boolean;
+    /** Refuse also while a deploy unit runs, whatever the claims say: for a fleet run that waited for them. */ idle?: boolean } & LockFiles): TakeOutcome {
   if (unit !== undefined && !/^[\w.-]+$/.test(unit)) throw new Error(`not a unit name: ${unit}`);
-  const request = { operation, holder, now, longestRunMs, boxes, unit, waiting, graceMs: LOCK_GRACE_MS };
+  const request = { operation, holder, now, longestRunMs, boxes, unit, waiting, idle, graceMs: LOCK_GRACE_MS };
   const said = answer(transport(lockWriteCommand(path, REMOTE_TAKE, request), { capture: true }), "take");
   if (said.taken === true && isLock(said.lock)) return { taken: true, lock: said.lock, replacedUnreadable: said.replacedUnreadable === true };
   if (said.taken === false && isLock(said.held)) return { taken: false, held: said.held };
+  if (said.taken === false && Array.isArray(said.running)) {
+    const running = said.running.map(String);
+    return { taken: false, held: { operation: "deploy.yml", holder: running.join(", "), takenAt: now, expiresAt: now, running } };
+  }
   throw new Error(`the fleet lock take answered neither taken nor refused: ${JSON.stringify(said).slice(0, 200)}`);
 }
 
@@ -293,9 +307,12 @@ export function expireFleetLock({ operation, now, holder = lockHolder(), graceMs
 
 /** The refusal's words: who holds the fleet, until when, and that it clears itself. Starts `REFUSING`, as `runApplyChild` reads it. */
 export function fleetLockRefusal({ held, wanted, now }: { held: FleetLock; wanted: string; now: number }): string {
+  if (held.running) return `REFUSING ${wanted}: ${held.running.join(", ")} still runs, and a run over the whole fleet does not start beside a deploy.`;
   const minutes = Math.max(1, Math.ceil((held.expiresAt - now) / MS_PER_MINUTE));
-  return `REFUSING ${wanted}: the fleet lock is held by ${held.operation} (taken by ${held.holder} at `
-    + `${new Date(held.takenAt).toISOString()}), and that operation has not ended. It stops counting at `
+  const of = held.boxes ? ` of ${held.boxes.join(", ")}` : "";
+  const how = held.waiting ? "it waits for the deploys of named boxes to end" : "that operation has not ended";
+  return `REFUSING ${wanted}: the fleet lock is held by ${held.operation}${of} (taken by ${held.holder} at `
+    + `${new Date(held.takenAt).toISOString()}), and ${how}. It stops counting at `
     + `${new Date(held.expiresAt).toISOString()} (in ${minutes} min) on its own; or end it. A different fleet `
     + "operation does not start under one that is still walking the boxes.";
 }

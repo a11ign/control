@@ -2,7 +2,7 @@
  * WHICH RUN `--record-put-back` RECORDS, when systemd holds more than one deploy (A11-1094). It never guesses: with `--limit` it takes, for each box,
  * the latest run that named the box or was for the whole fleet; without it, the one finished put-back that is held. PURE but for the journal read.
  */
-import { isInProgress, parseDeployDescription, parseDeployRuns, type DeployMark, type UnitState } from "../fleet-play-unit.ts";
+import { OWN_NVDA_DESCRIPTION, isInProgress, parseDeployDescription, parseDeployRuns, type DeployMark, type UnitState } from "../fleet-play-unit.ts";
 
 export type ChosenRun = { invocation: string; startedAt: string; boxes?: string[] };
 type Choice = { runs: ChosenRun[] } | { refusal: string };
@@ -71,7 +71,7 @@ export type Question = {
 export async function chooseRuns({ answer, boxes, boxesInJournal, command }: Question): Promise<Choice> {
   const states = parseDeployRuns(answer);
   if (states.length === 0 || states.some(({ active }) => !active)) return { refusal: "the unit's state could not be read, so there is no finished run to record. Deploy again." };
-  const held = states.map((state) => ({ state, mark: parseDeployDescription(state.description), running: isInProgress(state) }))
+  const held = states.filter(({ description }) => !description.startsWith(OWN_NVDA_DESCRIPTION)).map((state) => ({ state, mark: parseDeployDescription(state.description), running: isInProgress(state) }))
     // A unit that never ran answers too, with no invocation.
     .filter(({ state, running }) => running || /^[0-9a-f]{32}$/.test(state.invocation));
   if (held.length === 0) return { refusal: NO_FINISHED_RUN };

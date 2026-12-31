@@ -6,7 +6,7 @@ import { StepFailure } from "./failure.ts";
  * `LAUNCHABLE_PLAYBOOK_NAMES`, held equal by a test and not imported: the import would pull in auto-off's whole closure, installed packages included.
  */
 export const PLAYS_THAT_HOLD_THE_CHECKOUT = ["deploy", "sleep", "provision-role", "recover", "inventory-install",
-  "control-host-install", "os-rollback", "collect-logs", "patch", "freeze", "freeze-proof", "display-power"];
+  "control-host-install", "os-rollback", "collect-logs", "patch", "freeze", "freeze-proof", "display-power", "own-nvda"];
 
 /** A deploy of named boxes has a unit of its own (A11-1094), `a11y-fleet-deploy-<run id>`, which no list of names holds. */
 export const BOX_DEPLOY_UNITS = "a11y-fleet-deploy-*.service";

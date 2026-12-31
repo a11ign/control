@@ -1,3 +1,4 @@
+import { inOrder } from "../fleet-leases/grant.ts";
 import { LEASE_GRACE_MS } from "../fleet-leases/types.ts";
 import type { LeaseLedger } from "../fleet-leases/ledger.ts";
 import type { Want } from "../fleet-leases/types.ts";
@@ -12,7 +13,7 @@ import type { BoxRequest, JobRequest } from "./types.ts";
  */
 export const holderOf = (jobId: string): string => `fleet-jobs:${jobId}`;
 
-const wantOf = (boxes: BoxRequest) =>
+export const wantOf = (boxes: BoxRequest) =>
   boxes.kind === "named" ? { named: boxes.names } : boxes.kind === "count" ? { count: boxes.count } : { ready: true as const };
 
 export type Standing = { place: number; of: number };
@@ -31,7 +32,10 @@ export type Availability = {
 /** What a job's queue entry asks for: the boxes it still wants, and those it cannot use. */
 export type Waiting = { want: Want; cannotUse?: string[] };
 
-export type Enqueued = Pick<JobRequest, "id" | "label" | "boxes" | "submittedAt"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore">>;
+/** A job's entry as it stands in the queue. */
+export type Queued = Required<Waiting> & { jobId: string; partial: boolean };
+
+export type Enqueued = Pick<JobRequest, "id" | "label" | "boxes" | "submittedAt"> & Partial<Pick<JobRequest, "kind" | "cases" | "allAtOnce" | "everyBox" | "eachBox" | "idleBefore" | "sameBoxAs">>;
 
 export interface BoxClaims {
   /**
@@ -41,6 +45,8 @@ export interface BoxClaims {
   enqueue(job: Enqueued, waiting?: Waiting): void;
   /** What the job's queue entry asks for now, or null when it has none. */
   waiting(jobId: string): Waiting | null;
+  /** One reading of the ledger: every job's entry in the queue, in the order it is served, and the boxes under a `capture` or `maintain` lease. */
+  places(): { queued: Queued[]; leased: string[] };
   /** Leave the queue and keep the lease. */
   unqueue(jobId: string): void;
   availability(jobId: string): Availability;
@@ -65,6 +71,15 @@ export function ledgerClaims(ledger: LeaseLedger, { graceMs = LEASE_GRACE_MS }: 
     waiting(jobId) {
       const entry = ledger.queued().find((w) => w.id === jobId);
       return entry ? { want: entry.want, cannotUse: entry.cannotUse ?? [] } : null;
+    },
+    places() {
+      const read = ledger.live();
+      if (!read.ok) return { queued: [], leased: [] };
+      return {
+        queued: inOrder(read.ledger.queue).filter((w) => w.holder === holderOf(w.id))
+          .map((w) => ({ jobId: w.id, want: w.want, partial: w.partial === true, cannotUse: w.cannotUse ?? [] })),
+        leased: read.ledger.leases.filter((l) => l.kind !== "read").flatMap((l) => l.boxes),
+      };
     },
     unqueue: (jobId) => ledger.unqueue(jobId),
     availability: (jobId) => ledger.grantable(jobId),

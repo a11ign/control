@@ -5,6 +5,7 @@
  */
 import { parkedWords } from "../fleet-parked.ts";
 import type { Parked } from "../fleet-parked.ts";
+import { workerTrialsOf } from "../fleet-trials.ts";
 import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
 import { availability, inOrder, mayUse } from "../fleet-leases/grant.ts";
 import type { Availability } from "../fleet-leases/grant.ts";
@@ -29,8 +30,9 @@ export type IdleInputs = IdleFleet & {
 
 type Box = IdleFleet["boxes"][number];
 
-/** The records as they were read. Trial records that cannot be read are not proof that no box is on trial, so they are not taken as none. */
-export function idleFleetOf(boxes: IdleFleet["boxes"], drifting: IdleFleet["drifting"], trials: TrialsRead): IdleFleet {
+/** The worker trials of the records as they were read: a box that carries only our own NVDA takes any job (A11-1094). Trial records that cannot be read are not proof that no box is on trial, so they are not taken as none. */
+export function idleFleetOf(boxes: IdleFleet["boxes"], drifting: IdleFleet["drifting"], read: TrialsRead): IdleFleet {
+  const trials = workerTrialsOf(read);
   if ("unreadable" in trials) throw new Error(trials.unreadable);
   return { boxes, drifting, trials: trials.records };
 }
@@ -84,7 +86,7 @@ function shortWords(standing: Standing): string | null {
     const held = want.named.filter((box) => excluded[box]);
     return held.length ? `needs all ${want.named.length} of its boxes at once and waits for ${heldWords(held, excluded)}` : null;
   }
-  const held = Object.keys(excluded);
+  const held = Object.keys(excluded).filter((box) => mayUse(standing.waiter, box));
   // The service starts a `ready` job on what is ready, and a short count on what it got when nothing is held.
   if ("ready" in want || !held.length) return null;
   const free = freeFor(standing);
@@ -120,8 +122,10 @@ function heldBackLines(firsts: Map<Waiter, Box[]>, inputs: IdleInputs, idle: Box
 const PASSED_OVER = ["name other boxes", "have had", "could not use"] as const;
 
 function passedOver(waiter: Waiter, box: string, inputs: IdleInputs): (typeof PASSED_OVER)[number] {
+  const { boxes, sameBoxAs } = inputs.requests.get(waiter.id)!;
+  // A follower takes a box it has had again when it has work there, so one it does not ask for is only one it has none on.
+  if (sameBoxAs !== undefined) return "name other boxes";
   if (inputs.had.get(waiter.id)?.includes(box)) return "have had";
-  const { boxes } = inputs.requests.get(waiter.id)!;
   return boxes.kind === "named" && !boxes.names.includes(box) ? "name other boxes" : "could not use";
 }
 

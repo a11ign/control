@@ -78,7 +78,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "victorialogs"
           },
-          "expr": "unit:=\"a11y-box\" | extract_regexp \"error=(?P<kind>\\\\S+) box=(?P<box>\\\\S+) job=(?P<job>\\\\S+) reader=(?P<reader>\\\\S+)(?: process=(?P<process>\\\\S+) process_mb=(?P<process_mb>\\\\d+))?\" from _msg | fields _time, box, kind, reader, job, process, process_mb | sort by (_time desc) | limit 200",
+          "expr": "unit:=\"a11y-box\" | extract_regexp \"error=(?P<kind>\\\\S+) box=(?P<box>\\\\S+) job=(?P<job>\\\\S+) reader=(?P<reader>\\\\S+)(?: process=(?P<process>\\\\S+) process_mb=(?P<process_mb>\\\\d+))?(?: exit=(?P<exit>\\\\S+) during=(?P<during>\\\\S+))?\" from _msg | fields _time, box, kind, reader, job, exit, during, process, process_mb | sort by (_time desc) | limit 200",
           "queryType": "instant"
         },
         {
@@ -133,8 +133,10 @@
               "kind": 2,
               "reader": 3,
               "job": 4,
-              "process": 5,
-              "process_mb": 6
+              "exit": 5,
+              "during": 6,
+              "process": 7,
+              "process_mb": 8
             }
           }
         },
@@ -529,7 +531,7 @@
           ]
         }
       },
-      "description": "Boxes in the state idle while at least one job is waiting, and for how long that has lasted without a break. 0 when no job waits or no box is idle."
+      "description": "Boxes in the state idle or asleep (a job wakes it) while at least one job is waiting, and for how long that has lasted without a break. 0 when no job waits or no box is free."
     },
     {
       "id": 6,
@@ -552,7 +554,7 @@
             "type": "prometheus",
             "uid": "victoriametrics"
           },
-          "expr": "sum by (box) (a11y_fleet_box_state{state=\"capturing\"} * 1 or a11y_fleet_box_state{state=\"held\"} * 2 or a11y_fleet_box_state{state=\"idle\"} * 3 or a11y_fleet_box_state{state=\"unreachable\"} * 4 or a11y_fleet_box_state{state=\"off_on_purpose\"} * 5)",
+          "expr": "sum by (box) (a11y_fleet_box_state{state=\"capturing\"} * 1 or a11y_fleet_box_state{state=\"held\"} * 2 or a11y_fleet_box_state{state=\"idle\"} * 3 or a11y_fleet_box_state{state=\"unreachable\"} * 4 or a11y_fleet_box_state{state=\"off_on_purpose\"} * 5 or a11y_fleet_box_state{state=\"asleep\"} * 6)",
           "legendFormat": "{{box}}"
         }
       ],
@@ -599,6 +601,11 @@
                   "text": "Off on purpose",
                   "color": "gray",
                   "index": 5
+                },
+                "6": {
+                  "text": "Asleep",
+                  "color": "light-blue",
+                  "index": 6
                 }
               }
             }
@@ -746,6 +753,25 @@
               {
                 "id": "displayName",
                 "value": "Off on purpose"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "asleep"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "light-blue"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Asleep"
               }
             ]
           }

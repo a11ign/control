@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, realDeps } from "./cli.ts";
 import type { Deps } from "./cli.ts";
+import { ALL_AT_ONCE_NEEDS_REASON } from "./remote.ts";
 import { standingLine, viewJob } from "./view.ts";
 import type { JobView } from "./view.ts";
 import type { JobRequest } from "./types.ts";
@@ -32,7 +33,7 @@ test("running and queued jobs each say how many boxes they are on and what they 
 });
 
 /** `submit` against a transport whose `status` answers each of `answers` in turn (the last for ever), or ends with `code`. */
-async function submit(answers: JobView[], { code = 0, args = [] as string[] } = {}) {
+async function submit(answers: JobView[], { code = 0, args = [] as string[], noBoxes = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fleet-standing-"));
   const sent = join(dir, "sent.json");
   const clock = { at: 0 };
@@ -40,14 +41,14 @@ async function submit(answers: JobView[], { code = 0, args = [] as string[] } = 
   let out = "";
   let err = "";
   const slept: number[] = [];
-  const deps: Deps = { ...realDeps(), out: (text) => { out += text; }, err: (text) => { err += text; }, readFile: () => "https://x.test/a", submitter: () => "t@h",
+  const deps: Deps = { ...realDeps(), askPage: async () => null, out: (text) => { out += text; }, err: (text) => { err += text; }, readFile: () => "https://x.test/a", submitter: () => "t@h",
     now: () => clock.at, sleep: async (ms) => { slept.push(ms); clock.at += ms; },
     transport: ([command]) => {
       if (command === "submit") return { file: "sh", args: ["-c", 'cat > "$0"; echo \'{"id":"' + ID + '"}\'', sent] };
       const answer = answers[Math.min(asked++, answers.length - 1)];
       return { file: process.execPath, args: ["-e", code ? `process.stderr.write("the control plane is away"); process.exit(${code})` : `process.stdout.write(${JSON.stringify(JSON.stringify(answer))})`] };
     } };
-  const exit = await main(["capture", "submit", "--pages", "https://x.test/a", "--label", "A11-1052", "--boxes", NAMES.join(","), ...args], deps);
+  const exit = await main(["capture", "submit", "--pages", "https://x.test/a", "--label", "A11-1052", ...(noBoxes ? [] : ["--boxes", NAMES.join(",")]), ...args], deps);
   const payload = existsSync(sent) ? JSON.parse(readFileSync(sent, "utf8")) as Record<string, unknown> : null;
   rmSync(dir, { recursive: true, force: true });
   return { exit, out, err, asked, slept, clock, payload };
@@ -75,10 +76,13 @@ test("submit exits 0 when its job's state cannot be read, and says so", async ()
   assert.match(run.err, new RegExp(`^submitted, but its state could not be read: the control plane is away; ask with fleet job status ${ID}$`, "m"));
 });
 
-test("--all-at-once is sent with the job, and refused beside `ready`", async () => {
-  assert.equal((await submit([runningView(10)], { args: ["--all-at-once"] })).payload?.allAtOnce, true);
+test("--all-at-once is sent with the job and its reason, and refused beside `ready`", async () => {
+  for (const args of [["--all-at-once", "every box reads at once"], ["--all-at-once=every box reads at once"]]) {
+    const { payload } = await submit([runningView(10)], { args });
+    assert.deepEqual([payload?.allAtOnce, payload?.allAtOnceReason], [true, "every box reads at once"]);
+  }
   assert.equal((await submit([runningView(10)])).payload?.allAtOnce, undefined);
-  const refused = await submit([runningView(10)], { args: ["--all-at-once", "--boxes", "ready"] });
+  const refused = await submit([runningView(10)], { args: ["--all-at-once", "why", "--boxes", "ready"] });
   assert.equal(refused.exit, 2);
   assert.equal(refused.payload, null);
   assert.match(refused.err, /--all-at-once is for a number of boxes or box names/);
@@ -88,4 +92,31 @@ test("`ready` is submitted without the option, and --every-box is sent with the 
   assert.equal((await submit([runningView(10)], { args: ["--boxes", "ready"] })).exit, 0);
   assert.equal((await submit([runningView(10)], { args: ["--every-box"] })).payload?.everyBox, true);
   assert.equal((await submit([runningView(10)])).payload?.everyBox, undefined);
+});
+
+test("--all-at-once without a reason is refused, names --same-box-as and sends nothing", async () => {
+  for (const args of [["--all-at-once"], ["--all-at-once", "  "], ["--all-at-once", "--every-box"], ["--all-at-once", "https://x.test/b"], ["--all-at-once="]]) {
+    const run = await submit([runningView(10)], { args });
+    assert.deepEqual([run.exit, run.err, run.payload], [2, `${ALL_AT_ONCE_NEEDS_REASON}\n`, null], args.join(" "));
+    assert.match(run.err, /--same-box-as <job>/);
+  }
+});
+
+test("`fleet` with no command says in one line each what --same-box-as and --all-at-once are for", async () => {
+  let err = "";
+  assert.equal(await main([], { ...realDeps(), askPage: async () => null, err: (text) => { err += text; } }), 2);
+  assert.match(err, /^ {2}--same-box-as <job> +to compare two jobs: each page and pass on the box that read it there; no box waits for another$/m);
+  assert.match(err, /^ {2}--all-at-once "<why>" only when the proof is about the whole set of boxes: the job starts when every box is free$/m);
+});
+
+test("--same-box-as is sent without boxes or passes of its own, and refused beside each option that says which boxes", async () => {
+  const followed = await submit([runningView(10)], { args: ["--same-box-as", ID], noBoxes: true });
+  assert.deepEqual([followed.exit, followed.payload?.sameBoxAs, followed.payload?.boxes, followed.payload?.passes], [0, ID, undefined, undefined], followed.err);
+  assert.match(followed.err, new RegExp(`^submitted 1 pages on the same boxes as ${ID} as ${ID};`, "m"));
+  assert.equal((await submit([runningView(10)], { args: ["--same-box-as", ID, "--passes", "2"], noBoxes: true })).payload?.passes, 2);
+  for (const beside of [["--boxes", "2"], ["--cases", "c.json"], ["--all-at-once", "why"], ["--every-box"], ["--each-box"], ["--idle-before", "5"]]) {
+    const run = await submit([runningView(10)], { args: ["--same-box-as", ID, ...beside], noBoxes: true });
+    assert.deepEqual([run.exit, run.payload], [2, null], beside.join(" "));
+    assert.equal(run.err, `--same-box-as cannot be used with ${beside[0]}: the job it names decides the boxes\n`);
+  }
 });

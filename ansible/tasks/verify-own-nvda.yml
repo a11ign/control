@@ -15,8 +15,16 @@
       ansible.builtin.debug:
         msg: "WARNING: {{ inventory_hostname }}: our NVDA is not installed, so this box can only capture with guidepup."
 
+    # `own_nvda_follows` (A11-1134): `fleet:own-nvda` replaces or removes this add-on in its next play, so it does not fail the deploy.
+    - name: Say that a build the worker refuses is replaced or removed next
+      when: own_nvda_verdict.installed and not own_nvda_verdict.accepted and own_nvda_follows | default(false) | bool
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ inventory_hostname }}: our NVDA on this box is {{ own_nvda_verdict.found }}, and worker release {{ own_nvda_release }} needs
+          {{ own_nvda_verdict.needed }}. The next play replaces or removes it.
+
     - name: The worker takes the build of our NVDA on this box
-      when: own_nvda_verdict.installed
+      when: own_nvda_verdict.installed and not own_nvda_follows | default(false) | bool
       ansible.builtin.assert:
         that: own_nvda_verdict.accepted
         fail_msg: >-

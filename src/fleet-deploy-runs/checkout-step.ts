@@ -1,0 +1,119 @@
+/**
+ * THE CHECKOUT STEP (A11-1094, ADR 0006): every run starts from the one checkout on the control machine, and it is never changed under a running play in a
+ * file that play reads. Moving it, and installing its packages, is one remote step under one short lock:
+ *
+ * ```
+ * no other play runs, no other claim has passed this step  -> move (or install) as before
+ * another does, and the checkout is on the asked commit     -> carry on
+ * another does, and no file a play reads differs            -> leave the checkout where it is, and say so
+ * another does, and one differs                             -> `differ`: the caller waits or refuses
+ * ```
+ *
+ * A run has passed the step once it is named in `checkout-passed.json`: its play may not have started yet. It counts while its claim is open in the
+ * fleet lock, or, for a play that claims nothing, for two minutes.
+ */
+import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
+import { FLEET_LOCK_PATH } from "../fleet-lock.ts";
+import { PLAYS_THAT_HOLD_THE_CHECKOUT, BOX_DEPLOY_UNITS } from "../checkout-follow/plays.ts";
+
+/**
+ * WHAT A PLAY, OR THIS COMMAND ON THE CONTROL MACHINE, READS FROM THE CHECKOUT: the playbooks, what they are installed from, and every module run there
+ * with all it imports. `checkout-step.test.ts` works the list out again from the playbooks and the imports, so a new file cannot be missed.
+ */
+export const PLAY_READ_PATHS = [
+  "ansible", "deploy-pins.json", "layers.json", "package.json", "pnpm-lock.yaml",
+  "src/checkout-converge.ts",
+  "src/control-plane-checkout.ts",
+  "src/control-plane-host.ts",
+  "src/deploy-read-back.ts",
+  "src/fleet-asleep/asleep.ts",
+  "src/fleet-asleep/wake-failed.ts",
+  "src/fleet-deploy-runs/trial-records.ts",
+  "src/fleet-jobs/paths.ts",
+  "src/fleet-jobs/trial-recap.ts",
+  "src/fleet-jobs/trial.ts",
+  "src/fleet-leases/booking.ts",
+  "src/fleet-leases/deploy-lease.ts",
+  "src/fleet-leases/file-lock.ts",
+  "src/fleet-leases/grant.ts",
+  "src/fleet-leases/ledger.ts",
+  "src/fleet-leases/paths.ts",
+  "src/fleet-leases/types.ts",
+  "src/fleet-parked.ts",
+  "src/fleet-trials.ts",
+  "src/layer-checkouts.ts",
+  "src/layer-pins.ts",
+  "src/worker-fleet-carried.ts",
+];
+
+/** How long a run without a claim counts after it passed the step: the time it takes to start its unit. */
+const UNCLAIMED_PASS_MS = 120_000;
+
+const PASSED_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/runs/checkout-passed.json`;
+const STEP_LOCK_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/runs/checkout-step.lock`;
+
+const SCRIPT = [
+  'const fs = require("fs"); const cp = require("child_process");',
+  'const want = JSON.parse(Buffer.from(process.argv[1], "base64").toString());',
+  'const out = (answer) => { console.log(JSON.stringify(answer)); process.exit(0); };',
+  'const git = (...args) => cp.execFileSync("git", ["-C", ...args], { encoding: "utf8" }).trim();',
+  // What the move prints goes to stderr, so that stdout holds the answer alone.
+  'const shell = (command) => { const done = cp.spawnSync("sh", ["-c", command], { stdio: ["ignore", 2, 2] }); if (done.status !== 0) process.exit(done.status || 1); };',
+  'const read = (path) => { try { return JSON.parse(fs.readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };',
+  'const plays = cp.execFileSync("systemctl", ["list-units", "--no-legend", "--plain", "--state=running,activating,deactivating,reloading", ...want.units], { encoding: "utf8" })',
+  '  .split("\\n").map((l) => l.trim().split(" ")[0]).filter(Boolean);',
+  // A lock file that cannot be read is not evidence that no claim is open: `read` throws, and nothing is moved.
+  'const lock = read(want.lockFile); const claims = lock ? lock.claims || [lock] : [];',
+  'const open = claims.filter((c) => c.expiresAt > want.now && c.endedAt === undefined).map((c) => c.holder);',
+  'const still = (entry) => (entry.until === undefined ? open.includes(entry.holder) : entry.until > want.now);',
+  'const passed = (read(want.passedFile) || []).filter((entry) => entry.holder !== want.holder && still(entry));',
+  'const others = passed.map((entry) => entry.holder);',
+  'const busy = plays.length > 0 || others.length > 0;',
+  'const mine = open.includes(want.holder) ? { holder: want.holder } : { holder: want.holder, until: want.now + want.unclaimedMs };',
+  'const pass = (action, head) => { if (action !== "installed") { fs.writeFileSync(want.passedFile + ".tmp", JSON.stringify([...passed, mine]));',
+  '  fs.renameSync(want.passedFile + ".tmp", want.passedFile); } out({ action, head }); };',
+  'if (!busy) { shell(want.command); pass(want.mode === "install" ? "installed" : "moved", git(want.checkout, "rev-parse", "HEAD")); }',
+  'if (want.mode === "install") out({ action: "differ", plays: plays.concat(others), files: ["node_modules, which lags pnpm-lock.yaml"] });',
+  'const head = git(want.checkout, "rev-parse", "HEAD");',
+  // Only a layer that is a clone is moved by `command`. A published one is under `node_modules/` and a laid one has no history: neither changes here.
+  'const layersDiffer = want.layers.filter((layer) => fs.existsSync(`${want.checkout}/${layer.path}/.git`)',
+  '  && git(`${want.checkout}/${layer.path}`, "rev-parse", "HEAD") !== layer.sha).map((layer) => layer.path);',
+  'if (head === want.expected && layersDiffer.length === 0) pass("same", head);',
+  'git(want.checkout, "fetch", "--quiet", "--all");',
+  'const files = git(want.checkout, "diff", "--name-only", head, want.expected, "--", ...want.paths).split("\\n").filter(Boolean).concat(layersDiffer);',
+  'if (files.length === 0) pass("kept", head);',
+  'out({ action: "differ", head, plays: plays.concat(others), files });',
+].join(" ");
+
+export type CheckoutAnswer =
+  /** `head` is where the checkout is left: the asked commit, or for `kept` the one it was on. */
+  | { action: "moved" | "same" | "kept" | "installed"; head: string }
+  /** Nothing was moved or installed: these play, and these files would change under them. */
+  | { action: "differ"; head?: string; plays: string[]; files: string[] };
+
+export type CheckoutRequest = {
+  /** `move` runs `command` to put the checkout on `expected`; `install` runs it only when nothing else does. */
+  mode: "move" | "install";
+  command: string; expected: string; holder: string; now: number;
+  /** The separate layers' checkouts beside it, each with the commit it is to be on. */
+  layers?: { path: string; sha: string }[];
+};
+
+export function checkoutStepCommand(request: CheckoutRequest, paths: string[] = PLAY_READ_PATHS): string {
+  const full = { ...request, layers: request.layers ?? [], paths, unclaimedMs: UNCLAIMED_PASS_MS, checkout: CONTROL_PLANE_CHECKOUT_PATH, lockFile: FLEET_LOCK_PATH, passedFile: PASSED_PATH,
+    units: [...PLAYS_THAT_HOLD_THE_CHECKOUT.map((name) => `a11y-fleet-${name}.service`), BOX_DEPLOY_UNITS] };
+  const encoded = Buffer.from(JSON.stringify(full)).toString("base64");
+  return `mkdir -p '${CONTROL_PLANE_CHECKOUT_PATH}/runs' && flock '${STEP_LOCK_PATH}' node -e '${SCRIPT}' ${encoded}`;
+}
+
+export function parseCheckoutAnswer(text: string): CheckoutAnswer {
+  const line = text.trim().split("\n").at(-1) ?? "";
+  try {
+    const answer = JSON.parse(line) as CheckoutAnswer;
+    if (typeof answer.action === "string") return answer;
+  } catch { /* said below */ }
+  throw new Error(`the checkout step on the control machine did not answer: ${JSON.stringify(text.slice(-200))}`);
+}
+
+export const differMessage = ({ plays, files }: { plays: string[]; files: string[] }): string =>
+  `the checkout on the control machine is read by ${plays.join(", ")}, and moving it would change ${files.join(", ")} under it`;

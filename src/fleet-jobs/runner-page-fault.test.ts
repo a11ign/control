@@ -128,8 +128,8 @@ test("a case job's group goes on on its box after a page fault in it", async () 
   t.done();
 });
 
-/** The four faults that may be the page's or the box's (A11-1071). */
-const EITHERS = ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into"];
+/** The faults that may be the page's or the box's (A11-1071). */
+const EITHERS = ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into", "page-never-answered"];
 const either = (fault = "focus-walk-deadline"): CaptureResult => ({ status: 500, json: { error: fault, fault } });
 
 test("three pages with a fault that may be the page's leave the only box in the job, and the page after them is captured", async () => {
@@ -174,17 +174,19 @@ async function inTurn(turns: [box: string, page: string, answer: CaptureResult][
 const droppedOf = (state: JobStateFile): string[] => state.dropped.map((d) => d.box);
 
 test("three such faults on pages another box had captured already take the box out", async () => {
-  const state = await inTurn([
-    ["w2", "a", either()], ["w3", "a", ok],
-    ["w3", "b", ok], ["w3", "c", ok],
-  ], { passes: 2, names: ["a", "b", "c", "d"] });
-  assert.deepEqual(droppedOf(state), [], "positive control: one proven fault is one");
-  const proven = await inTurn([
-    ["w3", "a", ok], ["w3", "b", ok], ["w3", "c", ok],
-    ["w2", "a", either()], ["w2", "b", either()], ["w2", "c", either()],
-  ], { passes: 2, names: ["a", "b", "c", "d"] });
-  assert.deepEqual(droppedOf(proven), ["w2"]);
-  assert.match(proven.dropped[0]!.reason, /3 captures in a row failed on it; the last: focus-walk-deadline/);
+  for (const fault of EITHERS) {
+    const state = await inTurn([
+      ["w2", "a", either(fault)], ["w3", "a", ok],
+      ["w3", "b", ok], ["w3", "c", ok],
+    ], { passes: 2, names: ["a", "b", "c", "d"] });
+    assert.deepEqual(droppedOf(state), [], `positive control: one proven fault is one, ${fault}`);
+    const proven = await inTurn([
+      ["w3", "a", ok], ["w3", "b", ok], ["w3", "c", ok],
+      ["w2", "a", either(fault)], ["w2", "b", either(fault)], ["w2", "c", either(fault)],
+    ], { passes: 2, names: ["a", "b", "c", "d"] });
+    assert.deepEqual(droppedOf(proven), ["w2"], fault);
+    assert.match(proven.dropped[0]!.reason, new RegExp(`3 captures in a row failed on it; the last: ${fault}`));
+  }
 });
 
 test("three such faults take the box out when another box captures their pages afterwards, at the third", async () => {

@@ -3,6 +3,7 @@
  * is null, and what needs it gives NO figure: never a guess. `a11y_fleet_source_read` says which.
  */
 import { booksBox } from "./leased.ts";
+import { isAsleep, sweptSilentSince } from "./silence.ts";
 import type { Inputs, Job } from "./inputs.ts";
 import { SILENT_AFTER_MS } from "./box-watch.ts";
 import { STEPS } from "../checkout-follow/failure.ts";
@@ -14,7 +15,7 @@ import type { CaptureEntry, JobRequest } from "../fleet-jobs/types.ts";
 
 export type Sample = { name: string; labels: Record<string, string>; value: number };
 
-export const BOX_STATES = ["capturing", "held", "idle", "unreachable", "off_on_purpose"] as const;
+export const BOX_STATES = ["capturing", "held", "idle", "unreachable", "off_on_purpose", "asleep"] as const;
 export type BoxStateName = (typeof BOX_STATES)[number];
 export const OUTCOMES = ["done", "failed"] as const;
 
@@ -51,9 +52,7 @@ function unreachable(box: string, inputs: Inputs, on: boolean | null): boolean |
   const { watch, sweep } = inputs;
   if (!watch || !sweep) return null;
   const record = watch.boxes[box];
-  // The sweep woke it and it did not answer, and the watch has heard nothing from it since.
-  const sweptSilent = Boolean(sweep.boxes[box]?.unreachableSince) && !((record?.answeredAt ?? 0) > Date.parse(sweep.sweptAt));
-  if (sweptSilent) return true;
+  if (sweptSilentSince(box, inputs) !== null) return true;
   if (on === null) return null;
   return on && record !== undefined && watch.at - record.quietSince >= SILENT_AFTER_MS;
 }
@@ -65,8 +64,13 @@ function stateOf(box: { name: string; parked: boolean }, inputs: Inputs, capturi
   if (box.parked) return "off_on_purpose";
   const silent = unreachable(box.name, inputs, shouldBeOn(box, leased, inputs.offBoxes));
   if (silent === null) return null;
-  return silent ? "unreachable" : "idle";
+  // Our power-off is asked before the silence is judged; `unreachable` has told apart a record that could not be read.
+  if (isAsleep(box.name, inputs)) return "asleep";
+  return silent ? "unreachable" : idleUnlessUntold(box.name, inputs);
 }
+
+/** A box the power-off stamped may be asleep: with the wake proofs unreadable that cannot be told, so it is not called idle. */
+const idleUnlessUntold = (box: string, { offBoxes, asleepRecords }: Inputs): BoxStateName | null => (offBoxes?.includes(box) && !asleepRecords ? null : "idle");
 
 function boxStates(inputs: Inputs): Sample[] {
   const { inventory, ledger, jobs } = inputs;
@@ -81,11 +85,11 @@ function boxStates(inputs: Inputs): Sample[] {
 /** The figure the sender times (A11-1061): boxes that stand idle while a job waits. */
 export const IDLE_WHILE_WAITING = "a11y_fleet_idle_boxes_while_jobs_wait";
 
-/** How many boxes are `idle` while at least one job is waiting, 0 when none is waiting. Absent when the states or the jobs cannot be told. */
+/** How many boxes are `idle` or `asleep` (a job wakes it) while at least one job is waiting, 0 when none is waiting. Absent when the states or the jobs cannot be told. */
 function idleWhileWaiting(states: Sample[], jobs: Job[] | null): Sample[] {
   if (!jobs || !states.length) return [];
   const waiting = jobs.some(isWaiting);
-  const idle = states.filter((s) => s.labels.state === "idle" && s.value === 1).length;
+  const idle = states.filter((s) => (s.labels.state === "idle" || s.labels.state === "asleep") && s.value === 1).length;
   return [{ name: IDLE_WHILE_WAITING, labels: {}, value: waiting ? idle : 0 }];
 }
 

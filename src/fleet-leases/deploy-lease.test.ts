@@ -55,6 +55,7 @@ async function observed(run: () => unknown): Promise<{ status: number; out: stri
 function stepOf(command: string): string {
   if (command.includes("deploy-lease.ts take")) return "lease";
   if (command.includes("deploy-lease.ts release")) return "release";
+  if (command.includes("deploy-lease.ts hold")) return "renew";
   if (command.startsWith("if ")) return "read records";
   if (command.includes("trials.json")) return "write records";
   if (command.startsWith("exec 9>")) return "unit";
@@ -85,12 +86,32 @@ function plane({ fail = {} as Record<string, number | null> } = {}) {
 }
 type Plane = ReturnType<typeof plane>;
 
-/** `startPlaybookUnit` for real, for a trial on `boxes`. */
-async function deploy(control: Plane, boxes = "w3", leaseId = "fleet-deploy:A11-932:1") {
-  return observed(() => startPlaybookUnit({ chosen: "deploy.yml", limitFlag: boxes, serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
-    displayMode: undefined, layerCommits: {}, aim: { addresses: {}, workers: [] }, followBudgetMs: 60_000, startedAt: new Date().toISOString(), trial: { ...TRIAL, leaseId } },
-  { ssh: control.ssh, takeLock: () => { control.steps.push("lock"); }, declaredCore: () => "1".repeat(40), endLock: () => { control.steps.push("end lock"); }, exit }));
+/** The unit is started: what follows it is another test's. */
+class Started extends Error {}
+
+/** The claim and its end, which this plane has no lock file for. */
+const lockOf = (control: Plane) => ({
+  claim: () => { control.steps.push("lock"); return { refusal: null, notice: null }; },
+  endLock: () => { control.steps.push("end lock"); },
+});
+
+/** A trial's run on `boxes`, the gates and the start for real, up to the unit's start. */
+async function deploy(control: Plane, boxes = "w3") {
+  return observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: boxes, serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
+    displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: { staged: TRIAL, owner: TRIAL.owner } }, {
+    exit, wait: async () => {}, writeIdentity: async () => ({ addresses: {}, workers: [] }), putPlaneOnRef: async () => true, ...lockOf(control), ssh: control.ssh,
+    startUnit: (call) => {
+      startPlaybookUnit(call, { ssh: control.ssh, declaredCore: () => "1".repeat(40), endLock: lockOf(control).endLock, exit });
+      throw new Started();
+    },
+  })).catch((error: unknown) => {
+    if (!(error instanceof Started)) throw error;
+    return { status: 0, out: "" };
+  });
 }
+
+/** The lease the last deploy on `control` took. */
+const deployLease = (control: Plane): string => Object.values(control.held()).flat().find((id) => id.startsWith("fleet-deploy:"))!;
 
 /** A job service over the same ledger and the same trial file as the control plane. */
 const service = (control: Plane) => harness({ trials: () => readTrialsHere(control.trialsPath) }, { ledger: control.ledger });
@@ -101,11 +122,13 @@ test("A11-983: the incident replayed: a count job never gets the box a trial dep
   const t = service(control);
   try {
     assert.equal((await deploy(control)).status, 0);
-    assert.deepEqual(control.held(), { w3: ["fleet-deploy:A11-932:1"] });
+    const lease = deployLease(control);
+    assert.match(lease, /^fleet-deploy:A11-932:/);
+    assert.deepEqual(control.held(), { w3: [lease] });
     const during = t.submit({ kind: "count", count: 2 });
     await t.drain();
     assert.deepEqual(boxesOf(t, during), ["w2", "w4"]);
-    control.ledger.releaseAll("fleet-deploy:A11-932:1");
+    control.ledger.releaseAll(lease);
     const after = t.submit({ kind: "count", count: 2 });
     await t.drain();
     assert.deepEqual(boxesOf(t, after), ["w2", "w4"]);
@@ -120,7 +143,7 @@ test("A11-983: a job that names a box under the deploy's lease stays queued, the
     const id = t.submit({ kind: "named", names: ["w3"] });
     await t.drain();
     assert.equal(t.store.readState(id), null, "queued");
-    control.ledger.releaseAll("fleet-deploy:A11-932:1");
+    control.ledger.releaseAll(deployLease(control));
     await t.drain();
     assert.equal(t.state(id).state, "failed");
     assert.match(t.state(id).reason ?? "", /^w3 is on A11-932's trial of @a11ign\/screenreader-worker@0\.30\.7 since \d{4}-\S+Z; put it back with pnpm run fleet:deploy$/);
@@ -128,15 +151,18 @@ test("A11-983: a job that names a box under the deploy's lease stays queued, the
   } finally { t.done(); control.dispose(); }
 });
 
-test("A11-983: the records are written before the unit starts, one per box named, and the order is lock, lease, records, unit", async () => {
+test("A11-983: the records are written before the unit starts, one per box named, and the order is lease, lock, records, unit", async () => {
   const control = plane();
   try {
     await deploy(control, "w3,w4");
-    assert.deepEqual(control.steps, ["lock", "lease", "read records", "write records", "unit"]);
+    assert.deepEqual(control.steps, ["lease", "renew", "lock", "read records", "write records", "renew", "unit"]);
     assert.deepEqual(control.records().map(({ box, owner, release, code, core }) => ({ box, owner, release, code, core })),
       ["w3", "w4"].map((box) => ({ box, owner: "A11-932", release: "@a11ign/screenreader-worker@0.30.7", code: TRIAL.code, core: TRIAL.core })));
-    const lease = control.ledger.leaseOf("fleet-deploy:A11-932:1")!;
-    assert.deepEqual([lease.kind, lease.label, lease.expiresAt - lease.takenAt], ["maintain", "A11-932", 60_000 + 5 * 60_000]);
+    const lease = control.ledger.leaseOf(deployLease(control))!;
+    assert.deepEqual([lease.kind, lease.label], ["maintain", "A11-932"]);
+    // Renewed just before the start to the whole length, so it ends at least that long after the take.
+    const length = lease.expiresAt - lease.takenAt;
+    assert.ok(length >= 6 * 60_000 && length < 7 * 60_000, String(length));
   } finally { control.dispose(); }
 });
 
@@ -149,12 +175,13 @@ async function gatedTrial(control: Plane, ends: string[]) {
   return observed(() => runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "w3", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
     displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: { staged: TRIAL, owner: TRIAL.owner } }, {
     exit, wait: async () => {}, writeIdentity: async () => ({ addresses: {}, workers: [] }), putPlaneOnRef: async () => true, endLock: () => {},
+    claim: () => ({ refusal: null, notice: null }),
     ssh: (command) => {
       if (command.startsWith("journalctl")) return RECAP;
       if (command.startsWith("systemctl show")) return queue.length > 1 ? queue.shift()! : queue[0]!;
       return control.ssh(command);
     },
-    startUnit: (call) => startPlaybookUnit(call, { ssh: control.ssh, takeLock: () => {}, declaredCore: () => "1".repeat(40), exit }),
+    startUnit: (call) => startPlaybookUnit(call, { ssh: control.ssh, declaredCore: () => "1".repeat(40), exit }),
   }));
 }
 
@@ -164,7 +191,7 @@ test("A11-983: after the play the lease is released and the records are not writ
     const control = plane();
     try {
       await gatedTrial(control, [state("running", one), end]);
-      assert.deepEqual(control.steps, ["lease", "read records", "write records", "unit", ...(released ? ["release"] : [])]);
+      assert.deepEqual(control.steps.filter((step) => step !== "other" && step !== "renew"), ["lease", "read records", "write records", "unit", ...(released ? ["release"] : [])]);
       assert.equal("w3" in control.held(), !released);
       assert.equal(control.records().length, 1);
     } finally { control.dispose(); }
@@ -178,7 +205,7 @@ test("A11-983: a refused lease exits 2 with no record written and no unit starte
     const { status, out } = await deploy(control, "w3,w4");
     assert.equal(status, 2);
     assert.match(out, /w3 is held by fleet-jobs:j/);
-    assert.deepEqual(control.steps, ["lock", "lease", "end lock"]);
+    assert.deepEqual(control.steps, ["lease"], "no claim is made for boxes that were not leased");
     assert.deepEqual(control.held(), { w3: ["fleet-jobs:j"] }, "all or none: w4 is not taken");
     assert.equal(existsSync(control.trialsPath), false);
   } finally { control.dispose(); }
@@ -193,7 +220,7 @@ test("A11-983: records that cannot be read or written release the lease, end the
       assert.equal(status, 1, out);
       assert.deepEqual(control.held(), {});
       assert.equal(control.steps.includes("unit"), false);
-      assert.equal(control.steps.at(-1), "end lock");
+      assert.deepEqual(control.steps.slice(-2), ["end lock", "release"]);
       if (spoil === "unreadable") assert.equal(readFileSync(control.trialsPath, "utf8"), "{oops", "untouched");
     } finally { control.dispose(); }
   }
@@ -230,12 +257,12 @@ test("A11-983: a unit the control plane says did not start puts the records back
     assert.equal(status, 1);
     assert.deepEqual(control.records(), [EARLIER], "w3 has its earlier record again and w4 has none");
     assert.deepEqual(control.held(), {});
-    assert.equal(control.steps.at(-1), "end lock");
+    assert.ok(control.steps.includes("end lock"));
   } finally { control.dispose(); }
 });
 
-test("A11-983: another play running, an unreadable state, and ssh's own failure leave the lease and the records", async () => {
-  for (const [unit, exits, lockEnded] of [[75, 2, false], [69, 2, false], [255, 255, true], [null, 1, true]] as const) {
+test("A11-983: ssh's own failure may have started the unit, so it leaves the lease and the records", async () => {
+  for (const [unit, exits] of [[255, 255], [null, 1]] as const) {
     const control = plane({ fail: { unit } });
     try {
       const { status, out } = await deploy(control);
@@ -243,8 +270,23 @@ test("A11-983: another play running, an unreadable state, and ssh's own failure 
       assert.deepEqual(Object.keys(control.held()), ["w3"], String(unit));
       assert.deepEqual(control.records().map((record) => record.box), ["w3"], String(unit));
       assert.equal(control.steps.includes("release"), false, String(unit));
-      assert.equal(control.steps.includes("end lock"), lockEnded, String(unit));
+      assert.ok(control.steps.includes("end lock"), String(unit));
       assert.match(out, /trial records are kept and the lease is left to lapse/, String(unit));
+    } finally { control.dispose(); }
+  }
+});
+
+test("A11-1094: a start refused for a play on the boxes, or one that could not be read, started nothing: records, lease and claim go back", async () => {
+  for (const unit of [75, 69]) {
+    const control = plane({ fail: { unit } });
+    try {
+      control.write([EARLIER]);
+      const { status, out } = await deploy(control, "w3,w4");
+      assert.equal(status, 2, String(unit));
+      assert.match(out, /REFUSING deploy\.yml: a play is running on w3, w4 or over the whole fleet/, String(unit));
+      assert.deepEqual(control.records(), [EARLIER], String(unit));
+      assert.deepEqual(control.held(), {}, String(unit));
+      assert.ok(control.steps.includes("end lock"), String(unit));
     } finally { control.dispose(); }
   }
 });
@@ -255,7 +297,7 @@ test("A11-983: a take whose answer was lost is released, and nothing is started"
     const { status, out } = await deploy(control);
     assert.equal(status, 2);
     assert.match(out, /Could not ask is not may proceed/);
-    assert.deepEqual(control.steps, ["lock", "lease", "release", "end lock"]);
+    assert.deepEqual(control.steps, ["lease", "release"]);
   } finally { control.dispose(); }
 });
 
@@ -307,5 +349,16 @@ test("A11-983: a partly failed trial still exits 6, the dropped box keeps its re
     const back = `ok: [w4] => { "msg": "w4 at abc serving aaaa (expected aaaa)" }\nPLAY RECAP *********\nw4 : ok=12 changed=3 unreachable=0 failed=0\n`;
     await observed(() => finishRun({ chosen: "deploy.yml", outcome: { status: 0, replaced: false, log: back }, limitFlag: "w4", trial: null, startedAt: new Date().toISOString() }, { exit, ssh: control.ssh }));
     assert.deepEqual(control.records().map((record) => record.box), ["w3"]);
+  } finally { control.dispose(); }
+});
+
+test("A11-1094: a claim that cannot be asked releases the lease that was taken for it", async () => {
+  const control = plane();
+  try {
+    await assert.rejects(runBehindTheGates({ chosen: "deploy.yml", ref: "HEAD", limitFlag: "w3", serialFlag: undefined, allowEdgeDowngrade: false, apply: false,
+      displayMode: undefined, layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: null }, {
+      exit, ssh: control.ssh, claim: () => { throw new Error("the lock could not be asked"); },
+    }), /the lock could not be asked/);
+    assert.deepEqual([control.steps.at(-1), control.held()], ["release", {}]);
   } finally { control.dispose(); }
 });
