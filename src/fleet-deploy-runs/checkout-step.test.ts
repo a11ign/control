@@ -17,7 +17,7 @@ import { PLAYBOOKS } from "../fleet-playbook.ts";
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const NOW = 1_800_000_000_000;
 
-type StepOptions = { mode?: "move" | "install"; command?: string; layers?: { path: string; sha: string }[] };
+type StepOptions = { mode?: "move" | "install" | "stay"; command?: string; layers?: { path: string; sha: string }[] };
 
 /** The control machine's checkout on its first commit, with two later ones: one changes a file no play reads, one a playbook. */
 function machine() {
@@ -104,6 +104,23 @@ test("A11-1094: packages are installed only when nothing else reads the checkout
   m.running("");
   assert.equal(m.step("a", m.first, { mode: "install", command: `touch '${marker}'` }).action, "installed");
   assert.equal(existsSync(marker), true);
+}));
+
+test("A11-1154: a run held to the plane's commit never moves the checkout: same, kept, or moved-on", () => onMachine((m) => {
+  const stay = (expected: string) => m.step("a", expected, { mode: "stay", command: "exit 1" });
+  assert.deepEqual(stay(m.first), { action: "same", head: m.first });
+  assert.deepEqual(stay(m.docs), { action: "kept", head: m.first });
+  assert.deepEqual(stay(m.play), { action: "moved-on", head: m.first, files: ["ansible/deploy.yml"] });
+  assert.equal(m.head(), m.first);
+}));
+
+test("A11-1154: a run that moved on holds nothing against a later one, and one that stays is counted", () => onMachine((m) => {
+  m.claims("a", "b");
+  assert.equal(m.step("a", m.play, { mode: "stay" }).action, "moved-on");
+  assert.equal(m.step("b", m.play).action, "moved");
+  m.claims("c", "d");
+  assert.equal(m.step("c", m.play, { mode: "stay" }).action, "same");
+  assert.equal(m.step("d", m.first).action, "differ");
 }));
 
 // ---- the list of what a play reads ---------------------------------------------------------------------------

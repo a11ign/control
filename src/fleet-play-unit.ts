@@ -12,6 +12,8 @@
 export const PLAY_RUNNING_EXIT_CODE = 75;
 /** The start command could not read the unit's state, so it started and stopped nothing. `EX_UNAVAILABLE`. */
 export const PLAY_UNREADABLE_EXIT_CODE = 69;
+/** The control machine moved, in a file a play reads, off the commit the run was held to (A11-1154): no play was started. */
+export const MOVED_ON_STATUS = 72;
 /** The play was stopped or replaced before its result could be read, or ended 0 with no `PLAY RECAP`. */
 export const INTERRUPTED_EXIT_CODE = 7;
 

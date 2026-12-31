@@ -27,9 +27,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { flagValue } from "./worker-fleet-carried.ts";
 import { parseTrialSpec } from "./fleet-jobs/trial.ts";
 import { retakeDriftRecordFor } from "./fleet-drift-refresh.ts";
-import { ownNvdaRun, type OwnNvdaPin, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
+import { ownNvdaRun, parseOwnNvdaPin, type OwnNvdaPin, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
 import { STOP_STATUS, handOverRelease, hearSignals, onStopSignal, type StopSignal } from "./fleet-deploy-runs/stop.ts";
-import { playUnitName } from "./fleet-play-unit.ts";
+import { MOVED_ON_STATUS, playUnitName } from "./fleet-play-unit.ts";
+import { onPlaneCommit, planeDeps } from "./plane-commit/run-at.ts";
+import { leftOnMessage, putBackCommand, type Stopped } from "./own-nvda-trial/left-on.ts";
+import { CONTROL_PLANE_CHECKOUT_PATH } from "./control-plane-checkout.ts";
 import { deployLeaseId, deployLeaseTtlMs, releaseDeployLease, takeOverSsh } from "./fleet-leases/deploy-lease.ts";
 import { controlPlaneInvocation, sshToControlPlane } from "./control-plane-fleet.ts";
 import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
@@ -43,7 +46,7 @@ const DISPATCHER = fileURLToPath(new URL("./fleet-playbook.ts", import.meta.url)
 /** Both plays, each watched for its own half hour. */
 const BOTH_PLAYS_MS = 60 * 60_000;
 /** Exit statuses after which no play is left on the boxes: it succeeded, was refused, or ended having failed on some or all of them. */
-const NO_PLAY_LEFT = [0, 1, 2, 3, 6];
+const NO_PLAY_LEFT = [0, 1, 2, 3, 6, MOVED_ON_STATUS];
 /** How long the second play waits for a checkout or a fleet claim that another run took after the gates were asked. */
 const SECOND_PLAY_WAIT_MINUTES = 10;
 const SEND_TIMEOUT_MS = 10 * 60_000;
@@ -56,6 +59,8 @@ export type OwnNvdaDeps = BuildDeps & {
   leases: () => Lease[];
   /** `ansible/files/own-nvda.json`. */
   production: () => OwnNvdaPin;
+  /** The same file as the control machine now holds it, or null when it cannot be read as a pin. */
+  planeProduction: () => OwnNvdaPin | null;
 };
 
 /** A file of this machine, written to `path` on the control machine over the same route every command takes. */
@@ -103,6 +108,10 @@ const REAL_DEPS: OwnNvdaDeps = {
   askRelease,
   leases: liveLeases,
   production: () => (ownNvdaRun({ owner: "", off: false, pinPath: undefined }) as OwnNvdaRun).pin,
+  planeProduction: () => {
+    const pin = parseOwnNvdaPin(sshToControlPlane(`cat ${CONTROL_PLANE_CHECKOUT_PATH}/ansible/files/own-nvda.json`, { capture: true, ownGroup: true }));
+    return "refusal" in pin ? null : pin;
+  },
 };
 
 /** What refuses the command before anything is leased. */
@@ -114,15 +123,16 @@ function refusalOf(args: string[]): string | null {
   return "refusal" in run ? run.refusal : null;
 }
 
-const putBackCommand = (args: string[]): string =>
-  `pnpm run fleet:own-nvda -- --put-back --owner=${flagValue(args, "owner")} --limit=${flagValue(args, "limit")} --allow-protocol-change`;
-
 /** `status` is the command's exit; `playLeft` whether a play may still be on the boxes; `retake` whether the drift record is to be read again. */
 type Ended = { status: number; playLeft?: boolean; retake?: boolean };
 
 const afterPlay = (status: number): Ended => ({ status, playLeft: !NO_PLAY_LEFT.includes(status) });
 
-type Built = { pinPath: string | undefined; dir: string | undefined; made: string | null };
+type Built = {
+  pinPath: string | undefined; dir: string | undefined; made: string | null;
+  /** The build the gates are asked about, and where it is; `production` when nothing on the command line or a pin file names another. */
+  pin: OwnNvdaPin; heldIn: string; production: boolean;
+};
 
 /** The release is asked what it makes of the build: a refusal stops the production pin, and a build named by hand goes on with a warning. */
 function judgeBuild(trial: string, fileList: string, named: boolean, { askRelease: ask, say }: OwnNvdaDeps): string | null {
@@ -160,11 +170,23 @@ function readyBuild(args: string[], { scratch, lease }: { scratch: string; lease
       discard();
       return { refusal };
     }
-    return { pinPath: pinFileFor(build, given, scratch), dir: build.dir === DEFAULT_DIR ? undefined : build.dir, made };
+    return { pinPath: pinFileFor(build, given, scratch), dir: build.dir === DEFAULT_DIR ? undefined : build.dir, made, pin: build.pin, heldIn: build.dir, production: !build.named };
   } catch (cause) {
     discard();
     return { refusal: `REFUSING: the build could not be made ready: ${(cause as Error).message}. Nothing was started.` };
   }
+}
+
+/**
+ * A11-1154: the second play of a trial runs from the control machine's commit, and the production build is named by that commit's pin. Moved since the gates,
+ * the play is told the build they accepted.
+ */
+function acceptedBuild({ pinPath, dir, pin, heldIn, production }: Built, scratch: string, { planeProduction, say }: OwnNvdaDeps): Pick<Built, "pinPath" | "dir"> {
+  if (!production || JSON.stringify(planeProduction()) === JSON.stringify(pin)) return { pinPath, dir };
+  say(`  the control machine now names another production build of our NVDA: the one this run checked (run ${pin.runId}) is put on.\n`);
+  const written = join(scratch, "accepted-pin.json");
+  writeFileSync(written, JSON.stringify(pin));
+  return { pinPath: written, dir: heldIn };
 }
 
 /** How a run plays: one that has been stopped starts no other play. */
@@ -206,7 +228,8 @@ async function putOn(args: string[], lease: string, deps: OwnNvdaDeps, play: Pla
         return afterPlay(deployed);
       }
     }
-    const status = await play(ownNvdaPlayArgs(args, { ...addOn, ...(trial ? { waitMinutes: SECOND_PLAY_WAIT_MINUTES } : {}) }));
+    const second = trial ? { ...addOn, ...acceptedBuild(built, scratch, deps), waitMinutes: SECOND_PLAY_WAIT_MINUTES } : addOn;
+    const status = await play(ownNvdaPlayArgs(args, second));
     if (status !== 0 && trial) deps.say(`  our NVDA was NOT put on (exit ${status}). Put the boxes back with: ${putBackCommand(args)}\n`);
     return afterPlay(status);
   } finally {
@@ -223,7 +246,8 @@ async function putBack(args: string[], lease: string, deps: OwnNvdaDeps, play: P
   const status = deployed === 0 ? await play(ownNvdaPlayArgs(args, { ...addOn, waitMinutes: SECOND_PLAY_WAIT_MINUTES })) : deployed;
   // A11-1166: the deploy re-took the drift record while the boxes were still leased, so they were not read. Read again, whatever a play ended with.
   if (status !== 0) {
-    deps.say(`  the boxes are NOT all back (exit ${status}). Run this again: ${putBackCommand(args)}\n`);
+    const stopped: Stopped = { args, status, play: deployed === 0 ? "own-nvda.yml" : "deploy.yml", playLeft: afterPlay(status).playLeft! };
+    deps.say(leftOnMessage(stopped, deps.remote));
     return { ...afterPlay(status), retake: true };
   }
   return { status: removeTicketFolder({ owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say), retake: true };
@@ -299,4 +323,13 @@ async function runMode(args: string[], deps: OwnNvdaDeps, play: Play): Promise<n
   return underLease(args, (lease) => (mode === "put-back" ? putBack(args, lease, deps, play) : putOn(args, lease, deps, play)), deps);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = await ownNvdaCommand(process.argv.slice(2).filter((arg) => arg !== "--"));
+/**
+ * A11-1154: the whole command is of the control machine's commit, so that its own arguments and production pin are too. `--fetch-pinned` touches no box.
+ */
+async function main(given: string[]): Promise<number> {
+  if (given.includes(FETCH_PINNED)) return ownNvdaCommand(given);
+  const at = await onPlaneCommit({ entry: "src/fleet-own-nvda.ts", args: given, again: false }, planeDeps(REAL_DEPS.remote));
+  return at.kind === "ran" ? at.status : ownNvdaCommand(at.args);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = await main(process.argv.slice(2).filter((arg) => arg !== "--"));

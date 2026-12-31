@@ -300,13 +300,33 @@ pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-pin=<json
 pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=<boxes>                  # the ticket's build off, the pinned one back
 ```
 
-- **A put-on, in order:** what the command line shows to be wrong; one `maintain` lease on every box; the build, on the control machine and hashed there; both plays' gates (`--preflight`, which changes nothing); `deploy.yml --trial`, then `own-nvda.yml`, both under the lease. It refuses a box that is leased or recorded for another ticket (naming the holder), silent or busy. A gate that refuses releases the lease and removes a folder this run made. What another run takes between the two plays (the checkout, a fleet claim) is waited for up to 10 minutes and then refused.
-- **A put-back, in order:** lease, both gates, the manifest's worker (`deploy.yml`), the pinned build of our NVDA, then the ticket's folder on the control machine is removed, then the lease is released and the drift record is read again for the boxes (A11-1166; also after a play that failed, not while one may still run, and not under `--lease`). The worker goes first, so a box whose trial worker no longer answers can still be put back. Run it again after a failure part-way.
+- **A put-on, in order:** what the command line shows to be wrong; one `maintain` lease on every box; the build, on the control machine and hashed there; both plays' gates (`--preflight`, which changes nothing); `deploy.yml --trial`, then `own-nvda.yml`, both under the lease. It refuses a box that is leased or recorded for another ticket (naming the holder), silent or busy. A gate that refuses releases the lease and removes a folder this run made. A fleet claim another run takes between the two plays is waited for up to 10 minutes and then refused.
+- **A put-back, in order:** lease, both gates, the manifest's worker (`deploy.yml`), the pinned build of our NVDA, then the ticket's folder on the control machine is removed, then the lease is released and the drift record is read again for the boxes (A11-1166; also after a play that failed, not while one may still run, and not under `--lease`). The worker goes first, so a box whose trial worker no longer answers can still be put back. A play that does not succeed ends with each box, what is still on it (read from its trial record) and the command that finishes, with the flags this run was given.
+- **Which commit runs** is under [the commit a trial command runs from](#the-commit-a-trial-command-runs-from-a11-1154).
 - **Parked boxes need no flag** and are not woken or touched: a `deploy.yml` of named boxes leaves a parked box outside them alone and says so. A named box that is off and not parked is woken (A11-1163); one that is off and not named still refuses. A parked box cannot be named for a trial or for our NVDA.
 - **Where builds are kept.** A run by this command keeps its copy in `/var/lib/a11y/own-nvda-trials/<ticket>/<run id>/` (the two files and `vars.json`). A build counts as held only where its hashes are known and both files match them: the pinned build in `/var/lib/a11y/own-nvda`, the ticket's folder, or `/var/lib/a11y/own-nvda-<run id>/` with its `vars.json`. Otherwise the command fetches the run's artifact on the machine it runs on (which needs `gh`), checks GitHub's digest and copies it over. `--off` and `--put-back` remove the ticket's own folder, unless a box record of the ticket still names an add-on or another lease of it is live. Folders made by hand are never removed.
 - **A build the trial release does not list** is a warning when it was named (`--own-nvda-run`, `--own-nvda-pin`) and a refusal for the pinned build.
 
 The build is written into the box's trial record, so `fleet:status` says `TRIAL <box>: our NVDA <build> for <owner>`. A `fleet:deploy` without `--trial` keeps the record of our NVDA; `--off` removes it once the play has put the pinned build back. Our NVDA alone does not take the box from fleet jobs: guidepup's NVDA is untouched, and a job asks for ours by name.
+
+### The commit a trial command runs from (A11-1154)
+
+**A worker needs no branch of `control`.** This holds for `fleet:own-nvda` in its four modes, `fleet:deploy --trial` and `fleet:deploy --limit`, the idle end of a trial included, with `--preflight` too.
+
+| the copy the command is typed in (`HEAD`, or the `--ref` named) | what runs |
+|---|---|
+| no commit beyond `origin/main`, nothing uncommitted | the commit `/root/control` is on, which the command prints. `/root/control` is not moved |
+| commits of its own, pushed under that branch | the control machine is put on that branch, as before |
+| commits of its own that are not on origin | refused |
+| uncommitted changes: a tracked file, or an untracked one under `src/` or `ansible/` (but not `ansible/inventory.yml`) | refused, naming the files |
+
+**The program and the plays are of one commit**, because the command reads the pins, the protocol number and the plays' variables from its own tree. When the copy is on another commit than the control machine, the command runs from a temporary worktree of that commit, on the machine it was typed on, and removes it at the end. It links the copy's `node_modules` when the lockfiles are equal, and installs otherwise. A commit that origin does not have is refused by name; one that is not on `main` is run with a warning; one from before A11-1154 takes the old route.
+
+**A merge into `control` between the two plays of a command does not stop the second.** Each play asks which commit the control machine is on, so the second goes on from the new one. It is safe because a play takes nothing from the play before it but what is on the box, the lease and the trial record, none of which is in the checkout. Within a play, the program and the playbooks are of one commit, or differ in no file a play reads: the run never moves the checkout, and when it has moved in such a file before the unit starts, the run gives back what it took and starts again from the newer commit, for up to 10 minutes. The two plays are not pinned to one commit, since that would hold the follower off `/root/control` for as long as both take.
+
+If the merge between the plays moved the deploy pins, the box holds the worker released when its deploy ran, as every other box does until the next fleet deploy. In a trial, the second play is given the build of our NVDA that the gates accepted, even where the new commit's production pin names another.
+
+The follower looks for a running play and then moves the checkout without a lock shared with a play's start, so a play that starts within that moment can have the tree moved under it.
 
 ### Scheduled work takes leases too (A11-244)
 

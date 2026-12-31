@@ -43,6 +43,7 @@ type Given = {
   artifacts?: { name: string; expired?: boolean; digest?: string }[];
   /** What the copy to the control machine does to a file. */
   damage?: (path: string) => boolean;
+  planeProduction?: OwnNvdaPin | null;
   verdict?: Verdict | null; records?: object[] | string; leases?: Lease[];
 };
 
@@ -122,6 +123,7 @@ async function observed(args: string[], given: Given = {}) {
     },
     leases: () => given.leases ?? [],
     production: () => PRODUCTION,
+    planeProduction: () => given.planeProduction === undefined ? PRODUCTION : given.planeProduction,
     say: (line) => said.push(line),
   };
   try {
@@ -310,10 +312,10 @@ test("A11-1134: a put-back asks both gates, deploys the manifest's worker, takes
 });
 
 test("A11-1134: a put-back that fails part-way keeps the folder and says to run it again", async () => {
-  for (const [statuses, ran] of [[[0, 0, 1], 3], [[0, 0, 0, 1], 4]] as const) {
+  for (const [statuses, ran, stoppedAt] of [[[0, 0, 1], 3, "deploy\\.yml"], [[0, 0, 0, 1], 4, "own-nvda\\.yml"]] as const) {
     const run = await observed(PUT_BACK, { held: MINE, statuses: [...statuses] });
     assert.deepEqual([run.status, run.plays.length, run.ticket], [1, ran, true], run.said);
-    assert.match(run.said, /the boxes are NOT all back \(exit 1\)\. Run this again: pnpm run fleet:own-nvda -- --put-back/);
+    assert.match(run.said, new RegExp(`the boxes are NOT all back \\(${stoppedAt}, exit 1\\)[\\s\\S]*Finish it with: pnpm run fleet:own-nvda -- --put-back`));
     assert.deepEqual(run.asked, ["take", "release", "retake"]);
   }
   const refused = await observed(PUT_BACK, { held: MINE, statuses: [0, 2] });
