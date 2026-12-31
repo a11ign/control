@@ -266,3 +266,13 @@ test("a command of this checkout is stopped at its limit, and reads as maybe sti
 test("A11-1094: the put-back runs under the lease `trial-end-next` took, which is named as `decide.ts` names it", () => {
   assert.equal(endLease("a11y-worker-10", "ta-1"), endHolder({ box: "a11y-worker-10", id: "ta-1" }));
 });
+
+test("A11-1154: a put-back that ran from the control machine's commit is judged as before", () => {
+  const moved = "  running the program and the plays of control 0123456789ab, the commit the control machine is on.\n"
+    + "  the control machine is now on ba9876543210, where 1 file(s) a play reads differ. Nothing was started.\n  control moved on the control machine before the play started: trying again from the new commit.\n";
+  const started = startedMessage({ unit: playUnitName("deploy.yml"), host: "h" });
+  for (const ran of [{ status: 0, output: moved + started }, { status: 2, output: `${moved}REFUSING deploy.yml: x.\n` }]) {
+    const plain = { status: ran.status, output: ran.output.replace(moved, "") };
+    assert.deepEqual([outcomeOf(ran), mayStillRun(ran), reasonOf(ran)], [outcomeOf(plain), mayStillRun(plain), reasonOf(plain)]);
+  }
+});

@@ -3,7 +3,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chooseCommit, ownChanges } from "./choose.ts";
 import { MOVED_ON_LIMIT_MS } from "./run-at.ts";
@@ -147,6 +147,21 @@ test("A11-1154: the child has the copy's packages when the lockfiles are equal, 
   const merged = plane.merge("C", { "pnpm-lock.yaml": "other\n" });
   assert.deepEqual(await plane.on(DEPLOY, { deps: { install } }), { kind: "ran", status: 0 });
   assert.deepEqual(installed, [merged]);
+}));
+
+test("A11-1154: the worktree's program is started by its real path, also where the temporary folder is a link", () => inPlane(async (plane) => {
+  plane.merge("B");
+  mkdirSync(join(plane.root, "real-tmp"));
+  symlinkSync(join(plane.root, "real-tmp"), join(plane.root, "linked-tmp"));
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = join(plane.root, "linked-tmp");
+  try {
+    assert.deepEqual(await plane.on(DEPLOY), { kind: "ran", status: 0 });
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before;
+  }
+  const ran = plane.runs()[0]!;
+  assert.ok(ran.entry.startsWith(ran.tree), `${ran.entry} is not under ${ran.tree}`);
 }));
 
 test("A11-1154: a signal is passed to the play, and the worktree is removed", () => inPlane(async (plane) => {

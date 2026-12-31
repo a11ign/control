@@ -30,9 +30,9 @@ function machine(plane: PlaneSandbox) {
   return { here, put, records };
 }
 
-type Given = { afterFirstPlay: () => void };
+type Given = { afterFirstPlay: () => void; planeProductionFails?: boolean };
 
-async function command(plane: PlaneSandbox, args: string[], { afterFirstPlay }: Given) {
+async function command(plane: PlaneSandbox, args: string[], { afterFirstPlay, planeProductionFails = false }: Given) {
   const { here } = machine(plane);
   const asked: string[] = [];
   const said: string[] = [];
@@ -59,6 +59,7 @@ async function command(plane: PlaneSandbox, args: string[], { afterFirstPlay }: 
     },
     production: () => pinOf("51"),
     planeProduction: () => {
+      if (planeProductionFails) throw new Error("ssh: no route");
       const pin = parseOwnNvdaPin(readFileSync(join(plane.checkout, PIN_FILE), "utf8"));
       return "refusal" in pin ? null : pin;
     },
@@ -107,12 +108,12 @@ test("A11-1154: a copy older than the control machine runs both plays of a put-b
 
 const TRIAL = [...BOXES, "--trial=nvda-worker@0.30.7", `--trial-core=${"7".repeat(40)}`, "--allow-protocol-change"];
 
-async function putOn(plane: PlaneSandbox, mergedPin: OwnNvdaPin) {
+async function putOn(plane: PlaneSandbox, mergedPin: OwnNvdaPin, over: Partial<Given> = {}) {
   const { put } = machine(plane);
   put("/var/lib/a11y/own-nvda/nvda.zip", "zip");
   put("/var/lib/a11y/own-nvda/nvda.files.sha256", "list");
   let merged = "";
-  const run = await command(plane, TRIAL, { afterFirstPlay: () => { merged = plane.merge("B", { [PIN_FILE]: JSON.stringify(mergedPin) }); } });
+  const run = await command(plane, TRIAL, { ...over, afterFirstPlay: () => { merged = plane.merge("B", { [PIN_FILE]: JSON.stringify(mergedPin) }); } });
   assert.equal(run.status, 0, `${run.said}${plane.said()}`);
   assert.deepEqual(plays(plane), [["A", plane.first, "--playbook=deploy.yml"], ["B", merged, "--playbook=own-nvda.yml"]]);
   return { run, second: plane.runs().at(-1)! };
@@ -124,6 +125,13 @@ test("A11-1154: a merge between the plays of a put-on: the second play runs the 
     assert.equal(second.pin?.runId, "51", "the new commit's pin is not the build that was checked");
     assert.ok(second.args.includes("--own-nvda-dir=/var/lib/a11y/own-nvda"), second.args.join(" "));
     assert.match(run.said, /another production build of our NVDA: the one this run checked \(run 51\)/);
+  }));
+
+test("A11-1154: a control machine that cannot be asked for its pin does not stop a trial after its first play", () =>
+  inPlane({ [PIN_FILE]: JSON.stringify(pinOf("51")) }, async (plane) => {
+    const { second, run } = await putOn(plane, pinOf("51"), { planeProductionFails: true });
+    assert.equal(second.pin?.runId, "51");
+    assert.match(run.said, /could not be asked for its production build of our NVDA/);
   }));
 
 test("A11-1154: a merge that leaves the production pin alone adds no flag to the second play", () =>

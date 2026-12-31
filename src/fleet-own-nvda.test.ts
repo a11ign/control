@@ -320,6 +320,7 @@ test("A11-1134: a put-back that fails part-way keeps the folder and says to run 
   }
   const refused = await observed(PUT_BACK, { held: MINE, statuses: [0, 2] });
   assert.deepEqual([refused.status, refused.plays.length, refused.ticket, refused.asked], [2, 2, true, ["take", "release"]]);
+  assert.match(refused.said, /the boxes are NOT all back \(gates, exit 2\)[\s\S]*Finish it with:/, "a second try that a gate refuses still says what is left");
 });
 
 const record = (owner: string, ownNvda?: string) => ({ box: "a11y-worker-9", owner, release: "manifest", code: "manifest", core: "manifest", startedAt: "2026-12-29T00:00:00Z", ...(ownNvda ? { ownNvda } : {}) });

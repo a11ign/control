@@ -311,7 +311,7 @@ The build is written into the box's trial record, so `fleet:status` says `TRIAL 
 
 ### The commit a trial command runs from (A11-1154)
 
-**A worker needs no branch of `control`.** This holds for `fleet:own-nvda` in its four modes, `fleet:deploy --trial` and `fleet:deploy --limit`, the idle end of a trial included, with `--preflight` too.
+**A worker needs no branch of `control`.** This holds for `fleet:own-nvda` in its four modes, `fleet:deploy --trial` and `fleet:deploy --limit`, the idle end of a trial included, with `--preflight` too. A whole-fleet `fleet:deploy`, `fleet:provision` and `fleet:patch` run from the copy they are typed in, as before.
 
 | the copy the command is typed in (`HEAD`, or the `--ref` named) | what runs |
 |---|---|

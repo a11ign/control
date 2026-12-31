@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { controlMachine, type ControlMachine } from "../fleet-deploy-runs/control.fixture.ts";
 import { sandboxGitEnv } from "../git-safe-env.ts";
 import { isTrialRun, preflightBehindGates, stayOnPlaneCommit, type GatedRun } from "../fleet-playbook.ts";
+import { playEnv } from "../fleet-upgrade.ts";
 
 test("A11-1154: a trial put on or taken off asks which commit: own-nvda.yml, and deploy.yml of named boxes or of a trial", () => {
   assert.ok(isTrialRun(["--playbook=own-nvda.yml"]));
@@ -17,6 +18,12 @@ test("A11-1154: a trial put on or taken off asks which commit: own-nvda.yml, and
   assert.ok(isTrialRun(["--trial=nvda-worker@1.0.0"]));
   assert.ok(!isTrialRun(["--playbook=deploy.yml"]));
   assert.ok(!isTrialRun(["--playbook=provision-role.yml", "--limit=a11y-worker-6"]));
+});
+
+test("A11-1154: fleet:patch's plays stay on this tree, its deploy of named boxes included", () => {
+  const step = ["--playbook=deploy.yml", "--limit=a11y-worker-6"];
+  assert.equal(isTrialRun(step, playEnv({})), false);
+  assert.equal(isTrialRun(step, {}), true);
 });
 
 /** The control machine's checkout as a repository, with a commit that changes a playbook. */

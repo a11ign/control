@@ -15,8 +15,8 @@ export function putBackCommand(args: string[]): string {
 export type Stopped = {
   /** The command's own arguments. */
   args: string[]; status: number;
-  /** The play that did not succeed: after `deploy.yml`, our NVDA has not been touched either. */
-  play: "deploy.yml" | "own-nvda.yml";
+  /** What did not succeed: the gates, or a play. Only after `own-nvda.yml` has this put-back done the worker's part. */
+  play: "gates" | "deploy.yml" | "own-nvda.yml";
   /** Whether a play may still be on the boxes. */
   playLeft: boolean;
 };
@@ -39,7 +39,7 @@ function boxLines({ args, play }: Stopped, remote: (command: string, options?: {
   } catch (cause) {
     why = (cause as Error).message;
   }
-  const undone = play === "deploy.yml" ? "putting the released worker back and taking our NVDA off" : "taking our NVDA off";
+  const undone = play === "own-nvda.yml" ? "taking our NVDA off" : "putting the released worker back and taking our NVDA off";
   return `  what is on ${boxes.join(", ")} could not be read (${why}). Not done by this put-back: ${undone}.\n`;
 }
 

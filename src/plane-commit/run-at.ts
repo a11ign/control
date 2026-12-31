@@ -8,7 +8,7 @@
  * `MOVED_ON_STATUS`, and it is run again from the newer commit.
  */
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,8 @@ import { chooseCommit, readFacts } from "./choose.ts";
 export const PLANE_AT_FLAG = "--plane-at=";
 /** Set for the child, to the commit it runs from: that tree has nothing of its own, even when the control machine is on a branch being tried. */
 export const PLANE_TREE_ENV = "A11Y_PLANE_TREE";
+/** Set by a command whose other plays run from this tree (`fleet:patch`): its deploy of named boxes must not run from another commit than they do. */
+export const OWN_TREE_ENV = "A11Y_OWN_TREE";
 /** A commit that does not hold this file is from before the child could be held to it. */
 const THIS_FILE = "src/plane-commit/run-at.ts";
 /** As long as the second play of a command waits for the checkout. */
@@ -142,7 +144,8 @@ async function runAt({ commit, entry, args }: Run, git: Git, deps: PlaneDeps, st
   const child = (tree: string) => runNode(join(tree, entry), [...args.map(absolutePin), `${PLANE_AT_FLAG}${commit}`],
     { cwd: tree, env: { ...deps.env, [PLANE_TREE_ENV]: commit } }, stopped);
   if (headOf(git) === commit) return child(deps.root);
-  const made = mkdtempSync(join(tmpdir(), "a11y-plane-"));
+  // Resolved: a program's entry guard compares its own real path with the one it was started by.
+  const made = realpathSync(mkdtempSync(join(tmpdir(), "a11y-plane-")));
   const tree = join(made, "control");
   try {
     git.read("worktree", "add", "--quiet", "--detach", tree, commit);

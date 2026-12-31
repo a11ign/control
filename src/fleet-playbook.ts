@@ -91,7 +91,7 @@ import { bookRecords, deployLeaseTtlMs, leasedBoxes, trialChange, type RecordBoo
 // A11-1094: what lets runs of different boxes go side by side.
 import { bookedBoxes, givenAndStartedLine, isBlocked, parseWaitFlag, unitStartedAt, untilClear, type Blocked, type Clockwork } from "./fleet-deploy-runs/box-run.ts";
 import { holdRun, refuseBlocked, takenBy, type Hold } from "./fleet-deploy-runs/hold.ts";
-import { onPlaneCommit, planeDeps } from "./plane-commit/run-at.ts";
+import { OWN_TREE_ENV, onPlaneCommit, planeDeps } from "./plane-commit/run-at.ts";
 import { checkoutStepCommand, differMessage, parseCheckoutAnswer, stillOnCommitCheck, type CheckoutAnswer, type CheckoutRequest } from "./fleet-deploy-runs/checkout-step.ts";
 import { startCheckCommand } from "./fleet-deploy-runs/start-check.ts";
 import { wakeNamed, type WakeDeps } from "./fleet-deploy-runs/wake-named.ts";
@@ -2681,7 +2681,8 @@ function effectiveTarget(parsed: ReturnType<typeof parseArgs>, staged: Awaited<R
 }
 
 /** A11-1154: whether the run puts a trial on or takes it off: `own-nvda.yml`, or `deploy.yml` of named boxes or of a trial. */
-export function isTrialRun(argv: string[]): boolean {
+export function isTrialRun(argv: string[], env: Record<string, string | undefined> = process.env): boolean {
+  if (env[OWN_TREE_ENV]) return false;
   const chosen = flagValue(argv, "playbook") ?? "deploy.yml";
   return chosen === "own-nvda.yml" || (chosen === "deploy.yml" && (flagValue(argv, "limit") !== undefined || flagValue(argv, "trial") !== undefined));
 }
@@ -3016,7 +3017,8 @@ export async function stayOnPlaneCommit({ chosen, planeAt, layerCommits }: { cho
   process.stdout.write(`\n  playbook: ${chosen}   commit: ${planeAt.slice(0, 12)}, the control machine's own\n\n`);
   const step = moveControlPlane({ ref: "HEAD", expected: planeAt, layerCommits, stay: true }, deps);
   if (step.action === "moved-on") {
-    process.stderr.write(`  the control machine is now on ${step.head.slice(0, 12)}, where ${step.files.join(", ")} differ. Nothing was started.\n`);
+    // No file is named: the idle end reads this output, and a play's name in it is taken as the reason a put-back failed.
+    process.stderr.write(`  the control machine is now on ${step.head.slice(0, 12)}, where ${step.files.length} file(s) a play reads differ. Nothing was started.\n`);
     exit(MOVED_ON_STATUS);
   }
   if (step.action === "kept") process.stdout.write(`  the control machine has moved to ${step.head.slice(0, 12)}, and no file a play reads differs\n`);

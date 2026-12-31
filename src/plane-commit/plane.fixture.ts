@@ -22,7 +22,7 @@ const flag = (name) => args.find((arg) => arg.startsWith("--" + name + "="))?.sl
 const head = (dir) => execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const planeAt = flag("plane-at");
 const pin = flag("own-nvda-pin");
-appendFileSync(process.env.STAND_IN_LOG, JSON.stringify({ version: "${version}", args, planeAt, tree: process.cwd(), pin: pin && JSON.parse(readFileSync(pin, "utf8")) }) + "\\n");
+appendFileSync(process.env.STAND_IN_LOG, JSON.stringify({ version: "${version}", args, entry: process.argv[1], planeAt, tree: process.cwd(), pin: pin && JSON.parse(readFileSync(pin, "utf8")) }) + "\\n");
 if (process.env.STAND_IN_WAITS) { process.on("SIGTERM", () => process.exit(143)); appendFileSync(process.env.STAND_IN_WAITS, "up"); await new Promise((done) => setTimeout(done, 30000)); }
 if (process.env.STAND_IN_STATUS) process.exit(Number(process.env.STAND_IN_STATUS));
 if (args.includes("--preflight") || !process.env.FAKE_CONTROL) process.exit(0);
@@ -38,7 +38,7 @@ if (args.includes("--off")) {
 }
 `;
 
-export type StandInRun = { version: string; args: string[]; planeAt?: string; tree: string; pin?: { runId: string } };
+export type StandInRun = { entry: string; version: string; args: string[]; planeAt?: string; tree: string; pin?: { runId: string } };
 
 export function planeSandbox(files: Record<string, string> = {}) {
   const sandbox = makeSandbox();

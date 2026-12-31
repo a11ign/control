@@ -182,8 +182,12 @@ function readyBuild(args: string[], { scratch, lease }: { scratch: string; lease
  * the play is told the build they accepted.
  */
 function acceptedBuild({ pinPath, dir, pin, heldIn, production }: Built, scratch: string, { planeProduction, say }: OwnNvdaDeps): Pick<Built, "pinPath" | "dir"> {
-  if (!production || JSON.stringify(planeProduction()) === JSON.stringify(pin)) return { pinPath, dir };
-  say(`  the control machine now names another production build of our NVDA: the one this run checked (run ${pin.runId}) is put on.\n`);
+  if (!production) return { pinPath, dir };
+  let now: OwnNvdaPin | null;
+  // The trial worker is already on the boxes: a read that fails must not end the run here.
+  try { now = planeProduction(); } catch { now = null; }
+  if (JSON.stringify(now) === JSON.stringify(pin)) return { pinPath, dir };
+  say(`  the control machine ${now ? "now names another production build" : "could not be asked for its production build"} of our NVDA: the one this run checked (run ${pin.runId}) is put on.\n`);
   const written = join(scratch, "accepted-pin.json");
   writeFileSync(written, JSON.stringify(pin));
   return { pinPath: written, dir: heldIn };
@@ -240,7 +244,11 @@ async function putOn(args: string[], lease: string, deps: OwnNvdaDeps, play: Pla
 async function putBack(args: string[], lease: string, deps: OwnNvdaDeps, play: Play): Promise<Ended> {
   const addOn = { off: true, lease };
   const refused = await preflight([deployArgs(args, { lease, preflight: true }), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], play);
-  if (refused !== 0) return { status: refused };
+  if (refused !== 0) {
+    // A second try at a box left half put back can be refused here: what is on it still needs saying.
+    deps.say(leftOnMessage({ args, status: refused, play: "gates", playLeft: false }, deps.remote));
+    return { status: refused };
+  }
   // The worker first: a box whose trial worker no longer answers can then still be put back, since own-nvda.yml needs /health.
   const deployed = await play(deployArgs(args, { lease }));
   const status = deployed === 0 ? await play(ownNvdaPlayArgs(args, { ...addOn, waitMinutes: SECOND_PLAY_WAIT_MINUTES })) : deployed;
