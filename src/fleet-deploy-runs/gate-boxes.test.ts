@@ -68,10 +68,15 @@ test("A11-1175: a refusal for parked boxes tells nobody to wake them; beside an 
     assert.doesNotMatch(only, /fleet:wake|needs:chairman/);
     assert.deepEqual(heldBoxes(only), [PARKED]);
   }
-  const both = refused([PARKED], [OUTSIDE]);
+  const both = refused([PARKED, OUTSIDE]);
   assert.ok(both.split("\n").includes(line), both);
-  assert.match(both, /fleet:wake[^]*needs:chairman/);
+  assert.match(both, /fleet:wake[^]*needs:chairman[^]*fleet:link-view/);
   assert.deepEqual(heldBoxes(both), [PARKED, OUTSIDE]);
+  // The only OFF box is parked: the unknown one gets its better read, and nobody a walk.
+  const mixed = refused([PARKED], [OUTSIDE]);
+  assert.doesNotMatch(mixed, /fleet:wake|needs:chairman/);
+  assert.match(mixed, /fleet:link-view/);
+  assert.match(refused([], [OUTSIDE]), /fleet:wake[^]*needs:chairman/, "an unparked unknown box alone keeps the advice it had");
 });
 
 test("A11-1175: the gate's own refusal of a parked box carries the parked words, for a named deploy and a run over the fleet", async () => {

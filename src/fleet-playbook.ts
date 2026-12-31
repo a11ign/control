@@ -1749,10 +1749,10 @@ function readLeasedBoxes(fail: (message: string) => never): Record<string, strin
  */
 function holdRefusal({ chosen, off, unknown, named, parked }: { chosen: string; off: string[]; unknown: string[]; named: string[]; parked: Map<string, Parked>; }): string {
   const held = [...off, ...unknown];
-  const advice = [
+  const offAdvice = [
     "  An OFF box is a walk only the chairman can make: after one `npm run fleet:wake -- <name>`, label the row",
     "  `needs:chairman` and @-mention `@DanBeckDev` in the brief naming the box by inventory name (the label is read;",
-    "  a sentence is not). An UNKNOWN box needs a better read: `npm run fleet:link-view`.",
+    "  a sentence is not).",
   ];
   return [
     `REFUSING ${chosen}: fleet:status holds this write at layer 2 (#1313).`,
@@ -1760,7 +1760,9 @@ function holdRefusal({ chosen, off, unknown, named, parked }: { chosen: string; 
     `  unknown:          ${unknown.join(", ") || "none"}`,
     ...(named.length ? [`  already named with --allow-offline: ${named.join(", ")}`] : []),
     ...doNotWakeLines(held, parked),
-    ...(anyToWake(held, parked) ? advice : []),
+    // Where the only OFF boxes are parked, there is no walk to ask for, whatever is unknown beside them.
+    ...(anyToWake(off.length ? off : unknown, parked) ? offAdvice : []),
+    ...(anyToWake(held, parked) ? ["  An UNKNOWN box needs a better read: `npm run fleet:link-view`."] : []),
     "  To proceed past them deliberately, name each one: --allow-offline=<name> (repeatable).",
   ].join("\n");
 }
