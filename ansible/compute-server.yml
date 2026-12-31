@@ -1,0 +1,164 @@
+---
+# THE COMPUTE SERVER: one Ubuntu machine that runs containers under K3s, with Kueue as the queue. Foresay's copies and heavy test runs go here.
+#
+#     ansible-playbook -i <inventory with the group a11y_compute> ansible/compute-server.yml
+#
+# It is its own group and its own inventory (`compute/inventory.example.yml`), so no playbook for the Windows boxes can reach it and this one cannot reach them.
+# Every download is an exact version checked against a hash written here: moving a version is an edit of this file, in its own pull request.
+- name: The compute server
+  hosts: a11y_compute
+  become: true
+  gather_facts: true
+  vars:
+    k3s_version: v1.37.4+k3s1
+    k3s_binary_sha256: ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
+    k3s_install_sha256: ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b
+    kueue_version: v0.21.2
+    kueue_manifest_sha256: ae04f2b736de3dca279bcb34d15ef5109dfd45599f573975ca6d04bb2226e910
+    kubelet_conf_dir: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
+    downloads: /var/lib/a11ign-compute
+    kubectl: /usr/local/bin/k3s kubectl
+  tasks:
+    - name: This is the machine the playbook was written for
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - ansible_facts['architecture'] == 'x86_64'
+        fail_msg: "Written for Ubuntu on x86_64, and this is {{ ansible_facts['distribution'] }} on {{ ansible_facts['architecture'] }}."
+
+    - name: What the server needs from Ubuntu
+      ansible.builtin.apt:
+        name: [ufw, smartmontools, lm-sensors, unattended-upgrades]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    # Log in and the cluster's own networks, and nothing else: the cluster's API (6443) is not open to the house network.
+    # The two networks are K3s's defaults, and its own documentation asks for both rules where ufw is on.
+    - name: Who may reach the server
+      ansible.builtin.command: "ufw allow {{ item }}"
+      loop:
+        - 22/tcp
+        - from 10.42.0.0/16 to any
+        - from 10.43.0.0/16 to any
+      register: allowed
+      changed_when: "'existing rule' not in allowed.stdout"
+
+    - name: Everything else is refused
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - ufw default deny incoming
+        - ufw --force enable
+      changed_when: false
+
+    - name: Read the firewall back
+      ansible.builtin.command: ufw status verbose
+      register: firewall
+      changed_when: false
+
+    - name: The firewall is on, and refuses what is not named above
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in firewall.stdout"
+          - "'deny (incoming)' in firewall.stdout"
+
+    # A browser opens many files and watches; Ubuntu's defaults are for one person's desktop.
+    - name: Room for many browsers at once
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/90-a11ign-compute.conf
+        mode: "0644"
+        content: |
+          fs.inotify.max_user_instances = 8192
+          fs.inotify.max_user_watches = 1048576
+      register: limits
+
+    - name: Those limits take effect
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/90-a11ign-compute.conf
+      when: limits is changed
+      changed_when: true
+
+    - name: Folders for the downloads and the settings
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: ["{{ downloads }}", /etc/rancher/k3s, "{{ kubelet_conf_dir }}"]
+
+    - name: K3s's settings
+      ansible.builtin.copy:
+        src: compute/files/k3s-config.yaml
+        dest: /etc/rancher/k3s/config.yaml
+        mode: "0600"
+      register: k3s_settings
+
+    - name: The kubelet's settings
+      ansible.builtin.copy:
+        src: compute/files/kubelet.conf
+        dest: "{{ kubelet_conf_dir }}/90-a11ign.conf"
+        mode: "0644"
+      register: kubelet_settings
+
+    - name: The K3s program, at the pinned version
+      ansible.builtin.get_url:
+        url: "https://github.com/k3s-io/k3s/releases/download/{{ k3s_version | urlencode }}/k3s"
+        dest: /usr/local/bin/k3s
+        checksum: "sha256:{{ k3s_binary_sha256 }}"
+        mode: "0755"
+      register: k3s_binary
+
+    - name: K3s's own installer, which writes its service
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/k3s-io/k3s/{{ k3s_version | urlencode }}/install.sh"
+        dest: "{{ downloads }}/k3s-install.sh"
+        checksum: "sha256:{{ k3s_install_sha256 }}"
+        mode: "0755"
+
+    - name: K3s's service is there
+      ansible.builtin.command:
+        cmd: "{{ downloads }}/k3s-install.sh"
+        creates: /etc/systemd/system/k3s.service
+      environment:
+        INSTALL_K3S_SKIP_DOWNLOAD: "true"
+      register: k3s_service
+
+    - name: K3s takes up a new version or new settings
+      ansible.builtin.systemd_service:
+        name: k3s
+        state: restarted
+      when: k3s_service is not changed and (k3s_settings is changed or kubelet_settings is changed or k3s_binary is changed)
+
+    - name: The server says it is ready
+      ansible.builtin.command: "{{ kubectl }} wait --for=condition=Ready node --all --timeout=10s"
+      register: ready
+      until: ready.rc == 0
+      retries: 18
+      delay: 5
+      changed_when: false
+
+    - name: Kueue's manifest, at the pinned version
+      ansible.builtin.get_url:
+        url: "https://github.com/kubernetes-sigs/kueue/releases/download/{{ kueue_version }}/manifests.yaml"
+        dest: "{{ downloads }}/kueue.yaml"
+        checksum: "sha256:{{ kueue_manifest_sha256 }}"
+        mode: "0644"
+      register: kueue_manifest
+
+    # `--server-side`: its definitions are larger than the note a plain `apply` leaves on what it writes.
+    - name: Kueue is installed
+      ansible.builtin.command: "{{ kubectl }} apply --server-side -f {{ downloads }}/kueue.yaml"
+      changed_when: kueue_manifest is changed
+
+    - name: Kueue answers
+      ansible.builtin.command: "{{ kubectl }} -n kueue-system rollout status deployment/kueue-controller-manager --timeout=180s"
+      changed_when: false
+
+    # The one setting a wrong file name or a changed default would lose without a word, so it is read back from the running kubelet.
+    - name: Read the kubelet's settings back
+      ansible.builtin.command: "{{ kubectl }} get --raw /api/v1/nodes/{{ ansible_facts['hostname'] }}/proxy/configz"
+      register: configz
+      changed_when: false
+
+    - name: A page that takes too much memory loses its tab, not its whole copy
+      ansible.builtin.assert:
+        that: (configz.stdout | from_json).kubeletconfig.singleProcessOOMKill
+        fail_msg: "singleProcessOOMKill is not on: the kernel would end every process of a container that passes its memory limit."

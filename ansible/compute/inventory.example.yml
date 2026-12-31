@@ -1,0 +1,8 @@
+# The compute server's own inventory. The real one holds a real address and is kept out of git, like the boxes'.
+all:
+  children:
+    a11y_compute:
+      hosts:
+        a11ign-server:
+          ansible_host: 192.0.2.30
+          ansible_user: claude
