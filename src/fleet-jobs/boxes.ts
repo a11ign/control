@@ -38,9 +38,14 @@ type Inventory = () => FleetWorker[];
 const targetOf = (box: { name: string; url: string; mac?: string }): WakeTarget =>
   ({ name: box.name, host: new URL(box.url).hostname, mac: box.mac ?? null });
 
+/** How long a box that did not come up when woken is left alone: a try takes `WAKE_DEADLINE_MS`, in which the service starts no other job. */
+const LEFT_ASLEEP_MS = 30 * 60_000;
+
 /** The real resolver: the inventory is read over the control plane's route, boxes are chosen least-loaded by `resolveDispatch` and woken. */
-export function inventoryResolver({ inventory = readInventory, log = () => {}, wake = wakeFleet, dispatch = resolveDispatch }:
-  { inventory?: Inventory; log?: (line: string) => void; wake?: typeof wakeFleet; dispatch?: typeof resolveDispatch } = {}): BoxResolver {
+export function inventoryResolver({ inventory = readInventory, log = () => {}, wake = wakeFleet, dispatch = resolveDispatch, now = Date.now }:
+  { now?: () => number; inventory?: Inventory; log?: (line: string) => void; wake?: typeof wakeFleet; dispatch?: typeof resolveDispatch } = {}): BoxResolver {
+  const stayedDown = new Map<string, number>();
+  const mayWake = (name: string) => now() - (stayedDown.get(name) ?? -Infinity) >= LEFT_ASLEEP_MS;
   return {
     async known() { return inventory().map((box) => box.name); },
 
@@ -60,9 +65,10 @@ export function inventoryResolver({ inventory = readInventory, log = () => {}, w
       if (request.kind === "named") return chooseNamed(request.names, all, { everyBox, log, wake });
       const asked: DispatchRequest = request.kind === "ready" ? "ready" : request.count;
       if (!all.length) return { refusal: "every box in the inventory is held by another job, or parked" };
-      const choice = await dispatch({ request: asked, pool: all.map(targetOf) }, { log, wake });
+      const choice = await dispatch({ request: asked, pool: all.map(targetOf), mayWake: all.map((box) => box.name).filter(mayWake) }, { log, wake });
       if (choice.refusal !== null) return { refusal: choice.refusal };
       const gone = choice.dropped ?? [];
+      for (const { name } of gone) stayedDown.set(name, now());
       const notes = choice.notes.map((note) => withoutAddresses(note, gone));
       if (!choice.chosen.length) return { refusal: notes.join(" ") || "no box is ready" };
       const boxNamed = (name: string): Box => ({ name, url: all.find((box) => box.name === name)!.url });

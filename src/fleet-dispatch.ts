@@ -119,13 +119,20 @@ function readLedgerLoad(now: number): Load {
  * Probe the pool, choose, then wake the chosen and keep the ones that answer. A box that was ready a moment ago
  * and has gone (auto-off powers an idle box down after five minutes) is dropped and named, and the result is
  * short rather than padded.
+ *
+ * `mayWake` names the boxes that may be woken to make up a count when too few are ready: an idle fleet is a fleet
+ * that auto-off has powered down, so a count that looked at ready boxes alone would wait beside boxes that are free.
  */
-export async function resolveDispatch({ request, pool }: { request: DispatchRequest; pool: WakeTarget[] }, deps: DispatchDeps = {}): Promise<Choice> {
+export async function resolveDispatch({ request, pool, mayWake = [] }: { request: DispatchRequest; pool: WakeTarget[]; mayWake?: string[] }, deps: DispatchDeps = {}): Promise<Choice> {
   const { probe = probeWorker, readLoad = readLedgerLoad, wake = wakeFleet, now = Date.now, log = () => {} } = deps;
   const probes = await Promise.all(pool.map((target) => probe(`http://${target.host}:${WORKER_PORT}`)));
   const states = pool.map((target, i): PoolBox => ({ name: target.name, state: stateOfProbe(probes[i] as Probe) }));
-  const choice = chooseWorkers({ request, pool: states, load: readLoad(now()) });
-  if (choice.refusal !== null || !choice.chosen.length) return choice;
+  const load = readLoad(now());
+  const ready = chooseWorkers({ request, pool: states, load });
+  if (ready.refusal !== null) return ready;
+  const silent = pool.filter((target, i) => probes[i]!.outcome === "no-answer" && mayWake.includes(target.name)).map((target) => target.name);
+  const choice = withAsleep(ready, request, silent.sort(leastLoadedFirst(load)));
+  if (!choice.chosen.length) return choice;
 
   const results = await wake(pool.filter((target) => choice.chosen.includes(target.name)), { log });
   const gone = results.filter(wakeFailed);
@@ -134,6 +141,17 @@ export async function resolveDispatch({ request, pool }: { request: DispatchRequ
   return { chosen, refusal: null, dropped: gone,
     short: request !== "ready" && chosen.length < request,
     notes: [...choice.notes, `Chosen, then did not come up when woken, so left out: ${gone.map((r) => wakeReportLine(r)).join("; ")}`] };
+}
+
+type Chosen = Extract<Choice, { refusal: null }>;
+
+/** A count that too few ready boxes meet, made up from the boxes that are asleep. `ready` asks for no number, so nothing is added to it. */
+function withAsleep(ready: Chosen, request: DispatchRequest, asleep: string[]): Chosen {
+  const woken = request === "ready" ? [] : asleep.slice(0, request - ready.chosen.length);
+  if (!woken.length) return ready;
+  const chosen = [...ready.chosen, ...woken];
+  return { chosen, refusal: null, short: request !== "ready" && chosen.length < request,
+    notes: [`${ready.chosen.length} of the boxes asked for were ready, so these were woken: ${woken.join(", ")}.`] };
 }
 
 const NAME_SHAPE = /^[\w.-]+$/;
