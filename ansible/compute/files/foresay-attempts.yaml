@@ -1,0 +1,44 @@
+# JOBS ASKED FOR AS foresay ON EVERY RUN OF THE PLAYBOOK, each a dry run that never starts: the first is a copy of Foresay and is taken, and every other asks for one thing too many and is
+# refused by the policy of foresay-access.yaml. The tests hold the policy's own expressions to the same jobs.
+- name: a copy of Foresay
+  taken: true
+  job: &job
+    apiVersion: batch/v1
+    kind: Job
+    metadata: {name: attempt, namespace: foresay}
+    spec:
+      template:
+        spec: &pod
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          hostPID: true
+          securityContext: {runAsUser: 1500, runAsGroup: 1500}
+          containers:
+            - &container
+              name: copy
+              image: localhost/foresay-copy:3
+              command: ["true"]
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              volumeMounts: [{name: home, mountPath: /home/foresay}]
+          volumes: [{name: home, hostPath: {path: /home/foresay}}, {name: shm, emptyDir: {medium: Memory}}]
+- {name: root, job: {<<: *job, spec: {template: {spec: {<<: *pod, securityContext: {runAsUser: 0, runAsGroup: 1500}}}}}}
+- {name: the group of root, job: {<<: *job, spec: {template: {spec: {<<: *pod, securityContext: {runAsUser: 1500, runAsGroup: 0}}}}}}
+- {name: no user named, job: {<<: *job, spec: {template: {spec: {<<: *pod, securityContext: {}}}}}}
+- {name: one more group, job: {<<: *job, spec: {template: {spec: {<<: *pod, securityContext: {runAsUser: 1500, runAsGroup: 1500, supplementalGroups: [0]}}}}}}
+- {name: a group for its files, job: {<<: *job, spec: {template: {spec: {<<: *pod, securityContext: {runAsUser: 1500, runAsGroup: 1500, fsGroup: 0}}}}}}
+- {name: the whole disk, job: {<<: *job, spec: {template: {spec: {<<: *pod, volumes: [{name: home, hostPath: {path: /}}]}}}}}
+- {name: a secret as a folder, job: {<<: *job, spec: {template: {spec: {<<: *pod, volumes: [{name: home, secret: {secretName: driver}}]}}}}}
+- {name: the network of the machine, job: {<<: *job, spec: {template: {spec: {<<: *pod, hostNetwork: true}}}}}
+- {name: the shared memory of the machine, job: {<<: *job, spec: {template: {spec: {<<: *pod, hostIPC: true}}}}}
+- {name: a key of the cluster, job: {<<: *job, spec: {template: {spec: {<<: *pod, automountServiceAccountToken: true}}}}}
+- {name: a container that runs first, job: {<<: *job, spec: {template: {spec: {<<: *pod, initContainers: [{<<: *container, name: first}]}}}}}
+- {name: another image, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, image: "docker.io/library/ubuntu:26.04"}]}}}}}
+- {name: a secret as a value, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, env: [{name: KEY, valueFrom: {secretKeyRef: {name: driver, key: token}}}]}]}}}}}
+- {name: a secret as its environment, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, envFrom: [{secretRef: {name: driver}}]}]}}}}}
+- {name: a port of the machine, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, ports: [{containerPort: 80, hostPort: 8080}]}]}}}}}
+- {name: a container as root, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, securityContext: {runAsUser: 0, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}]}}}}}
+- {name: a container in the group of root, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, securityContext: {runAsGroup: 0, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}]}}}}}
+- {name: a way to more rights, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, securityContext: {capabilities: {drop: [ALL]}}}]}}}}}
+- {name: a privileged container, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, securityContext: {privileged: true}}]}}}}}
+- {name: a power more, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL], add: [NET_ADMIN]}}}]}}}}}
+- {name: the powers a container is given by default, job: {<<: *job, spec: {template: {spec: {<<: *pod, containers: [{<<: *container, securityContext: {allowPrivilegeEscalation: false}}]}}}}}

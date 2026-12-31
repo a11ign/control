@@ -152,6 +152,85 @@
       ansible.builtin.command: "{{ kubectl }} -n kueue-system rollout status deployment/kueue-controller-manager --timeout=180s"
       changed_when: false
 
+    # The user copies of Foresay run as, in a container and outside it. No password and no key: `sudo -iu foresay` from a login that may.
+    # Its number is in the policy of compute/files/foresay-access.yaml too, and a test holds the two together.
+    - name: The user foresay
+      ansible.builtin.group: {name: foresay, gid: 1500}
+
+    - name: The user foresay, with a home of its own
+      ansible.builtin.user: {name: foresay, uid: 1500, group: foresay, home: /home/foresay, shell: /bin/bash, password_lock: true}
+
+    - name: The queues, and what foresay may do in the cluster
+      ansible.builtin.copy:
+        src: "compute/files/{{ item }}"
+        dest: "{{ downloads }}/{{ item }}"
+        mode: "0644"
+      loop: [queues.yaml, foresay-access.yaml]
+      register: cluster_files
+
+    # Tried again for a while: Kueue's own check of what is applied can lag behind its deployment.
+    - name: The cluster has them
+      ansible.builtin.command: "{{ kubectl }} apply --server-side -f {{ downloads }}/queues.yaml -f {{ downloads }}/foresay-access.yaml"
+      register: applied
+      until: applied.rc == 0
+      retries: 12
+      delay: 5
+      changed_when: cluster_files is changed
+
+    - name: The queues take jobs
+      ansible.builtin.command: "{{ kubectl }} wait --for=condition=Active clusterqueue/foresay clusterqueue/tests --timeout=60s"
+      changed_when: false
+
+    - name: Read foresay's key of the cluster
+      ansible.builtin.command: "{{ kubectl }} -n foresay get secret driver -o jsonpath={.data}"
+      register: driver_key
+      until: "'token' in driver_key.stdout"
+      retries: 6
+      delay: 2
+      changed_when: false
+      no_log: true
+
+    - name: Foresay's folder for the key
+      ansible.builtin.file: {path: /home/foresay/.kube, state: directory, owner: foresay, group: foresay, mode: "0700"}
+
+    - name: Foresay's key of the cluster
+      ansible.builtin.copy:
+        dest: /home/foresay/.kube/config
+        owner: foresay
+        group: foresay
+        mode: "0600"
+        content: |
+          apiVersion: v1
+          kind: Config
+          clusters: [{name: compute, cluster: {server: "https://127.0.0.1:6443", certificate-authority-data: "{{ (driver_key.stdout | from_json)['ca.crt'] }}"}}]
+          users: [{name: driver, user: {token: "{{ (driver_key.stdout | from_json).token | b64decode }}"}}]
+          contexts: [{name: compute, context: {cluster: compute, user: driver, namespace: foresay}}]
+          current-context: compute
+      no_log: true
+
+    # Read back as foresay: that it may start a job here, and reaches neither another namespace nor the cluster's keys.
+    - name: What foresay may do in the cluster
+      ansible.builtin.command: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config auth can-i {{ item.may }}"
+      loop:
+        - {may: create jobs, says: "yes"}
+        - {may: create pods, says: "no"}
+        - {may: get secrets, says: "no"}
+        - {may: create jobs -n default, says: "no"}
+      loop_control: {label: "{{ item.may }}"}
+      register: may
+      changed_when: false
+      failed_when: may.stdout != item.says
+
+    - name: The server takes a copy of Foresay, and refuses every job that asks for more
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config create --dry-run=server -f -"
+        stdin: "{{ item.job | to_json }}"
+      loop: "{{ lookup('file', 'compute/files/foresay-attempts.yaml') | from_yaml }}"
+      loop_control: {label: "{{ item.name }}"}
+      register: attempt
+      changed_when: false
+      failed_when: "(attempt.rc != 0) if item.taken | default(false) else (attempt.rc == 0 or \"'foresay-copies'\" not in attempt.stderr)"
+
     # The one setting a wrong file name or a changed default would lose without a word, so it is read back from the running kubelet.
     - name: Read the kubelet's settings back
       ansible.builtin.command: "{{ kubectl }} get --raw /api/v1/nodes/{{ ansible_facts['hostname'] }}/proxy/configz"
