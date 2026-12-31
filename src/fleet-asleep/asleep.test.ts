@@ -109,7 +109,8 @@ async function assertTodaysWords(checkout: string, parked = false) {
   assert.equal(status.rows[0]!.asleepSince, undefined);
   assert.equal(status.linkLayer.lines[0], `OFF THE NETWORK (no layer-2 answer from ${BOX}: check cable and power)`);
   assert.equal(status.linkLayer.lines.at(-1), `fleet write: HOLD — off the network: ${BOX}; unknown: none`);
-  assert.match(shown, /only the chairman/);
+  // A11-1175: a parked box is not woken, and nobody is sent to it.
+  assert.equal(/only the chairman|fleet:wake/.test(shown), !parked, shown);
   assert.match(shown, /EHOSTUNREACH/);
   assert.equal("asleep" in status.linkLayer.gate!, false);
 }
@@ -143,7 +144,7 @@ test("Wanted 3: records that cannot be read call no box asleep, keep today's wor
   });
 });
 
-test("Wanted 4: a parked box with a stamp and a proof keeps today's words and is never asleep", () =>
+test("Wanted 4: a parked box with a stamp and a proof is never asleep, and holds with no advice to wake it", () =>
   withCheckout(OURS, async (checkout) => {
     await assertTodaysWords(checkout, true);
     const { status } = await statusOver(checkout, [workerOf(BOX, true)]);

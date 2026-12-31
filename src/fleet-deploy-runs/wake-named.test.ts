@@ -33,9 +33,9 @@ test("the boxes woken are exactly the named silent ones: not one that is not nam
   assert.deepEqual([parked.wake, /off the network:\s+a11y-worker-9/.test(parked.refusal!)], [undefined, true]);
 });
 
-test("a box that is off and not named still holds the write, and a run over the fleet wakes none", async () => {
+test("a box that is off and not named is neither woken nor held on, and a run over the fleet wakes none", async () => {
   const other = await gate("deploy.yml", "a11y-worker-2", { off: ["a11y-worker-2", "a11y-worker-3"] });
-  assert.match(other.refusal!, /off the network:\s+a11y-worker-3$/m);
+  assert.deepEqual([other.refusal, other.wake], [null, ["a11y-worker-2"]]);
   const fleet = await gate("deploy.yml", undefined, { asleep: ["a11y-worker-2"] });
   assert.equal(fleet.wake, undefined);
   assert.match(fleet.refusal!, /asleep: a11y-worker-2\. Wake them first/);
