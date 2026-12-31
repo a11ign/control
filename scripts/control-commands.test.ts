@@ -11,7 +11,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -80,6 +83,51 @@ test("A11-205: the patch window's timer command is gone, no schedule command ins
   assert.match(manifest.scripts["fleet:freeze-schedule"], /freeze-schedule\.yml$/);
 });
 
-test("A11-1163: pnpm's shell is replaced by node, so that a SIGTERM to `pnpm run` reaches the deploy", () => {
-  for (const name of ["fleet:deploy", "fleet:own-nvda"]) assert.match(manifest.scripts[name]!, /^exec node src\//, name);
-});
+/**
+ * A11-1163: `pnpm run` starts a script in a shell, and a shell does not pass a signal on to what it started. The command's own text is run here, by a
+ * real `pnpm run`, over a stand-in program at the path it names: it holds a file for a lease and gives it back through the deploy's own stop handler.
+ */
+const STAND_IN = `
+import { rmSync, writeFileSync } from "node:fs";
+import { stopHandler } from ${JSON.stringify(new URL("../src/fleet-deploy-runs/stop.ts", import.meta.url).href)};
+stopHandler(process.exit, () => {}).onStop(() => rmSync("lease"));
+writeFileSync("lease", "");
+writeFileSync("pid", String(process.pid));
+setInterval(() => {}, 1_000);
+`;
+
+const alive = (pid: number): boolean => {
+  try { return process.kill(pid, 0); } catch { return false; }
+};
+
+async function until(done: () => boolean, ms: number): Promise<boolean> {
+  for (const end = Date.now() + ms; !done(); await new Promise((again) => setTimeout(again, 20))) if (Date.now() > end) return false;
+  return true;
+}
+
+async function stopThroughPnpm(name: string, signal: "SIGTERM" | "SIGINT"): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "pnpm-signal-"));
+  const program = targetOf(manifest.scripts[name]!)!;
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module", scripts: { [name]: manifest.scripts[name] } }));
+  writeFileSync(join(dir, program), STAND_IN);
+  const pnpm = spawn("pnpm", ["run", name], { cwd: dir, stdio: "ignore" });
+  let pid = 0;
+  try {
+    const written = () => existsSync(join(dir, "pid")) && readFileSync(join(dir, "pid"), "utf8") !== "";
+    assert.equal(await until(written, 60_000), true, `${name} did not start`);
+    pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+    pnpm.kill(signal);
+    assert.equal(await until(() => !existsSync(join(dir, "lease")) && !alive(pid), 10_000), true, `${signal} to pnpm run ${name} did not reach the program`);
+  } finally {
+    pnpm.kill("SIGKILL");
+    if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const name of ["fleet:deploy", "fleet:own-nvda"]) {
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    test(`A11-1163: a ${signal} to \`pnpm run ${name}\` reaches the program, which gives its lease back`, () => stopThroughPnpm(name, signal));
+  }
+}
