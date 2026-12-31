@@ -39,7 +39,7 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
   git("repo", "fetch", "-q", join(home, "origin"), fork);
   const standIn = (name: string, does: string) => writeFileSync(join(home, "bin", name), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
   standIn("systemd-run", 'echo "$@" >> "$HOME/units"\nwhile [ "$1" != -- ]; do case $1 in --setenv=*) export "${1#--setenv=}";; esac; shift; done\nshift\nexec "$@"');
-  standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; mkdir -p "$1"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
+  standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; echo "$COPY_LIMIT_MIB MiB a copy"; mkdir -p "$1"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
   const ask = (asked: string) => {
     const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked } });
     return { status, said: stdout.toString(), bytes: stdout, refused: stderr.toString() };
@@ -49,7 +49,7 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
 
 test("a pass is run at its commit, asked after, and its result fetched", () => onAServer(({ home, ask, branch }) => {
   assert.deepEqual(JSON.parse(ask(`submit one ${branch} --full "a named reason"`).said), { pass: "one", state: "done", exit: 0 });
-  assert.equal(ask("log one").said, `[${home}/${OUT}/one] [--full] [a named reason] [--pass] [one] [--primary-only] [--record] [--wait] [14400] \nbranch\n`);
+  assert.equal(ask("log one").said, `[${home}/${OUT}/one] [--full] [a named reason] [--pass] [one] [--primary-only] [--record] [--wait] [14400] \nbranch\n3072 MiB a copy\n`);
   assert.match(readFileSync(join(home, "units"), "utf8"), /--unit=foresay-pass-one /);
   const unpacked = join(home, "unpacked");
   mkdirSync(unpacked);
@@ -86,7 +86,7 @@ test("what is no pass of a commit of the repository is refused, and nothing is s
 test("a name that is taken is refused, and its pass left as it is", () => onAServer(({ ask, main, branch }) => {
   ask(`submit one ${main} --full why`);
   assert.match(ask(`submit one ${branch} --full why`).refused, /a pass one already/);
-  assert.match(ask("log one").said, /\nmain\n$/);
+  assert.match(ask("log one").said, /\nmain\n/);
 }));
 
 test("each key of the inventory is held to the gate, and with none named no key gets in", { skip }, () => inAFolder((home) => {
