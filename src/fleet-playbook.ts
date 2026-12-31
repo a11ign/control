@@ -97,7 +97,7 @@ import { startCheckCommand } from "./fleet-deploy-runs/start-check.ts";
 import { wakeNamed, type WakeDeps } from "./fleet-deploy-runs/wake-named.ts";
 import { handOverRelease, hearSignals, stopHandler } from "./fleet-deploy-runs/stop.ts";
 import { ownNvdaGates, type GateDeps } from "./own-nvda-trial/preflight.ts";
-import { parkedWords, type Parked } from "./fleet-parked.ts";
+import { leaveOutExtraVars, leftOutLine, leftOutOf, parkedWords, type LeftOut, type Parked } from "./fleet-parked.ts";
 import { anyToWake, doNotWakeLines, gateBoxes } from "./fleet-deploy-runs/gate-boxes.ts";
 import { inventoryName, parkedByBox } from "./fleet-status.ts";
 import { bookOwnNvda, ownNvdaExtraVars, ownNvdaRun, takenOff, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
@@ -1242,7 +1242,7 @@ function rereadAfterInstall(deps: Pick<StartPlaybookDeps, "ssh"> & Pick<PlaneRef
  * @returns {string} the unit name
  */
 export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply,
-  displayMode, layerCommits, aim, startedAt, ownNvdaFollows = false, trial = null, unit = playUnitName(chosen), boxes = null, ownNvda = null, booked = null, unlessRunning = false, planeAt }: {
+  displayMode, layerCommits, aim, startedAt, ownNvdaFollows = false, trial = null, unit = playUnitName(chosen), boxes = null, ownNvda = null, booked = null, unlessRunning = false, leaveOut, planeAt }: {
         chosen: string; limitFlag: string | undefined;
         serialFlag: string | undefined; allowEdgeDowngrade: boolean; apply: boolean;
         displayMode: string | undefined; layerCommits: Record<string, string>;
@@ -1259,6 +1259,8 @@ export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDown
         unit?: string; boxes?: string[] | null; ownNvda?: OwnNvdaRun | null; booked?: { restore: () => void } | null;
         /** Answer null, and change nothing, when the start is refused for a play that runs: the caller waits and asks again. */
         unlessRunning?: boolean;
+        /** A11-1180: the boxes the play's `hosts:` subtracts. */
+        leaveOut?: string[];
         /** A11-1154: the commit the start is held to: moved on in a file a play reads, nothing is started. */
         planeAt?: string;
     }, deps: StartPlaybookDeps = REAL_START_DEPS): string | null {
@@ -1305,7 +1307,7 @@ try {
     // dispatch path does not. A verification that exercises a different invocation from the one that ships
     // is this repo's most-recorded defect, and it is the reason to remove the flag rather than to point it
     // at the new path: one source of truth, in the file every playbook already honours.
-    + playCommand({ chosen, core, layerCommits, trial, ownNvda, ownNvdaFollows, limitFlag, serialFlag, allowEdgeDowngrade, displayMode, apply }) }),
+    + playCommand({ chosen, core, layerCommits, trial, ownNvda, ownNvdaFollows, limitFlag, serialFlag, allowEdgeDowngrade, displayMode, apply, leaveOut }) }),
   { timeoutMs: PLAYBOOK_TIMEOUT_MS[chosen] ?? DEFAULT_PLAYBOOK_TIMEOUT_MS });
 } catch (cause) {
   if (unlessRunning && (cause as { status?: number }).status === PLAY_RUNNING_EXIT_CODE) return null;
@@ -1325,9 +1327,9 @@ const startGuard = ({ chosen, unit, boxes }: { chosen: string; unit: string; box
 const BOX_DESCRIBED = ["deploy.yml", "own-nvda.yml"];
 
 /** The `ansible-playbook` the unit runs: every `-e` and flag this command passes on. */
-function playCommand({ chosen, core, layerCommits, trial, ownNvda, ownNvdaFollows, limitFlag, serialFlag, allowEdgeDowngrade, displayMode, apply }: {
+function playCommand({ chosen, core, layerCommits, trial, ownNvda, ownNvdaFollows, limitFlag, serialFlag, allowEdgeDowngrade, displayMode, apply, leaveOut }: {
   chosen: string; core: string; layerCommits: Record<string, string>; trial: DeployedTrial | null; ownNvda: OwnNvdaRun | null; ownNvdaFollows: boolean; limitFlag: string | undefined;
-  serialFlag: string | undefined; allowEdgeDowngrade: boolean; displayMode: string | undefined; apply: boolean;
+  serialFlag: string | undefined; allowEdgeDowngrade: boolean; displayMode: string | undefined; apply: boolean; leaveOut: string[] | undefined;
 }): string {
     // The CORE commit `deploy-pins.json` declares (#5515), not the one control's checkout resolves the ref to: control's
     // sha is not an object in the core's repository. Each guest asserts it landed on this one rather than inferring
@@ -1341,6 +1343,7 @@ function playCommand({ chosen, core, layerCommits, trial, ownNvda, ownNvdaFollow
     // used to reach this machine. Harmless for every other playbook, which does not read this var.
     + ` -e a11y_control_host=${CONTROL_PLANE}`
     + (limitFlag ? ` -l ${limitFlag}` : "")
+    + leaveOutExtraVars(leaveOut)
     + (serialFlag !== undefined ? ` -e worker_provision_serial=${serialFlag}` : "")
     // A NAMED FLAG, because the obvious spelling silently did nothing. `-e worker_edge_allow_downgrade=true`
     // typed on this command is not forwarded — this wrapper builds ansible's argv itself and passes on
@@ -1626,17 +1629,29 @@ function inventoryTextOrEmpty(): string {
  *
  * @param {string} chosen the playbook this run will execute
  */
-async function enforceBuildPin(chosen: string) {
+async function enforceBuildPin(chosen: string, leaveOut: string[] = []) {
+  const inRun = buildPinFleet(leaveOut);
   const gate = buildGate({
     chosen,
     inventoryText: inventoryTextOrEmpty(),
-    guests: guestBuilds(await Promise.all(fleetToProbe().map((w) => probeWorker(w)))),
+    guests: guestBuilds(await Promise.all(inRun.map((w) => probeWorker(w)))),
   });
   if (gate.notice) process.stdout.write(`${gate.notice}\n\n`);
   if (gate.refusal) {
     process.stderr.write(`${gate.refusal}\n`);
     process.exit(2);
   }
+}
+
+/**
+ * A11-1180: the boxes whose build is judged. A box the run leaves out keeps its build until it is provisioned or patched. With boxes to leave out they
+ * come from the control plane's inventory: an `A11Y_WORKERS` entry is an address, which does not say which box it is.
+ */
+export function buildPinFleet(leaveOut: string[], readFleet: typeof readControlPlaneFleet = readControlPlaneFleet): { name: string; url: string }[] {
+  if (!leaveOut.length) return fleetToProbe({ readFleet });
+  const fleet = readFleet();
+  if (fleet.refusal) throw new Error(`the boxes whose build is judged could not be listed: ${fleet.refusal}`);
+  return fleet.workers.filter((worker) => !leaveOut.includes(inventoryName(worker.name)));
 }
 
 /** #1313: the two playbooks that change what a box runs. Repair paths (`recover.yml`) and `sleep.yml` are not gated. */
@@ -1783,7 +1798,7 @@ function holdRefusal({ chosen, off, unknown, named, parked }: { chosen: string; 
     // Where the only OFF boxes are parked, there is no walk to ask for, whatever is unknown beside them.
     ...(anyToWake(off.length ? off : unknown, parked) ? offAdvice : []),
     ...(anyToWake(held, parked) ? ["  An UNKNOWN box needs a better read: `npm run fleet:link-view`."] : []),
-    "  To proceed past them deliberately, name each one: --allow-offline=<name> (repeatable).",
+    "  To proceed without them deliberately, name each one: --allow-offline=<name> (repeatable). A named box is left out of the run.",
   ].join("\n");
 }
 
@@ -1805,7 +1820,7 @@ export function linkGate({ chosen, gate: read, allowOffline, limitFlag, leftAlon
         } | null;
         allowOffline: string[];
         limitFlag?: string;
-        /** A11-1175: boxes that hold nothing here (not named by `--limit`, or about to be woken), and may still be named with `--allow-offline`. */
+        /** A11-1175: boxes that hold nothing here (not named by `--limit`, parked and left out, or about to be woken), and may still be named with `--allow-offline`. */
         leftAlone?: string[];
         /** The inventory's parked boxes: a refusal tells nobody to wake one. */
         parked?: Map<string, Parked>;
@@ -1829,7 +1844,7 @@ export function linkGate({ chosen, gate: read, allowOffline, limitFlag, leftAlon
   if (refusal) return { refusal, notice: null };
   if (!gate?.hold) return { refusal: null, notice: null };
   return { refusal: null, notice: `  proceeding past a layer-2 HOLD: ${held.join(", ")}, each named with `
-    + "--allow-offline. Ansible will report them UNREACHABLE, and that is the expected result." };
+    + "--allow-offline. They are left out of the run and stay as they are until they are provisioned or patched." };
 }
 
 function strayRefusal(allowOffline: string[], { held, moved, asleep, leftAlone }: { held: string[]; moved: string[]; asleep: string[]; leftAlone: string[] }): string | null {
@@ -1861,6 +1876,9 @@ function boxesToWake(gate: { off: string[]; unknown: string[]; asleep?: string[]
 /** Present only when there is a box to wake, the way `moved` is. */
 const wakeField = (wake: string[]): { wake?: string[] } => (wake.length ? { wake } : {});
 
+/** Present only when a box is left out, the way `wake` is. */
+const leftOutField = (leftOut: LeftOut[]): { leftOut?: LeftOut[] } => (leftOut.length ? { leftOut } : {});
+
 const wakeLines = (wake: string[]): string[] => (wake.length ? [`${wake.join(", ")}: not answering; this run wakes ${wake.length > 1 ? "them" : "it"} once it holds the lease`] : []);
 
 /** A11-1134: a parked box is no target of a trial or of our NVDA. */
@@ -1869,9 +1887,15 @@ function parkedTargetRefusal(boxes: string[], parked: Map<string, Parked>): stri
   return named.length ? `${named.join(", ")}: a parked box is not put on trial and takes no NVDA of ours` : null;
 }
 
-/** A11-1134: one line for each parked box among those a run of named boxes leaves alone. */
-const parkedLeftAlone = (leftAlone: string[], parked: Map<string, Parked>): string[] =>
-  leftAlone.flatMap((name) => (parked.has(name) ? [`${name} is left alone: ${parkedWords(parked.get(name)!)}`] : []));
+/** A11-1180: the layer-2 gate does not ask a parked box that is left out, and may still be told of it by `--allow-offline`. */
+function runWithout<W extends { name: string }>(asked: W[], leftAlone: string[], leftOut: LeftOut[], parked: Map<string, Parked>) {
+  const skipped = leftOut.filter(({ box }) => parked.has(box)).map(({ box }) => box);
+  return { inRun: asked.filter(({ name }) => !skipped.includes(inventoryName(name))), alone: [...leftAlone, ...skipped] };
+}
+
+/** No identity check is made of a left-out box, which the play never reaches. */
+const movedInRun = <G extends { moved?: { name: string }[] }>(gate: G | null, leftOut: LeftOut[]): G | null =>
+  gate?.moved ? { ...gate, moved: gate.moved.filter(({ name }) => !leftOut.some(({ box }) => box === name)) } : gate;
 
 /** Why the boxes `--allow-offline` does not name refuse the run: the held ones, and the asleep ones it would reach. Null when none does. */
 function unnamedRefusal({ chosen, gate, allowOffline, limitFlag, parked = new Map() }: Parameters<typeof linkGate>[0]): string | null {
@@ -1956,6 +1980,8 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
     /** A11-1163: the named boxes the run is to wake before it writes. */
     wake?: string[];
     moved?: { name: string; movedTo: string; pin: string; }[];
+    /** A11-1180: the boxes the play is not to select. */
+    leftOut?: LeftOut[];
 }> {
   const allowOffline = allowOfflineNames(argv);
   // own-nvda.yml reads no layer-2 gate, and still needs the inventory to put nothing ON a parked box. `--off` takes a box parked since its put-on.
@@ -1978,12 +2004,16 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
   if (ungated && (ungated.refusal || !named.length)) return { ...ungated, lines: [] };
   try {
     const { asked, leftAlone } = gateBoxes(chosen, limitFlag, fleet.workers);
-    const { linkLayer } = await status({ workers: () => asked, asleepRead });
+    const parkedOut = gated ? leftOutOf({ workers: fleet.workers, limitFlag, allowOffline: [], waking: [] }) : [];
+    const { inRun, alone } = runWithout(asked, leftAlone, parkedOut, parked);
+    const { linkLayer } = await status({ workers: () => inRun, asleepRead });
     const wake = boxesToWake(linkLayer.gate, named, parked);
     // own-nvda.yml gets no network hold of its own: the read is only for which of its boxes to wake.
     if (!gated) return { refusal: null, notice: null, lines: wakeLines(wake), ...wakeField(wake) };
-    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag, leftAlone: [...leftAlone, ...wake], parked }),
-      lines: [...linkLayer.lines, ...parkedLeftAlone(leftAlone, parked), ...wakeLines(wake)], ...wakeField(wake), ...movedWorkers(linkLayer.gate, fleet.workers) };
+    const leftOut = leftOutOf({ workers: fleet.workers, limitFlag, allowOffline, waking: wake });
+    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag, leftAlone: [...alone, ...wake], parked }),
+      lines: [...linkLayer.lines, ...leftOut.map(leftOutLine), ...wakeLines(wake)], ...wakeField(wake), ...movedWorkers(movedInRun(linkLayer.gate, leftOut), fleet.workers),
+      ...leftOutField(leftOut) };
   } catch (error) {
     return couldNotAsk(error, "the layer-2 gate could not be read");
   }
@@ -2009,8 +2039,8 @@ function readControlPlaneInventories(paths: string[]): { path: string; text: str
   }
 }
 
-async function enforceLinkGate(chosen: string, limitFlag: string | undefined): Promise<{ moved: { name: string; movedTo: string; pin: string; }[]; wake: string[] }> {
-  const { refusal, notice, lines, moved, wake } = await linkGateFor({
+async function enforceLinkGate(chosen: string, limitFlag: string | undefined): Promise<{ moved: { name: string; movedTo: string; pin: string; }[]; wake: string[]; leftOut: LeftOut[] }> {
+  const { refusal, notice, lines, moved, wake, leftOut } = await linkGateFor({
     chosen,
     limitFlag,
     argv: process.argv.slice(2),
@@ -2024,7 +2054,7 @@ async function enforceLinkGate(chosen: string, limitFlag: string | undefined): P
     process.stderr.write(`${refusal}\n`);
     process.exit(2);
   }
-  return { moved: moved ?? [], wake: wake ?? [] };
+  return { moved: moved ?? [], wake: wake ?? [], leftOut: leftOut ?? [] };
 }
 
 // #2832: THE WRITE-IDENTITY STEP, AFTER THE GATES THAT ASK THE LEAST OF THE CONTROL PLANE AND BEFORE ANYTHING
@@ -2532,7 +2562,7 @@ export function patchRefusal({ apply, limitFlag, boxes, allowOffline, target }: 
   if (unanswered.length) {
     return `REFUSING patch.yml: ${unanswered.map(({ name }) => name).join(", ")} did not answer, so the fleet cannot be `
       + "patched as one. Patching the boxes that did would leave two builds. Wake them, or name each one with "
-      + "--allow-offline=<name>.";
+      + "--allow-offline=<name>, which leaves it out of the run.";
   }
   const busy = boxes.filter((box) => box.busy);
   if (busy.length) {
@@ -2580,8 +2610,10 @@ const PLAN_NOTES: Record<ReturnType<typeof boxAgainstManifest>, string> = {
  * The plan, one line per box in the order the play takes them -- what a dry run prints and `--apply` is about to do. Its header states the play's batch RULE and no
  * prediction: `/health` has no UBR, so this cannot know whether every box is on the manifest's build (`patch.yml` reads that itself).
  */
-export function patchPlan({ boxes, limitFlag, apply, target, differences }: {
+export function patchPlan({ boxes, limitFlag, apply, target, differences, leftOut = [] }: {
   boxes: PatchBox[]; limitFlag: string | undefined; apply: boolean; target: PatchTarget;
+  /** A11-1180: the boxes the run leaves out, which were not asked and are not among `boxes`. */
+  leftOut?: LeftOut[];
   /** What `fleet:drift` reads off the boxes now: a box with none and on the manifest's Windows build has nothing to upgrade, and the plan says so. Absent: not read, and no box is claimed to be on the manifest. */
   differences?: { box: string; field: string; has: string | null; wants: string; }[];
 }): string[] {
@@ -2598,7 +2630,7 @@ export function patchPlan({ boxes, limitFlag, apply, target, differences }: {
     return `  ${box.name}  ${verb}${box.busy ? ": BUSY" : ""}  [${build}]${note}${reasons}`;
   });
   return [`  patch.yml ${apply ? "--apply" : "(dry: nothing is changed; pass --apply)"} -- ${boxes.length} box(es), one box first, then the rest together if every box is on the manifest's Windows build, otherwise one at a time:`,
-    ...lines, `  ${patchTargetLine(target)}`];
+    ...lines, ...leftOut.map((out) => `  ${leftOutLine(out)}`), `  ${patchTargetLine(target)}`];
 }
 
 /** The plan's line, and the log's: the target is the manifest's, edited in a pull request, never the newest build any box reports. */
@@ -2631,20 +2663,21 @@ type PatchGate = { dryRun: boolean; followBudgetMs: number };
  * `dryRun` is `true` when this was a dry run and the command is done. The manifest is read here, in a dry run too: it is a read, and the plan is what says
  * the target the run would take every box to.
  */
-async function enforcePatchGate({ chosen, limitFlag, apply, preflight }: { chosen: string; limitFlag: string | undefined; apply: boolean; preflight: boolean }): Promise<PatchGate> {
+async function enforcePatchGate({ chosen, limitFlag, apply, preflight, leftOut }: { chosen: string; limitFlag: string | undefined; apply: boolean; preflight: boolean; leftOut: LeftOut[] }): Promise<PatchGate> {
   const ordinary = { dryRun: false, followBudgetMs: PLAYBOOK_TIMEOUT_MS[chosen] ?? DEFAULT_PLAYBOOK_TIMEOUT_MS };
   if (chosen !== "patch.yml") return ordinary;
   const sources = inventorySources(readFileSync(resolve(ANSIBLE_DIR, "ansible.cfg"), "utf8"));
   const fleet = gateFleet({ chosen, reads: readControlPlaneInventories(sources), sources,
     groupVarsText: readFileSync(resolve(ANSIBLE_DIR, "group_vars/a11y_workers.yml"), "utf8") });
   if (fleet.refusal) { process.stderr.write(`${fleet.refusal}\n`); process.exit(2); }
-  const boxes = (await Promise.all(fleet.workers.map((worker) => probeWorker(worker)))).map(patchBoxOf);
+  const inRun = fleet.workers.filter(({ name }) => !leftOut.some(({ box }) => box === inventoryName(name)));
+  const boxes = (await Promise.all(inRun.map((worker) => probeWorker(worker)))).map(patchBoxOf);
   const target = readFleetPins().windows;
   // What each box differs in NOW, so the plan says which boxes the run has something to do for. A manifest that cannot be read refuses: with no expectation
   // every box would read as on it.
-  const { drift } = await readFleetDrift({ workers: () => fleet.workers });
+  const { drift } = await readFleetDrift({ workers: () => inRun });
   if (drift.unreadable !== null) { process.stderr.write(`REFUSING patch.yml: the manifest cannot be compared with the boxes (${drift.unreadable}).\n`); process.exit(2); }
-  process.stdout.write(`${patchPlan({ boxes, limitFlag, apply, target, differences: drift.differences }).join("\n")}\n\n`);
+  process.stdout.write(`${patchPlan({ boxes, limitFlag, apply, target, differences: drift.differences, leftOut }).join("\n")}\n\n`);
   const refusal = patchRefusal({ apply, limitFlag, boxes, allowOffline: allowOfflineNames(process.argv.slice(2)), target });
   const outcome = patchOutcome({ apply, refusal });
   if (refusal) { process.stderr.write(`${refusal}\n`); process.exit(2); }
@@ -2709,16 +2742,16 @@ async function main() {
   const { chosen, serialFlag, ref, allowEdgeDowngrade, apply, preflight, displayMode } = parsed;
   const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, parsed.limitFlag) : null;
   const { limitFlag, layerCommits, publishedWorkerDir } = effectiveTarget(parsed, staged);
-  const { moved, wake } = await enforceLinkGate(chosen, limitFlag);
+  const { moved, wake, leftOut } = await enforceLinkGate(chosen, limitFlag);
   // A11-1163: a box that is off cannot say what protocol it serves, so with boxes to wake it is asked after the wake, under the lease.
   const protocolCheck = () => guardProtocolChange(chosen, { readLocal: () => readLocalProtocol({ publishedDir: publishedWorkerDir }) });
   if (!wake.length) await protocolCheck();
   await enforceSequenceHold(chosen, { limitFlag });
   // #4446: AFTER the gates that ask least of the control plane, BEFORE anything is written to it. A dry run ends HERE.
-  const patchGate = await enforcePatchGate({ chosen, limitFlag, apply, preflight });
+  const patchGate = await enforcePatchGate({ chosen, limitFlag, apply, preflight, leftOut });
   if (patchGate.dryRun) return;
   const run: GatedRun = { planeAt, chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved,
-    wake, allowOffline: allowOfflineNames(process.argv.slice(2)), protocolCheck,
+    wake, leaveOut: leftOut.map(({ box }) => box), allowOffline: allowOfflineNames(process.argv.slice(2)), protocolCheck,
     waitMinutes: parsed.waitMinutes, lease: parsed.lease, ownNvda: parsed.ownNvda, ownNvdaFollows: parsed.ownNvdaFollows,
     followBudgetMs: patchGate.followBudgetMs, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null };
   if (preflight) return preflightBehindGates(run);
@@ -2729,7 +2762,7 @@ async function main() {
 export type PreflightDeps = GateDeps & {
   exit: (status: number) => never;
   checkRef: (ref: string) => unknown;
-  buildPin: (chosen: string) => Promise<void>;
+  buildPin: (chosen: string, leaveOut?: string[]) => Promise<void>;
 };
 
 /**
@@ -2740,7 +2773,7 @@ export async function preflightBehindGates(run: GatedRun, {
   ssh: remote = ssh, exit = process.exit, checkRef = shippableRefOrExit, buildPin = enforceBuildPin, readFleet = readControlPlaneFleet, probe = probeWorker,
 }: Partial<PreflightDeps> = {}): Promise<void> {
   if (!run.planeAt) checkRef(run.ref); // a run held to the plane's commit is already on origin
-  await buildPin(run.chosen);
+  await buildPin(run.chosen, run.leaveOut);
   const boxes = bookedBoxes(run.chosen, run.limitFlag)!;
   const putOn = run.ownNvda?.present ?? false;
   const refusal = await ownNvdaGates({ chosen: run.chosen, boxes, putOn, waking: run.wake ?? [], change: recordChange(run, boxes, new Date().toISOString()) }, { ssh: remote, readFleet, probe });
@@ -2760,6 +2793,8 @@ export interface GatedRun {
   waitMinutes?: number | null; lease?: string; ownNvda?: OwnNvdaRun | null; ownNvdaFollows?: boolean;
   /** A11-1163: the named boxes to wake before anything is written, the boxes a part is allowed without, and the protocol check that waits for the wake. */
   wake?: string[]; allowOffline?: string[]; protocolCheck?: () => Promise<void>;
+  /** A11-1180: the boxes the play is not to select. A woken box that stays down joins them. */
+  leaveOut?: string[];
   /** A11-1154: the control machine's commit, which this run's tree is on: the checkout is not moved. */
   planeAt?: string;
 }
@@ -2841,7 +2876,8 @@ function refusalUnderHold(run: GatedRun, held: Hold, taken: ReturnType<typeof ta
 async function wakeFirst(run: GatedRun, held: Hold, { wakeDeps, refuse }: { wakeDeps: WakeDeps | undefined; refuse: (blocked: Blocked) => never }): Promise<void> {
   await hearSignals();
   if (!run.wake?.length) return;
-  const down = await wakeNamed({ boxes: run.wake, allowOffline: run.allowOffline ?? [] }, wakeDeps);
+  const passedOver = (boxes: string[]) => { run.leaveOut = [...(run.leaveOut ?? []), ...boxes]; };
+  const down = await wakeNamed({ boxes: run.wake, allowOffline: run.allowOffline ?? [], passedOver }, wakeDeps);
   const gone = down ?? held.renew();
   if (gone) refuse(gone);
   await run.protocolCheck?.();
@@ -2909,13 +2945,13 @@ async function startRun(run: GatedRun, held: Hold, { aim, records, startUnit, no
   /** Called the moment the unit is up, with no turn of the event loop between: from here on a signal leaves the play running. */
   started: (unit: string) => void;
 }): Promise<{ unit: string; startedAt: string }> {
-  const { chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, trial, ownNvda = null, ownNvdaFollows = false, planeAt } = run;
+  const { chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, trial, ownNvda = null, ownNvdaFollows = false, leaveOut, planeAt } = run;
   const booked = held.boxes ? { restore: () => { records?.restore(); held.lease?.release(); } } : null;
   const started = await untilClear(async () => {
     await hearSignals();
     const startedAt = new Date(now()).toISOString();
     const unit = startUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: trial?.staged ?? null, ownNvda, unit: held.unit, boxes: held.boxes, booked,
-      displayMode, layerCommits, aim, startedAt, ownNvdaFollows, planeAt, unlessRunning: held.deadline !== null });
+      displayMode, layerCommits, aim, startedAt, ownNvdaFollows, leaveOut, planeAt, unlessRunning: held.deadline !== null });
     if (unit !== null) {
       nowRunning(unit);
       return { unit, startedAt };
@@ -2975,7 +3011,7 @@ function shippableRefOrExit(ref: string): string {
 }
 
 /** The control plane, put on the commit this run is for and read back. False when the playbook is a bootstrap, which runs from here. */
-async function putPlaneOnRef({ chosen, ref, layerCommits, planeAt }: GatedRun): Promise<boolean | Blocked> {
+async function putPlaneOnRef({ chosen, ref, layerCommits, leaveOut, planeAt }: GatedRun): Promise<boolean | Blocked> {
   if (planeAt) {
     await stayOnPlaneCommit({ chosen, planeAt, layerCommits });
     return true;
@@ -3000,7 +3036,7 @@ async function putPlaneOnRef({ chosen, ref, layerCommits, planeAt }: GatedRun): 
     process.exit(1);
   }
 
-  await enforceBuildPin(chosen);
+  await enforceBuildPin(chosen, leaveOut);
 
   // A BOOTSTRAP PLAYBOOK RUNS FROM HERE. The playbook declares it; this reads the declaration.
   if (declaresBootstrap(chosen)) {

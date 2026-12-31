@@ -30,8 +30,8 @@ test("A11-1134: a trial of box 7 passes both plays' gates with boxes 2 to 5 park
   for (const args of [TRIAL, [...TRIAL, "--allow-offline=a11y-worker-2"]]) {
     const deploy = await gate("deploy.yml", "a11y-worker-7", deployArgs(args, { lease: "l" }));
     assert.equal(deploy.refusal, null);
-    assert.ok(deploy.lines.includes("a11y-worker-2 is left alone: parked since 2026-12-22: no answer to Wake on LAN"), deploy.lines.join("\n"));
-    assert.equal(deploy.lines.filter((line) => line.includes("is left alone")).length, 4);
+    assert.ok(deploy.lines.includes("a11y-worker-2 is left out: parked since 2026-12-22: no answer to Wake on LAN"), deploy.lines.join("\n"));
+    assert.equal(deploy.lines.filter((line) => line.includes("is left out")).length, 4);
     assert.equal((await gate("own-nvda.yml", "a11y-worker-7", ownNvdaPlayArgs(args, { lease: "l" }))).refusal, null);
   }
 });
@@ -39,9 +39,9 @@ test("A11-1134: a trial of box 7 passes both plays' gates with boxes 2 to 5 park
 test("A11-1134: a box that is off and not parked still refuses, and so does a run over the whole fleet", async () => {
   // A11-1175: a box the run does not name holds nothing, off or not.
   assert.equal((await gate("deploy.yml", "a11y-worker-7", [], [6])).refusal, null);
-  for (const limit of [undefined, "a11y_workers"]) assert.match(String((await gate("deploy.yml", limit)).refusal), /a11y-worker-2, a11y-worker-3/);
-  // provision-role.yml is unchanged: it still needs the flag.
-  assert.match(String((await gate("provision-role.yml", "a11y-worker-7")).refusal), /a11y-worker-2/);
+  for (const limit of [undefined, "a11y_workers"]) assert.match(String((await gate("deploy.yml", limit, [], [6])).refusal), /off the network: {2}a11y-worker-6\n/);
+  // A11-1180: the parked boxes outside a limited provision hold nothing either.
+  assert.equal((await gate("provision-role.yml", "a11y-worker-7")).refusal, null);
   // A parked box that the run names still holds it.
   assert.match(String((await gate("deploy.yml", "a11y-worker-2,a11y-worker-7")).refusal), /off the network: {2}a11y-worker-2\n/);
 });

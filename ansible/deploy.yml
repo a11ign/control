@@ -32,7 +32,7 @@
 # measured not to work: ansible-core 2.20 reads a play's keyword as the raw string, so even `"{{ false }}"` still ended the play for every host.
 - &deploy_play
   name: Deploy the worker code to the fleet
-  hosts: "a11y_workers{{ ':!a11y_workers' if a11y_trial_version is defined else '' }}"
+  hosts: "a11y_workers{{ ':!a11y_workers' if a11y_trial_version is defined else '' }}{{ a11y_leave_out | default('') | split(',') | select | map('regex_replace', '^', ':!') | join }}"
   gather_facts: false
   # ANY HOST'S REFUSAL ENDS THE PLAY, and without this the refusal below protects one box and splits the
   # fleet — which is the outcome it was written to prevent.
@@ -367,5 +367,5 @@
 # and `forks = 20` in ansible.cfg, so every box a trial names deploys side by side.
 - <<: *deploy_play
   name: Deploy a trial worker release to the named boxes, dropping any that fails
-  hosts: "a11y_workers{{ '' if a11y_trial_version is defined else ':!a11y_workers' }}"
+  hosts: "a11y_workers{{ '' if a11y_trial_version is defined else ':!a11y_workers' }}{{ a11y_leave_out | default('') | split(',') | select | map('regex_replace', '^', ':!') | join }}"
   any_errors_fatal: false

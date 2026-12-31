@@ -109,6 +109,17 @@ test("with --allow-offline for the box that stays down, it is said and the play 
   });
 });
 
+test("A11-1180: a woken box that stays down and is allowed offline joins the boxes the run leaves out", async () => {
+  const control = controlMachine();
+  try {
+    let leftOut: string[] | undefined;
+    const ran = await control.run({ holder: "a", boxes: "a11y-worker-7", owner: "A11-7", over: { ...WAKE, allowOffline: ["a11y-worker-7"], leaveOut: ["a11y-worker-2"] },
+      deps: { wakeDeps: watching(control, 1, ["a11y-worker-7"]).deps, putPlaneOnRef: async (run) => { leftOut = run.leaveOut; return true; } } });
+    assert.equal(ran.status, 0, ran.out);
+    assert.deepEqual(leftOut, ["a11y-worker-2", "a11y-worker-7"]);
+  } finally { control.dispose(); }
+});
+
 test("a wake that fails to say a box is down goes on when every box answers", async () => {
   await woken({ status: 1, over: WAKE }, (_, ran) => assert.notEqual(ran.unit, null, ran.out));
 });

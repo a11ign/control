@@ -318,6 +318,13 @@ test("A11-205: --apply asks the upgrade's gates, runs deploy.yml (which refuses 
   assert.match(run.said, /fleet:patch completed: every box was read back and is on the manifest/);
 });
 
+test("A11-1180: a closing read that left parked boxes out does not claim every box was read", async () => {
+  const run = await chain(["--apply"], {}, [], { read: async () => ({ ...await recordOver([reading(2)]), parked: ["a11y-worker-3"] }) as never });
+  assert.equal(run.code, 0, run.said);
+  assert.match(run.said, /parked, so not read: a11y-worker-3/);
+  assert.match(run.said, /fleet:patch completed: every box that is not parked was read back/);
+});
+
 test("A11-205: a failing deploy.yml stops the run: patch.yml never starts, no box is read, and the box is named", async () => {
   const run = await chain(["--apply"], { "deploy.yml": { status: 2, output: RECAP({ "a11y-worker-2": {}, "a11y-worker-4": { failed: 1 } }) } });
   assert.deepEqual(run.ran, ["patch.yml --apply --preflight", "deploy.yml"], "negative control for the next case: the upgrade is the play that did not run");

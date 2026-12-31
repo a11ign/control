@@ -1,6 +1,6 @@
 /**
  * WHICH BOXES THE LAYER-2 GATE ASKS ABOUT, AND WHAT IT SAYS OF A PARKED ONE (A11-1175). A deploy of named boxes leaves every other box as it is, on or
- * off, so their state says nothing about the write. A run over the whole fleet asks them all.
+ * off, so their state says nothing about the write. A run over the whole fleet asks every box that is not parked (A11-1180).
  */
 import { bookedBoxes } from "./box-run.ts";
 import { parkedWords, type Parked } from "../fleet-parked.ts";

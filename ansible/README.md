@@ -132,7 +132,7 @@ To upgrade the fleet:
      restarted is asked again for up to five minutes). Under `--limit` it reads the boxes the run touched, and says so.
 4. **If it stops,** the output names the box and nothing is rolled back. Fix it and run `fleet:patch -- --apply` again, or `--limit=<box>` for that box: a box already on the manifest is checked and left as it is.
 
-What stops a run: a box that is busy, a box that did not answer (wake it first: the closing read fails on a box it could not read), a box **above** the manifest (never rolled back; edit
+What stops a run: a box that is busy, a box that is not parked and did not answer (wake it first: the closing read fails on a box it could not read; a parked box stops nothing and is left out), a box **above** the manifest (never rolled back; edit
 the manifest to catch up with it, or decide what becomes of the box), a freeze that did not read back, or a box whose build, Edge, NVDA or Node is not the manifest's at the end. A box above the
 manifest by revision only (`/health` reports no revision) is refused by `patch.yml` when its turn comes, not by the gates. Defender's signatures are refreshed on every box, every run; they are not
 a manifest field and not part of the closing read.
@@ -268,7 +268,7 @@ ansible-playbook park.yml -e box=a11y-worker-2 -e state=ready
 A parked box stays in the inventory (`a11y_parked: "<date>: <reason>"`, written only by `park.yml`). `fleet:status` says it once,
 `fleet status --json` lists it under `parked` and not `boxAlerts`, the drift check does not ask it, `fleet:watch` leaves it out of a build incident, the sweep, `fleet:wake` with no names and `fleet:converge` do not wake it,
 and no fleet or lab job takes it by `ready` or a count. A fleet, facts or lab job that names it is refused with the reason. `wake.yml -l` and
-`fleet:wake -- <box>` still work. A `deploy.yml` of named boxes (`--limit`) leaves a parked box outside them alone and needs no flag for it (A11-1134); a run over the whole fleet, and the provision and patch gates, are unchanged: `--allow-offline=<box>` stays a deliberate act there.
+`fleet:wake -- <box>` still work. `fleet:provision`, `fleet:patch` and `fleet:deploy` leave a parked box out by themselves, say which, and need no flag (A11-1134, A11-1180): the run is over every box that is not parked, whether or not the parked one answers. A parked box named in `--limit` is in the run, which is how it is patched back in. A box that is off and not parked still refuses a run that would reach it. `--allow-offline=<box>` for a box that is not parked is honoured: the box is left out, the run goes on over the others, and it stays as it is until it is provisioned or patched (`fleet:patch` still fails its closing read, exit 3, because that box has not been shown to be on the manifest). The wrapper passes the list as `-e a11y_leave_out=<box>,<box>`; a play started by hand on the control plane leaves out only what that variable names.
 
 Four prerequisites, **all enforced and read back** (#3230), and each fails the play for the worker, by name:
 

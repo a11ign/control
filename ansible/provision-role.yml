@@ -5,6 +5,9 @@
 #     ansible-playbook provision-role.yml -l a11y-worker-1
 #     ansible-playbook provision-role.yml -l a11y-worker-1 --tags policy    # one concern
 #
+# A run through `fleet:*` passes `-e a11y_leave_out=<box>,<box>` for the parked boxes and the ones named with `--allow-offline` (A11-1180), and `hosts:`
+# subtracts them. A play started by hand leaves out only what that variable names.
+#
 # ## `--check` is safe here, and was not
 #
 # `win_powershell` SUPPORTS check mode by handing `$Ansible.CheckMode` to the script -- acting on it is
@@ -38,7 +41,7 @@
 # CAPTURE_PROTOCOL_VERSION bump so the corpus is recaptured once rather than twice; a full recapture
 # measured 3 h 46 m across three workers.
 - name: Provision the capture workers (role)
-  hosts: a11y_workers
+  hosts: "a11y_workers{{ a11y_leave_out | default('') | split(',') | select | map('regex_replace', '^', ':!') | join }}"
   gather_facts: false
   # ONE AT A TIME BY DEFAULT — and the reason is NOT the one this line used to give.
   #

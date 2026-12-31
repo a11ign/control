@@ -62,7 +62,7 @@ const tasksUsing = (play: Play, fqcn: string): Task[] => allTasks(play.tasks).fi
 // --- predicates, each exercised on the real playbook AND on a mutated copy ---------------------------------
 
 const targetsWorkersInBatches = (play: Play): boolean =>
-  play.hosts === "a11y_workers" && /patch_batches/.test(String(play.serial)) && play.any_errors_fatal === true;
+  /^a11y_workers\{\{ a11y_leave_out /.test(String(play.hosts)) && /patch_batches/.test(String(play.serial)) && play.any_errors_fatal === true;
 
 /** A11-830: the re-freeze alone runs without `any_errors_fatal`, so one box's failed re-freeze cannot cut short another's. */
 const refreezeSurvivesOthers = (play: Play): boolean =>
@@ -199,7 +199,7 @@ test("A11-205: the block lifts the Windows freeze first and the re-freeze is the
 test("A11-205: the daily freeze is refused while it runs, so it cannot undo a lift", () => {
   const tasks = allTasks(DAILY_FREEZE_PLAY.tasks);
   // On the workers, run once, delegated to the control plane: `hosts: localhost` matches nothing there ("skipping: no hosts matched"), so a guard on it never runs.
-  assert.equal(DAILY_FREEZE_PLAY.hosts, "a11y_workers");
+  assert.match(String(DAILY_FREEZE_PLAY.hosts), /^a11y_workers\{\{ a11y_leave_out /);
   assert.equal(DAILY_FREEZE_PLAY.run_once, true);
   assert.ok(tasks.every((task) => task.delegate_to === "localhost"), "every task of the guard runs on the control plane");
   const ask = tasks.find((task) => /a11y-fleet-freeze-daily\.service/.test(JSON.stringify(task["ansible.builtin.command"] ?? "")));

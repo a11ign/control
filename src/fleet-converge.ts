@@ -502,7 +502,7 @@ function planOf({ workers, refs }: { workers: WakeTarget[]; refs: Record<string,
     `  known causes, ${ATTEMPTS_PER_BOX} attempts per box: ${KNOWN_CAUSES.join(", ")}; anything else is unknown and wakes the orchestrator once`].join("\n");
 }
 
-/** The boxes a converge run wakes and waits for. A parked one is left asleep; the deploy and provision plays it then runs are unchanged. */
+/** The boxes a converge run wakes and waits for. A parked one is left asleep, and the deploy and provision plays it then runs leave it out (A11-1180). */
 export function convergeFleet(inventoryText: string): { workers: WakeTarget[]; skipped: string[] } {
   const { usable, skipped } = leaveOutParked(inventoryHosts(inventoryText));
   return { workers: usable.map(({ name, host, mac }) => ({ name, host, mac })), skipped };

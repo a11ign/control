@@ -14,7 +14,7 @@
  *   1. `deploy.yml`   the worker code the manifest pins, onto every box, with its own read-back (including the `a11ysrv` registration).
  *   2. `patch.yml`    one box first, then the rest together (one at a time when any box is off the manifest's Windows build): lift the Windows freeze, bring Windows to the manifest's build and update, restart, install the manifest's Node, NVDA and
  *                     Edge, freeze again in an `always:`, read the box back. A box that cannot be upgraded stops the run.
- *   3. the closing read of every box against the whole manifest (`fleet:drift`'s reading), which fails the run on any difference or any box that does not answer:
+ *   3. the closing read of every box that is not parked (A11-1180) against the whole manifest (`fleet:drift`'s reading), which fails the run on any difference or any box that does not answer:
  *                     the upgrade is not done until the fleet is SHOWN to be on the manifest. Under `--limit` it reads the boxes the run touched, and says so; the
  *                     fleet-wide read is `fleet:drift`.
  *   4. once `patch.yml` has run, however it ended, the drift record is re-taken (A11-951): `deploy.yml`'s re-take read the boxes before they were upgraded.
@@ -28,7 +28,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { driftExitCode, driftLines, driftRecordOf, readFleetDrift, workersToRead } from "./fleet-drift.ts";
 import type { DriftRecord } from "./fleet-drift.ts";
 import { retakeDriftRecordFor } from "./fleet-drift-refresh.ts";
-import { sshToControlPlane } from "./control-plane-fleet.ts";
+import { readControlPlaneFleet, sshToControlPlane } from "./control-plane-fleet.ts";
+import { leaveOutParked } from "./fleet-parked.ts";
 import { inventoryName } from "./fleet-status.ts";
 import { OWN_TREE_ENV } from "./plane-commit/run-at.ts";
 
@@ -114,6 +115,23 @@ async function readUntilAnswered(boxes: string[] | null, { read, say, sleep }: P
   return record;
 }
 
+/**
+ * The closing read of the boxes the run was on. A run over the whole fleet (`null`) leaves parked boxes out, as its plays did, and names them in the
+ * record's `parked` (A11-1180). A box `--limit` names is read, parked or not.
+ */
+export async function readAfterUpgrade(boxes: string[] | null, { readFleet = readControlPlaneFleet, deps = {} }: {
+  readFleet?: typeof readControlPlaneFleet; deps?: Omit<NonNullable<Parameters<typeof readFleetDrift>[0]>, "workers">;
+} = {}): Promise<DriftRecord> {
+  // The inventory and not `A11Y_WORKERS`, whose entries are addresses with no parked mark.
+  const fleet = readFleet();
+  if (fleet.refusal) throw new Error(fleet.refusal);
+  const declared = fleet.workers;
+  const inRun = boxes === null ? leaveOutParked(declared).usable : declared.filter((worker) => boxes.includes(inventoryName(worker.name)));
+  const record = driftRecordOf({ previous: null, freeze: null, now: new Date(), ...await readFleetDrift({ ...deps, workers: () => inRun }) });
+  const parked = boxes === null ? declared.filter((worker) => worker.parked).map(({ name }) => inventoryName(name)) : [];
+  return { ...record, parked };
+}
+
 /** The whole command, with the plays, the read and the re-take injected. Returns the exit code: 0 done, the failed play's own code, or 3 for a fleet not on the manifest. */
 export async function runUpgrade(args: string[], deps: UpgradeDeps): Promise<number> {
   const { run, say, retake } = deps;
@@ -155,7 +173,8 @@ async function closingRead(boxes: string[] | null, deps: UpgradeDeps): Promise<n
     return 3;
   }
   for (const line of driftLines(record)) say(`${line}\n`);
-  say(`\nfleet:patch completed: ${boxes === null ? "every box was read back and is on the manifest" : `${boxes.join(", ")} ${boxes.length === 1 ? "was" : "were"} read back and ${boxes.length === 1 ? "is" : "are"} on the manifest`}.\n`);
+  const wholeFleet = record.parked.length > 0 ? "every box that is not parked" : "every box";
+  say(`\nfleet:patch completed: ${boxes === null ? `${wholeFleet} was read back and is on the manifest` : `${boxes.join(", ")} ${boxes.length === 1 ? "was" : "were"} read back and ${boxes.length === 1 ? "is" : "are"} on the manifest`}.\n`);
   return 0;
 }
 
@@ -192,11 +211,9 @@ export function retakeAfterUpgrade(boxes: string[] | null, remote: Parameters<ty
 }
 
 async function main() {
-  const readBoxes = async (boxes: string[] | null) => driftRecordOf({ previous: null, freeze: null, now: new Date(),
-    ...await readFleetDrift(boxes === null ? {} : { workers: () => workersToRead().filter((worker) => boxes.includes(inventoryName(worker.name))) }) });
   // Under pnpm 10 `pnpm run fleet:patch -- --apply` keeps the `--` (see `lab-job.ts`); neither play wants it.
   const args = process.argv.slice(2).filter((arg, index) => !(index === 0 && arg === "--"));
-  process.exitCode = await runUpgrade(args, { run: runThroughWrapper, read: readBoxes, say: (line) => process.stdout.write(line),
+  process.exitCode = await runUpgrade(args, { run: runThroughWrapper, read: readAfterUpgrade, say: (line) => process.stdout.write(line),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
     retake: (boxes) => retakeAfterUpgrade(boxes, sshToControlPlane) });
 }
