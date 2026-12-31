@@ -47,6 +47,7 @@ test("the incident: two boxes idle on one trial while its holder runs on a third
   assert.equal(notice!.holder, HOLDER);
   assert.equal(notice!.text, `Idle on your trial (${HOLDER}): w10 (19 min), w14 (19 min). Job ${job} (${OTHER}) is queued and has no box it can use. `
     + "If you are done with these boxes, put them back, in a checkout of control: pnpm run fleet:deploy -- --limit=w10,w14 --allow-protocol-change. "
+    + "A box that is asleep is woken first: pnpm run fleet:wake -- w10 w14. "
     + `Nothing is put back unless you do it. If you still need one: fleet trial keep <box> --label ${HOLDER} --for 1h --reason "<why>"`);
   t.tick(MIN);
   assert.deepEqual(notices(t).map(({ id }) => id), [notice!.id], "not told yet, so it is handed out again");
@@ -153,6 +154,30 @@ test("`--all-at-once` for two with one free box is starved; the same job without
     assert.deepEqual(boxesOf(notices(t)), expected);
     t.done();
   }
+});
+
+test("a job that does not start on any box is starved until its whole count is free: each-box, idle-before, cases; a `ready` one needs one", () => {
+  const whole: Partial<JobRequest>[] = [{ eachBox: true }, { idleBefore: 5 }, { cases: [{ id: "c", url: "u", body: {} }] }, { everyBox: true }];
+  for (const over of whole) {
+    const t = rig({ boxes: ["w2", "w3"], onTrial: ["w2"] });
+    queued(t, { kind: "count", count: 2 }, over);
+    assert.deepEqual(boxesOf(notices(t)), [["w2"]], JSON.stringify(over));
+    t.done();
+  }
+  const t = rig({ boxes: ["w2", "w3"], onTrial: ["w2"] });
+  queued(t, { kind: "ready" });
+  assert.deepEqual(notices(t), []);
+  t.done();
+});
+
+test("a box whose trial is being ended is not one a job could have", () => {
+  const t = one();
+  queued(t);
+  const [ask] = t.wait("A11-9").asks as unknown as NoticeOut[];
+  t.told(ask!);
+  t.waits.change((record) => ({ record: { ...record, asks: record.asks.map((entry) => ({ ...entry, endingSince: t.now() })) }, answer: null }));
+  assert.deepEqual(t.idle().starved, []);
+  t.done();
 });
 
 test("two holders get a notice each; two jobs are named in one", () => {
@@ -294,6 +319,7 @@ test("a box that also carries our NVDA is put back by its own command, each comm
   queued(t);
   const [notice] = notices(t);
   assert.match(notice!.text, /put them back, in a checkout of control: pnpm run fleet:deploy -- --limit=w2 --allow-protocol-change and pnpm run fleet:own-nvda -- --put-back --owner=A11-1050 --limit=w3 --allow-protocol-change\. /);
+  assert.match(notice!.text, /pnpm run fleet:wake -- w2 w3\. /);
   assert.doesNotMatch(notice!.text, /\n/);
   assert.deepEqual(putBackCommands(HOLDER, [{ box: "w3", ownNvda: "x" }]), ["pnpm run fleet:own-nvda -- --put-back --owner=A11-1050 --limit=w3 --allow-protocol-change"]);
   t.done();

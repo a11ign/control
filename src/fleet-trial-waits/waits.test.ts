@@ -448,6 +448,7 @@ test("the fleet command: notices in lines and with --json, when there is one, no
   ledgerClaims(t.ledger).enqueue((t.store.readRequest(id) as { ok: true; value: JobRequest }).value);
   assert.match((await fleet(t, "trial", "notices")).out, /^notice tn-[0-9a-f]{8}, not told yet, for A11-1050:\n {2}Idle on your trial \(A11-1050\): w2 \(60 min\)\. /);
   assert.equal((JSON.parse((await fleet(t, "trial", "notices", "--json")).out) as { asks: unknown[] }).asks.length, 1);
+  assert.match((await fleet(t, "trial", "wait", "--label", "A11-9", "--stop")).out, /\nnotice tn-[0-9a-f]{8}, not told yet, for A11-1050:\n/);
   t.fleet.broken = "no inventory";
   assert.equal((await fleet(t, "trial", "notices")).out, "nobody is told, because the fleet could not be read: no inventory\n");
   t.done();

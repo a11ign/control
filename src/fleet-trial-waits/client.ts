@@ -17,7 +17,7 @@ const USAGE = "usage: fleet trial wait --label <ticket> --boxes <n>|--box <names
 function waitLines({ ticket, waiting, free, asks, unread }: WaitAnswer): string[] {
   const standing = waiting ? `${ticket} waits${free === null ? "" : `; free for it now: ${free.join(", ") || "none"}`}` : `${ticket} waits no more`;
   return [standing, ...(unread === null ? [] : [`nobody is asked, because the fleet could not be read: ${unread}`]),
-    ...asks.flatMap((ask) => [`ask ${ask.id}, not told yet, for ${ask.holder}:`, `  ${ask.text}`])];
+    ...asks.flatMap((ask) => [`${"box" in ask ? "ask" : "notice"} ${ask.id}, not told yet, for ${ask.holder}:`, `  ${ask.text}`])];
 }
 
 const noticesLines = ({ asks, unread }: NoticesAnswer): string[] => {

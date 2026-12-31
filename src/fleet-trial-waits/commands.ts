@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { parseDuration } from "../fleet-jobs/duration.ts";
 import { parseOwner } from "../fleet-jobs/trial.ts";
 import { TRIAL_ENDED, closeLapsed, decide, endHolder, isEndLeaseOn, liveKeeps, liveWaits } from "./decide.ts";
-import type { Inputs, TrialBox } from "./decide.ts";
+import type { Decision, Inputs, TrialBox } from "./decide.ts";
 import { deployLeaseTtlMs } from "../fleet-leases/deploy-lease.ts";
 import { isOwnNvdaOnly, putBackCommands } from "../fleet-trials.ts";
 import { settleNotices, starvedJobs } from "./notices.ts";
@@ -101,7 +101,8 @@ export function noticeText(notice: Notice, trials: Inputs["fleet"]["trials"], no
   const [these, them] = notice.boxes.length === 1 ? ["this box", "it"] : ["these boxes", "them"];
   const carried = notice.boxes.map(({ box }) => ({ box, ownNvda: trials.find((trial) => trial.box === box)?.ownNvda }));
   return `Idle on your trial (${notice.holder}): ${boxes}. ${waits}. If you are done with ${these}, put ${them} back, in a checkout of control: `
-    + `${putBackCommands(notice.holder, carried).join(" and ")}. Nothing is put back unless you do it. `
+    + `${putBackCommands(notice.holder, carried).join(" and ")}. A box that is asleep is woken first: pnpm run fleet:wake -- ${notice.boxes.map(({ box }) => box).join(" ")}. `
+    + `Nothing is put back unless you do it. `
     + `If you still need one: fleet trial keep <box> --label ${notice.holder} --for 1h --reason "<why>"`;
 }
 
@@ -151,6 +152,12 @@ function inputsOrWhy(deps: TrialDeps): { inputs: Inputs } | { unread: string } {
   try { return { inputs: readInputs(deps) }; } catch (error) { return { unread: (error as Error).message }; }
 }
 
+/** The decision over the asks, then the notices brought up to date over the record it leaves. */
+function decideAndSettle(deps: TrialDeps, inputs: Inputs, before: WaitRecord, now: number): Decision {
+  const decision = decide(inputs, before, { now, newId: deps.newId ?? newAskId });
+  return { ...decision, record: settleNotices(inputs, decision.record, { now, newId: newNoticeId }) };
+}
+
 /**
  * One pass: the change to the waits, then the decision over what could be read, all under the waits' lock, so that no answer given in between is decided over.
  * When something could not be read, the wait is still recorded, no ask is opened, and none is handed out.
@@ -164,8 +171,7 @@ function pass(deps: TrialDeps, ticket: string, want: Want | null): WaitAnswer {
     const changed = withWait(closeLapsed(before, now), ticket, want, now);
     const answer = { ticket, waiting: want !== null };
     if ("unread" in read) return { record: changed, answer: { ...answer, free: null, asks: [], unread: read.unread } };
-    const { record: decided, wanted, free } = decide(read.inputs, changed, { now, newId: deps.newId ?? newAskId });
-    const record = settleNotices(read.inputs, decided, { now, newId: newNoticeId });
+    const { record, wanted, free } = decideAndSettle(deps, read.inputs, changed, now);
     const untold = record.asks.filter((ask) => wanted.has(ask.box) && ask.toldAt === null && ask.endingSince === null && ask.failed === null);
     return { record, answer: { ...answer, free: want === null ? null : free.get(ticket) ?? [], asks: [...untold.map((ask) => askOut(ask, now)), ...untoldOut(record, read.inputs.fleet.trials, now)], unread: null } };
   });
@@ -178,8 +184,7 @@ function noticesPass(deps: TrialDeps): NoticesAnswer {
     const read = inputsOrWhy(deps);
     if ("unread" in read) return { record: null, answer: { asks: [], unread: read.unread } };
     const now = deps.now();
-    const { record: decided } = decide(read.inputs, closeLapsed(before, now), { now, newId: deps.newId ?? newAskId });
-    const record = settleNotices(read.inputs, decided, { now, newId: newNoticeId });
+    const { record } = decideAndSettle(deps, read.inputs, closeLapsed(before, now), now);
     return { record, answer: { asks: untoldOut(record, read.inputs.fleet.trials, now), unread: null } };
   });
 }
@@ -306,8 +311,7 @@ function endNext(deps: TrialDeps): EndNextAnswer {
     if ("unread" in read) return { record: null, answer: { end: null, unread: read.unread } };
     const now = deps.now();
     const standing = closeLapsed(cutOff(before, read.inputs.ledger, now), now);
-    const { record: decided, endable } = decide(read.inputs, standing, { now, newId: deps.newId ?? newAskId });
-    const record = settleNotices(read.inputs, decided, { now, newId: newNoticeId });
+    const { record, endable } = decideAndSettle(deps, read.inputs, standing, now);
     if (endable === null) return { record, answer: { end: null, unread: null } };
     const { record: after, booked } = bookEnding(deps, record, endable, now);
     return { record: after, answer: { end: booked && { box: endable, holder: booked.holder, ask: booked.id }, unread: null } };

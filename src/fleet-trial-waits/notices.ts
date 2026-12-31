@@ -5,7 +5,7 @@
  * `endableBox` never reads.
  *
  * A job is STARVED when it is queued, has a live entry in the ledger's queue, captures pages or cases without `--trial`, names no boxes, and fewer boxes are
- * free for it than it needs to start: one, or its whole count with `--all-at-once`. A box it COULD HAVE is an idle, working trial box of another ticket that
+ * free for it than it needs to start: one, or its whole count when it does not start on any box (`startsOnAny`). A box it COULD HAVE is an idle, working trial box of another ticket that
  * nobody keeps and that the service would give it without the box's trial record.
  *
  * One notice per holder names all such boxes idle for more than `IDLE_NOTICE_AFTER_MS` and all such jobs. Until it is told, each pass brings it up to date.
@@ -13,7 +13,8 @@
  */
 import { holderOf } from "../fleet-jobs/claims.ts";
 import { wouldBeGiven } from "../fleet-jobs/idle-boxes.ts";
-import { isFactsJob } from "../fleet-jobs/types.ts";
+import { startsOnAny } from "../fleet-jobs/partial-start.ts";
+import { askedBoxes, isFactsJob } from "../fleet-jobs/types.ts";
 import { liveKeeps, seenBoxes } from "./decide.ts";
 import type { Inputs, Job, Seen } from "./decide.ts";
 import { HISTORY_MS } from "./store.ts";
@@ -41,8 +42,9 @@ function hasTooFewFreeBoxes(job: Job, inputs: Inputs): boolean {
   const leased = new Set(inputs.ledger.leases.filter((lease) => lease.kind !== "read").flatMap((lease) => lease.boxes));
   const working = new Set(inputs.boxes.filter((box) => box.out === null).map((box) => box.box));
   const free = inputs.fleet.boxes.filter((box) => working.has(box.name) && !leased.has(box.name) && placedOn(job, box.name, inputs) && wouldBeGiven(job.request, box, inputs.fleet));
-  const { boxes, allAtOnce } = job.request;
-  return free.length < (allAtOnce && boxes.kind === "count" ? boxes.count : 1);
+  // What does not start on any box (`--all-at-once`, `--each-box`, `--idle-before`, cases) needs its whole count; a `ready` job asks for none.
+  const needed = startsOnAny(job.request) ? 1 : askedBoxes(job.request.boxes) ?? 1;
+  return free.length < needed;
 }
 
 /** Whether the job would be given the box if it were on no trial and, as a put-back leaves it, did not differ from the manifest. */
@@ -58,7 +60,8 @@ function wouldTake(job: Job, name: string, inputs: Inputs): boolean {
 export function starvedJobs(inputs: Inputs, record: WaitRecord, now: number): StarvedJob[] {
   const working = new Set(inputs.boxes.filter((box) => box.out === null).map((box) => box.box));
   const kept = new Set(liveKeeps(record, inputs.fleet.trials, now).map((keep) => keep.box));
-  const idle = seenBoxes(inputs, record, now).filter(({ trial, busy }) => !busy && working.has(trial.box) && !kept.has(trial.box));
+  const ending = new Set(record.asks.filter((ask) => ask.endingSince !== null).map((ask) => ask.box));
+  const idle = seenBoxes(inputs, record, now).filter(({ trial, busy }) => !busy && working.has(trial.box) && !kept.has(trial.box) && !ending.has(trial.box));
   return inputs.jobs.filter((job) => isQueuedForAnyBox(job, inputs) && hasTooFewFreeBoxes(job, inputs)).flatMap((job): StarvedJob[] => {
     const boxes = idle.filter(({ trial }) => trial.owner !== job.request.label && wouldTake(job, trial.box, inputs))
       .map(({ trial, idleSince }): StarvedBox => ({ box: trial.box, holder: trial.owner, idleSince, trialStartedAt: trial.startedAt })).sort(byName);
@@ -75,8 +78,8 @@ function spellEnded(entry: NoticeBox, holder: string, seen: Seen | undefined, ke
 /** A told notice, with each box whose spell is over marked so. */
 function marked(notice: Notice, seen: Seen[], kept: Set<string>): Notice {
   const boxes = notice.boxes.map((entry): NoticeBox => {
-    const now = seen.find(({ trial }) => trial.box === entry.box);
-    return entry.ended || spellEnded(entry, notice.holder, now, kept.has(entry.box)) ? { ...entry, ended: true } : entry;
+    const current = seen.find(({ trial }) => trial.box === entry.box);
+    return entry.ended || spellEnded(entry, notice.holder, current, kept.has(entry.box)) ? { ...entry, ended: true } : entry;
   });
   return { ...notice, boxes };
 }

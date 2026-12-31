@@ -461,7 +461,8 @@ function showStatus(id: string, options: JobOptions, deps: Deps): number {
   if ("unreached" in status) { deps.err(`could not reach the fleet job service: ${status.unreached}\n`); return EXIT.USAGE; }
   if ("unreadable" in status) { deps.err(`${status.unreadable}\n`); return EXIT.USAGE; }
   const { view } = status;
-  const trials = view.state === "queued" ? idleTrialsFor(id, deps) : {};
+  // A queued job with no place in the lease queue (cancel requested, not yet in line) waits for no box, so none is named for it.
+  const trials = view.state === "queued" && view.queue !== null ? idleTrialsFor(id, deps) : {};
   if (options.json) deps.out(`${JSON.stringify(Object.keys(trials).length ? { ...view, queue: { ...view.queue, ...trials } } : view)}\n`);
   else deps.out(`${[...renderView(view), ...idleTrialLines(trials, deps.now())].join("\n")}\n`);
   return EXIT.OK;

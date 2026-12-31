@@ -93,9 +93,12 @@ test("when the idle boxes cannot be told, the status still answers, and one line
   t.done();
 });
 
-test("a running or ended job asks no second time", async () => {
+test("a running or ended job, and a queued one that is being cancelled, asks no second time", async () => {
   const t = incident();
   const id = waiting(t);
+  const cancelled = t.job({ kind: "count", count: 1 }, { label: "A11-9" });
+  t.store.markCancelled(cancelled, at(T0));
+  assert.deepEqual((await status(t, cancelled)).calls, ["status"]);
   for (const state of ["running", "done"] as const) {
     t.state(id, [], { state });
     assert.deepEqual((await status(t, id)).calls, ["status"], state);
