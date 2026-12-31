@@ -62,6 +62,7 @@ import { requireControlPlaneHost, requireControlPlaneKey } from "./control-plane
 import { readControlPlaneFleet } from "./control-plane-fleet.ts";
 import type { FleetWorker } from "./control-plane-fleet.ts";
 import { parkedLines } from "./fleet-parked.ts";
+import { anyToWake, doNotWakeLines } from "./fleet-deploy-runs/gate-boxes.ts";
 // A11-1108: a box our own idle power-off switched off is asleep, not off the network.
 import { asleepLine, asleepSince, asleepUnreadLine, minuteOf } from "./fleet-asleep/asleep.ts";
 import type { AsleepBox, AsleepRead } from "./fleet-asleep/asleep.ts";
@@ -1044,10 +1045,12 @@ export function resolveMovedByMacLive(candidates: { name: string; host: string; 
  *
  * A box our own power-off switched off (A11-1108) is not among `asked`: it has its own line, never holds, and is in `gate.asleep`, present only as `moved` is.
  *
+ * A parked box (A11-1175) is listed and held like any other, and nobody is told to wake it: the advice needs an OFF box that is not parked.
+ *
  * @param {{ name: string, link: LinkAnswer, movedTo?: string | null }[]} asked the boxes that did not
  *        answer, with their answers
  */
-export function linkLayerReport(asked: { name: string; link: LinkAnswer; movedTo?: string | null; }[], { asleep = [], asleepUnread = null }: { asleep?: AsleepBox[]; asleepUnread?: string | null; } = {}): {
+export function linkLayerReport(asked: { name: string; link: LinkAnswer; movedTo?: string | null; }[], { asleep = [], asleepUnread = null, parked = new Map() }: KnownBoxes = {}): {
     lines: string[]; gate: {
         hold: boolean; off: string[]; unknown: string[];
         moved?: { name: string; movedTo: string; }[];
@@ -1068,7 +1071,7 @@ export function linkLayerReport(asked: { name: string; link: LinkAnswer; movedTo
   return {
     lines: [...asleep.map(asleepLine), ...(asleepUnread === null ? [] : [asleepUnreadLine(asleepUnread)]),
       ...named.filter((entry) => !entry.movedTo).map(({ name, link }) => linkLine(name, link)),
-      ...movedLines, ...(off.length ? OFF_ADVICE : []), gateLine],
+      ...movedLines, ...doNotWakeLines([...off, ...unknown], parked), ...(anyToWake(off, parked) ? OFF_ADVICE : []), gateLine],
     gate: { hold, off, unknown, ...(moved.length ? { moved: moved.map(({ name, movedTo }) => ({ name, movedTo: (movedTo as string) })) } : {}),
       ...(asleepNames.length ? { asleep: asleepNames } : {}) },
   };
@@ -1088,6 +1091,9 @@ function proceedWords(asked: number, asleep: number): string {
   return asked ? "every other box that did not answer is ON THE NETWORK, so it is the worker, not the wire" : "the silent boxes are asleep";
 }
 
+/** What is known of the boxes without asking the wire. */
+type KnownBoxes = { asleep?: AsleepBox[]; asleepUnread?: string | null; parked?: Map<string, Parked>; };
+
 /** The two reads of the wire, and the declared MAC per inventory name for the #2752 fallback below. */
 type WireReads = {
   linkRead: (rows: { name: string; url: string; }[]) => LinkAnswers | Promise<LinkAnswers>;
@@ -1095,7 +1101,7 @@ type WireReads = {
   macByName: Map<string, string>;
 };
 
-async function linkLayerFor(rows: WorkerRow[], { linkRead, macRead, macByName }: WireReads, known: { asleep: AsleepBox[]; asleepUnread: string | null; }) {
+async function linkLayerFor(rows: WorkerRow[], { linkRead, macRead, macByName }: WireReads, known: KnownBoxes) {
   const silent = rows.filter((row) => row.state === "unreachable");
   if (!silent.length) return linkLayerReport([], known);
   const answers = await linkRead(silent);
@@ -1432,7 +1438,7 @@ export async function fleetStatus(deps?: {
   // `linkLayerFor` strips the same way via `inventoryName` before it looks a box up here.
   const macByName = new Map(workers.filter((w) => w.mac).map((w) => [inventoryName(w.name), (w.mac as string)]));
   // #1298: only the boxes that did not answer are asked about at LAYER 2, so a healthy fleet pays nothing.
-  const linkLayer = await linkLayerFor(rows, { linkRead: deps?.linkRead ?? readLinkLayer, macRead: deps?.macRead ?? resolveMovedByMacLive, macByName }, { asleep, asleepUnread });
+  const linkLayer = await linkLayerFor(rows, { linkRead: deps?.linkRead ?? readLinkLayer, macRead: deps?.macRead ?? resolveMovedByMacLive, macByName }, { asleep, asleepUnread, parked: parkedByBox(workers) });
   // #3242: the switch is asked about EVERY worker, not only the silent ones -- a box that answers /health on a
   // port that is not its own is exactly what the neighbour table cannot say. It never throws and never
   // changes `reachable`, so a switch that does not answer cannot hide the capture-port reading above.
@@ -1502,6 +1508,10 @@ async function withAsleep(rows: WorkerRow[], workers: { name: string; parked?: P
   });
   return { rows: marked, asleep, asleepUnread: null };
 }
+
+/** The parked workers by inventory name, from inventory workers or from status rows. */
+export const parkedByBox = (workers: { name: string; parked?: Parked }[]): Map<string, Parked> =>
+  new Map(workers.flatMap(({ name, parked }) => (parked ? [[inventoryName(name), parked]] : [])));
 
 /** `fleet:status --json`'s `parked`: every parked box asked, and whether it answered. */
 function parkedBoxes(workers: { name: string; parked?: Parked }[], rows: { name: string; state: string }[]): ParkedBox[] {
