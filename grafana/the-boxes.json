@@ -78,7 +78,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "victorialogs"
           },
-          "expr": "unit:=\"a11y-box\" | extract_regexp \"error=(?P<kind>\\\\S+) box=(?P<box>\\\\S+) job=(?P<job>\\\\S+) reader=(?P<reader>\\\\S+)(?: process=(?P<process>\\\\S+) process_mb=(?P<process_mb>\\\\d+))?(?: exit=(?P<exit>\\\\S+) during=(?P<during>\\\\S+))?\" from _msg | fields _time, box, kind, reader, job, exit, during, process, process_mb | sort by (_time desc) | limit 200",
+          "expr": "unit:=\"a11y-box\" | extract_regexp \"error=(?P<kind>\\\\S+) box=(?P<box>\\\\S+) job=(?P<job>\\\\S+) reader=(?P<reader>\\\\S+)(?: process=(?P<process>\\\\S+) process_mb=(?P<process_mb>\\\\d+))?(?: exit=(?P<exit>\\\\S+) during=(?P<during>\\\\S+))?(?: module=(?P<module>\\\\S+) module_version=(?P<module_version>\\\\S+) offset=(?P<offset>\\\\S+) exception=(?P<exception>\\\\S+))?\" from _msg | fields _time, box, kind, reader, job, exit, during, module, module_version, offset, exception, process, process_mb | sort by (_time desc) | limit 200",
           "queryType": "instant"
         },
         {
@@ -135,8 +135,12 @@
               "job": 4,
               "exit": 5,
               "during": 6,
-              "process": 7,
-              "process_mb": 8
+              "module": 7,
+              "module_version": 8,
+              "offset": 9,
+              "exception": 10,
+              "process": 11,
+              "process_mb": 12
             }
           }
         },

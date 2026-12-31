@@ -8,8 +8,8 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { writeJsonAtomic } from "../fleet-jobs/store.ts";
-import { BOX_KINDS, BROWSER_MOMENTS, endsACapturesBrowser, EXIT_CODE } from "./kinds.ts";
-import type { BrowserExit, BrowserMoment, LineReader } from "./kinds.ts";
+import { BOX_KINDS, BROWSER_MOMENTS, DUMP_READINGS, DUMP_SHAPES, endsACapturesBrowser, EXIT_CODE } from "./kinds.ts";
+import type { BrowserExit, BrowserMoment, DumpFact, DumpReading, LineReader } from "./kinds.ts";
 
 /** Relative to control's checkout on the control plane, as auto-off's own state is. */
 export const BOX_WATCH_PATH = "runs/fleet-box-watch.json";
@@ -105,13 +105,17 @@ export function healthOf(body: unknown, asked?: Asked): BoxHealth | undefined {
   return Object.keys(health).length ? health : undefined;
 }
 
-/** The two fields a crashed browser adds. A value of another shape is left out, and the entry is kept. */
+const isNullOr = (shape: RegExp, value: unknown): value is string | null => value === null || (typeof value === "string" && shape.test(value));
+
+/** What a crashed browser adds. A value of another shape is left out, and the entry is kept. */
 function browserExitOf(entry: Fields): BrowserExit {
-  const { exitCode, during } = entry;
-  const isExitCode = exitCode === null || (typeof exitCode === "string" && EXIT_CODE.test(exitCode));
+  const { exitCode, during, dump } = entry;
+  const facts = (Object.keys(DUMP_SHAPES) as DumpFact[]).filter((fact) => isNullOr(DUMP_SHAPES[fact], entry[fact]));
   return {
-    ...(isExitCode ? { exitCode: exitCode as string | null } : {}),
+    ...(isNullOr(EXIT_CODE, exitCode) ? { exitCode } : {}),
     ...((BROWSER_MOMENTS as readonly unknown[]).includes(during) ? { during: during as BrowserMoment } : {}),
+    ...((DUMP_READINGS as readonly unknown[]).includes(dump) ? { dump: dump as DumpReading } : {}),
+    ...Object.fromEntries(facts.map((fact) => [fact, entry[fact] as string | null])),
   };
 }
 

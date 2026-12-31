@@ -99,7 +99,7 @@ test("A11-1095: the latest errors read a line with a program and one without, an
   const [, quoted] = panel.targets[0].expr.match(/extract_regexp ("(?:[^"\\]|\\.)*")/)!;
   const pattern = new RegExp((JSON.parse(quoted!) as string).replaceAll("(?P<", "(?<"));
   const read = (processMb?: number) => ({ ...logged({ id: "a", at: 0, box: "b", kind: "memory-low", job: "none", reader: "own", ...(processMb ? { process: "node.exe", processMb } : {}) }).match(pattern)!.groups });
-  const plain = { kind: "memory-low", box: "b", job: "none", reader: "own", exit: undefined, during: undefined };
+  const plain = { kind: "memory-low", box: "b", job: "none", reader: "own", exit: undefined, during: undefined, module: undefined, module_version: undefined, offset: undefined, exception: undefined };
   assert.deepEqual(read(12), { ...plain, process: "node.exe", process_mb: "12" });
   assert.deepEqual(read(), { ...plain, process: undefined, process_mb: undefined });
   assert.match(panel.targets[0].expr, /\| fields [^|]*, process, process_mb \|/);
@@ -112,10 +112,17 @@ test("A11-1151: the latest errors read a browser-crashed line's exit code and mo
   const crash = { kind: "browser-crashed", box: "b", job: "none", reader: "own" } as const;
   const { exit, during } = { ...logged({ id: "a", at: 0, ...crash, exitCode: "0xc0000005", during: "closing" }).match(pattern)!.groups };
   assert.deepEqual([exit, during], ["0xc0000005", "closing"]);
-  assert.match(panel.targets[0].expr, /\| fields [^|]*, exit, during, /);
+  assert.match(panel.targets[0].expr, /\| fields [^|]*, exit, during, module, module_version, offset, exception, /);
+  const faultOf = (line: string) => {
+    const { exit: code, module, module_version: version, offset, exception } = { ...line.match(pattern)!.groups };
+    return [code, module, version, offset, exception];
+  };
+  const read = { dump: "read", module: "msedge.dll", moduleVersion: "155.0.1.2", offset: "0x1a2b", exceptionCode: "0xc0000005" } as const;
+  assert.deepEqual(faultOf(logged({ id: "a", at: 0, ...crash, exitCode: "0xc0000005", during: "capture", ...read })), ["0xc0000005", "msedge.dll", "155.0.1.2", "0x1a2b", "0xc0000005"]);
+  assert.deepEqual(faultOf("error=browser-crashed box=b job=none reader=own exit=0xc0000005 during=capture"), ["0xc0000005", undefined, undefined, undefined, undefined], "a line from before the new part");
   const { indexByName } = panel.transformations.find((step: { id: string }) => step.id === "organize").options;
-  assert.deepEqual(Object.keys(indexByName), ["Time", "box", "kind", "reader", "job", "exit", "during", "process", "process_mb"]);
-  assert.deepEqual(Object.values(indexByName), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(Object.keys(indexByName), ["Time", "box", "kind", "reader", "job", "exit", "during", "module", "module_version", "offset", "exception", "process", "process_mb"]);
+  assert.deepEqual(Object.values(indexByName), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 });
 
 test("A11-1095: free memory by box is under the other panels, in bytes, with a line where a box stops taking work and a gap for a silent box", () => {
