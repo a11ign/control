@@ -18,6 +18,7 @@
     node_version: v24.21.0
     node_sha256: fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
     copy_image: localhost/foresay-copy:3
+    foresay_submitters: []      # public keys that may hand in passes of Foresay, and do nothing else: the inventory's to name
     kubelet_conf_dir: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
     downloads: /var/lib/a11ign-compute
     kubectl: /usr/local/bin/k3s kubectl
@@ -237,6 +238,21 @@
 
     - name: The command that starts a pass
       ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
+
+    - name: What another computer may ask of Foresay here
+      ansible.builtin.copy: {src: compute/files/foresay-gate.py, dest: /usr/local/bin/foresay-gate, mode: "0755"}
+
+    - name: Where foresay's keys are
+      ansible.builtin.file: {path: /home/foresay/.ssh, state: directory, owner: foresay, group: foresay, mode: "0700"}
+
+    # `restrict` takes away the terminal and every kind of forwarding; `command` runs the gate whatever the key asks for.
+    - name: Who may ask it
+      ansible.builtin.copy:
+        dest: /home/foresay/.ssh/authorized_keys
+        owner: foresay
+        group: foresay
+        mode: "0600"
+        content: "# compute-server.yml writes this file\n{% for key in foresay_submitters %}restrict,command=\"/usr/local/bin/foresay-gate\" {{ key }}\n{% endfor %}"
 
     - name: Which images the server has
       ansible.builtin.command: /usr/local/bin/k3s ctr images ls -q
