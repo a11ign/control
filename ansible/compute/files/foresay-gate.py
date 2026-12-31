@@ -13,6 +13,7 @@ HOME = os.environ['HOME']
 RUNS, OUT = os.path.join(HOME, 'runs'), os.path.join(HOME, '.local/share/a11ign/dev-loop/out')
 NAME, COMMIT, PAGES = re.compile(r'[a-z0-9][a-z0-9-]{0,39}'), re.compile(r'[0-9a-f]{40}'), re.compile(r'\d{5}(,\d{5})*|worst:\d{1,3}')
 WAIT = '14400'      # seconds a pass waits for the one before it
+COPY_LIMIT_MIB = '3072'      # what the kernel holds each copy to here: the largest page came to 2374 of the usual 2304, and 24 copies at this limit fit in the server's memory
 # The end of a pass is its own process's to write: systemd forgets a unit that has ended.
 RUN = 'foresay-loop "$@" > "$RUN/log" 2>&1; echo $? > "$RUN/ended"'
 
@@ -46,7 +47,7 @@ def submit(name, commit, *asked):
     try: os.makedirs(folder)
     except FileExistsError: refuse(f'there is a pass {name} already')
     git('worktree', 'add', '-q', '--detach', os.path.join(folder, 'repo'), commit)
-    subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit=foresay-pass-{name}', f'--setenv=RUN={folder}', f'--setenv=FORESAY_REPO={folder}/repo', '--',
+    subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit=foresay-pass-{name}', f'--setenv=RUN={folder}', f'--setenv=FORESAY_REPO={folder}/repo', f'--setenv=COPY_LIMIT_MIB={COPY_LIMIT_MIB}', '--',
                     'sh', '-c', RUN, 'sh', os.path.join(OUT, name), *asked, '--pass', name, '--primary-only', '--record', '--wait', WAIT], check=True, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
     print(json.dumps(state(name)))
 
