@@ -13,7 +13,7 @@ import { parse } from "yaml";
 const ANSIBLE = resolve(import.meta.dirname, "../ansible");
 const read = (file: string) => parse(readFileSync(resolve(ANSIBLE, file), "utf8"));
 type Download = { url: string; checksum?: string };
-type Task = { name: string; loop?: string[]; "ansible.builtin.command"?: string | { cmd: string }; "ansible.builtin.get_url"?: Download };
+type Task = { name: string; loop?: string[]; "ansible.builtin.command"?: string | { cmd: string }; "ansible.builtin.get_url"?: Download; "ansible.builtin.copy"?: { src?: string; dest: string }; "ansible.builtin.assert"?: { that: string | string[] } };
 type Play = { hosts: string; vars: Record<string, string>; tasks: Task[] };
 const plays = read("compute-server.yml") as Play[];
 
@@ -73,4 +73,31 @@ test("the play's commands leave the firewall on, refusing all but login and the 
   assert.match(said, /^Status: active$/m);
   assert.match(said, /^Default: deny \(incoming\)/m);
   assert.deepEqual(rules, ["22/tcp", "from 10.42.0.0/16 to any", "from 10.43.0.0/16 to any"]);
+});
+
+/** The settings the play puts at `dest`, a path as the play writes it. */
+function settingsPutAt(dest: string) {
+  const [play] = plays as [Play];
+  const copy = play.tasks.map((task) => task["ansible.builtin.copy"]).find((each) => each?.dest === dest);
+  assert.ok(copy?.src, `the play puts no file at ${dest}`);
+  return read(copy.src);
+}
+
+test("a container over its memory limit loses one process, and the play fails where the running kubelet says otherwise", () => {
+  assert.equal(settingsPutAt("{{ kubelet_conf_dir }}/90-a11ign.conf").singleProcessOOMKill, true);
+  const [play] = plays as [Play];
+  const conditions = play.tasks.flatMap((task) => task["ansible.builtin.assert"]?.that ?? []);
+  assert.ok(conditions.includes("(configz.stdout | from_json).kubeletconfig.singleProcessOOMKill"));
+});
+
+test("the containers leave processors, memory and disk for the server itself", () => {
+  const { systemReserved, evictionHard } = settingsPutAt("{{ kubelet_conf_dir }}/90-a11ign.conf");
+  assert.deepEqual(systemReserved, { cpu: "2", memory: "8Gi" });
+  assert.deepEqual(evictionHard, { "memory.available": "4Gi", "nodefs.available": "10%", "imagefs.available": "10%" });
+});
+
+test("the cluster's key is for root alone, and nothing of K3s's serves the network", () => {
+  const settings = settingsPutAt("/etc/rancher/k3s/config.yaml");
+  assert.equal(settings["write-kubeconfig-mode"], "0600");
+  assert.deepEqual(settings.disable, ["traefik", "servicelb"]);
 });
