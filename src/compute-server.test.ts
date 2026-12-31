@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parse } from "yaml";
+import { parse, parseAllDocuments } from "yaml";
 
 const ANSIBLE = resolve(import.meta.dirname, "../ansible");
 const read = (file: string) => parse(readFileSync(resolve(ANSIBLE, file), "utf8"));
@@ -100,4 +100,78 @@ test("the cluster's key is for root alone, and nothing of K3s's serves the netwo
   const settings = settingsPutAt("/etc/rancher/k3s/config.yaml");
   assert.equal(settings["write-kubeconfig-mode"], "0600");
   assert.deepEqual(settings.disable, ["traefik", "servicelb"]);
+});
+
+/** The objects of a file the play gives the cluster. */
+const objects = (file: string) => parseAllDocuments(readFileSync(resolve(ANSIBLE, "compute/files", file), "utf8")).map((document) => document.toJS());
+
+test("the two shares are equal, lend to each other, and add up to what the containers may have of the 128 GB server", () => {
+  const queues = objects("queues.yaml").filter((each) => each.kind === "ClusterQueue");
+  assert.deepEqual(queues.map((queue) => queue.metadata.name), ["foresay", "tests"]);
+  for (const { spec } of queues) {
+    assert.equal(spec.cohortName, "compute");
+    assert.equal(spec.preemption, undefined, "nothing that runs is ended to give a share back");
+    const [{ flavors: [{ resources }] }] = spec.resourceGroups;
+    assert.deepEqual(resources, [{ name: "cpu", nominalQuota: 15 }, { name: "memory", nominalQuota: "55Gi" }]);
+  }
+});
+
+test("a job that names no queue is put in its namespace's own", () => {
+  const queues = objects("queues.yaml").filter((each) => each.kind === "LocalQueue");
+  assert.deepEqual(queues.map(({ metadata, spec }) => [metadata.namespace, metadata.name, spec.clusterQueue]), [["foresay", "default", "foresay"], ["tests", "default", "tests"]]);
+});
+
+type Made = { [field: string]: unknown };
+type Attempt = { name: string; taken?: boolean; job: Made };
+const attempts = parse(readFileSync(resolve(ANSIBLE, "compute/files/foresay-attempts.yaml"), "utf8"), { merge: true }) as Attempt[];
+
+/** A value of CEL's `a.?b`: what is there, or nothing, and `orValue` for the second. */
+class Maybe {
+  readonly value: unknown;
+  constructor(value: unknown) { this.value = value; }
+  at(field: string) { return new Maybe((this.value as Made | undefined)?.[field]); }
+  orValue(other: unknown) { return this.value ?? other; }
+}
+
+/** What the policy says of a job: the messages of the rules it breaks. The rules are CEL, of which they use `?.`, `has`, `all`, `exists`, `size` and `startsWith`; each is put into JavaScript's words and run. */
+function brokenRules(job: Made): string[] {
+  const { variables, validations } = objects("foresay-access.yaml").find((each) => each.kind === "ValidatingAdmissionPolicy").spec;
+  assert.deepEqual(variables, [{ name: "pod", expression: "object.spec.template.spec" }]);
+  const pod = (job as { spec: { template: { spec: Made } } }).spec.template.spec;
+  return validations.filter(({ expression }: { expression: string }) => {
+    const words = expression
+      .replace(/(\w[\w.]*?)((?:\.\?\w+)+)/g, (_, held: string, fields: string) => `(new Maybe(${held}))${fields.replace(/\.\?(\w+)/g, '.at("$1")')}`)
+      .replace(/has\(([\w.]+)\)/g, "($1 !== undefined)").replace(/\.all\((\w+), /g, ".every(($1) => ").replace(/\.exists\((\w+), /g, ".some(($1) => ").replaceAll(".size()", ".length");
+    return !new Function("Maybe", "variables", `return ${words}`)(Maybe, { pod });
+  }).map(({ message }: { message: string }) => message);
+}
+
+test("the policy takes a copy of Foresay and refuses each job that asks for one thing more", () => {
+  const refused = attempts.map(({ name, job }) => ({ name, broken: brokenRules(job) }));
+  assert.deepEqual(refused.filter(({ broken }) => broken.length === 0).map(({ name }) => name), ["a copy of Foresay"]);
+  assert.deepEqual(attempts.filter(({ taken }) => taken).map(({ name }) => name), ["a copy of Foresay"]);
+  assert.equal(attempts.length, 22);
+});
+
+test("each rule of the policy is broken alone by some attempt, so none can go unseen", () => {
+  const alone = new Set(attempts.map(({ job }) => brokenRules(job)).filter((broken) => broken.length === 1).flat());
+  const { validations } = objects("foresay-access.yaml").find((each) => each.kind === "ValidatingAdmissionPolicy").spec;
+  assert.deepEqual(validations.map(({ message }: { message: string }) => message).filter((message: string) => !alone.has(message)), []);
+});
+
+test("a copy of Foresay is asked for with the user and the home the play makes", () => {
+  const [play] = plays as [Play];
+  const user = play.tasks.map((task) => (task as Made)["ansible.builtin.user"] as { uid: number; home: string } | undefined).find(Boolean);
+  const { securityContext, volumes } = (attempts[0]?.job as { spec: { template: { spec: { securityContext: Made; volumes: { hostPath?: Made }[] } } } }).spec.template.spec;
+  assert.equal(securityContext.runAsUser, user?.uid);
+  assert.equal(volumes[0]?.hostPath?.path, user?.home);
+});
+
+test("foresay may start, see and end jobs in its own namespace, and nothing more", () => {
+  const access = objects("foresay-access.yaml");
+  assert.deepEqual(access.filter((each) => /Role$/.test(each.kind)).map((role) => [role.kind, role.metadata.namespace, role.rules]), [["Role", "foresay", [
+    { apiGroups: ["batch"], resources: ["jobs"], verbs: ["create", "get", "list", "watch", "delete"] },
+    { apiGroups: [""], resources: ["pods", "pods/log"], verbs: ["get", "list", "watch"] },
+  ]]]);
+  assert.deepEqual(access.filter((each) => /Binding$/.test(each.kind)).map((binding) => [binding.kind, binding.roleRef?.name ?? binding.spec.validationActions]), [["RoleBinding", "driver"], ["ValidatingAdmissionPolicyBinding", ["Deny"]]]);
 });

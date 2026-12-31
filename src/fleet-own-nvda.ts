@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { flagValue } from "./worker-fleet-carried.ts";
 import { parseTrialSpec } from "./fleet-jobs/trial.ts";
+import { retakeDriftRecordFor } from "./fleet-drift-refresh.ts";
 import { ownNvdaRun, type OwnNvdaPin, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
 import { STOP_STATUS, handOverRelease, hearSignals, onStopSignal, type StopSignal } from "./fleet-deploy-runs/stop.ts";
 import { playUnitName } from "./fleet-play-unit.ts";
@@ -116,8 +117,8 @@ function refusalOf(args: string[]): string | null {
 const putBackCommand = (args: string[]): string =>
   `pnpm run fleet:own-nvda -- --put-back --owner=${flagValue(args, "owner")} --limit=${flagValue(args, "limit")} --allow-protocol-change`;
 
-/** `status` is the command's exit; `playLeft` whether a play may still be on the boxes. */
-type Ended = { status: number; playLeft?: boolean };
+/** `status` is the command's exit; `playLeft` whether a play may still be on the boxes; `retake` whether the drift record is to be read again. */
+type Ended = { status: number; playLeft?: boolean; retake?: boolean };
 
 const afterPlay = (status: number): Ended => ({ status, playLeft: !NO_PLAY_LEFT.includes(status) });
 
@@ -220,14 +221,18 @@ async function putBack(args: string[], lease: string, deps: OwnNvdaDeps, play: P
   // The worker first: a box whose trial worker no longer answers can then still be put back, since own-nvda.yml needs /health.
   const deployed = await play(deployArgs(args, { lease }));
   const status = deployed === 0 ? await play(ownNvdaPlayArgs(args, { ...addOn, waitMinutes: SECOND_PLAY_WAIT_MINUTES })) : deployed;
+  // A11-1166: the deploy re-took the drift record while the boxes were still leased, so they were not read. Read again, whatever a play ended with.
   if (status !== 0) {
     deps.say(`  the boxes are NOT all back (exit ${status}). Run this again: ${putBackCommand(args)}\n`);
-    return afterPlay(status);
+    return { ...afterPlay(status), retake: true };
   }
-  return { status: removeTicketFolder({ owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say) };
+  return { status: removeTicketFolder({ owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say), retake: true };
 }
 
-/** `body` under the caller's lease, or one taken for both plays. It is released, or, while a play may still be on the boxes, released by the control plane once none is. */
+/**
+ * `body` under the caller's lease, or one taken for both plays. It is released, or, while a play may still be on the boxes, released by the control plane
+ * once none is. The drift record is read again only after our own release: a box under a lease is skipped, and a caller's lease is the caller's to let go.
+ */
 async function underLease(args: string[], body: (lease: string) => Promise<Ended>, { remote, say }: OwnNvdaDeps): Promise<number> {
   const given = flagValue(args, "lease");
   if (given !== undefined) return (await body(given)).status;
@@ -248,7 +253,10 @@ async function underLease(args: string[], body: (lease: string) => Promise<Ended
       say(`  a play may still be on the boxes (exit ${ended.status}).\n`);
       // Any box run's unit on these boxes counts, so the play's own name is not needed.
       handOverRelease({ id, chosenUnit: playUnitName("deploy.yml"), boxes, ttlMs }, remote, say);
-    } else releaseDeployLease(id, remote, say);
+    } else {
+      releaseDeployLease(id, remote, say);
+      if (ended.retake) retakeDriftRecordFor(boxes, remote);
+    }
   }
   return ended.status;
 }

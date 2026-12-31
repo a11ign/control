@@ -140,13 +140,12 @@ function playText(playbooks: string[]): string {
 }
 
 /**
- * `inventory-install.yml` runs this one on the machine that starts it, before the checkout is concerned. A `packages/control/src/` path (the wake-proof read
- * in `bespoke.yml`) is not the control machine's checkout, which is control itself; that read never fails the play.
+ * `inventory-install.yml` runs this one on the machine that starts it, before the checkout is concerned.
  */
 const NOT_READ_ON_THE_CONTROL_MACHINE = ["src/control-plane-fleet.ts"];
 
 test("A11-1094: every module a playbook runs from the checkout, and all it imports, is on the list of what a play reads", () => {
-  const run = [...new Set([...playText(PLAYBOOKS).matchAll(/(?<!packages\/control\/)src\/[\w./-]+\.ts/g)].map(([path]) => path))]
+  const run = [...new Set([...playText(PLAYBOOKS).matchAll(/src\/[\w./-]+\.ts/g)].map(([path]) => path))]
     .filter((path) => existsSync(join(REPO, path)) && !NOT_READ_ON_THE_CONTROL_MACHINE.includes(path));
   const needed = [...closure([...run, "src/fleet-leases/deploy-lease.ts"])].filter((path) => !NOT_READ_ON_THE_CONTROL_MACHINE.includes(path));
   assert.ok(run.length > 0, "the playbooks name modules, or this test reads nothing");

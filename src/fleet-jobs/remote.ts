@@ -371,7 +371,7 @@ function fleetOf(deps: Pick<RemoteDeps, "known">): string[] {
   try { return deps.known?.() ?? []; } catch { return []; }
 }
 
-function viewOf(deps: Pick<RemoteDeps, "store" | "ledger" | "known">, id: string, now: number): JobView | RemoteResult {
+function viewOf(deps: Pick<RemoteDeps, "store" | "ledger" | "known" | "idleFleet">, id: string, now: number): JobView | RemoteResult {
   const { store } = deps;
   if (!JOB_ID.test(id)) return refuse(`${JSON.stringify(id)} is not a job ID (fj-<time>-<hex>)`, REMOTE_EXIT.UNKNOWN_JOB);
   const request = store.readRequest(id);
@@ -381,7 +381,7 @@ function viewOf(deps: Pick<RemoteDeps, "store" | "ledger" | "known">, id: string
     version: STORE_VERSION, id, label: "(unreadable)", pages: [], boxes: { kind: "ready" }, passes: 0, body: {}, freeze: null, submittedBy: "",
     submittedAt: new Date(Date.UTC(+id.slice(3, 7), +id.slice(7, 9) - 1, +id.slice(9, 11), +id.slice(12, 14), +id.slice(14, 16), +id.slice(16, 18))).toISOString(),
   };
-  const queue = deps.ledger && request?.ok && !state ? queueViewOf({ ledger: deps.ledger, store, now, fleet: fleetOf(deps) }, id) : null;
+  const queue = deps.ledger && request?.ok && !state ? queueViewOf({ ledger: deps.ledger, store, now, fleet: fleetOf(deps), idleFleet: deps.idleFleet }, id) : null;
   return viewJob({
     request: request?.ok ? request.value : placeholder,
     state: state?.ok ? state.value : null,

@@ -1,0 +1,49 @@
+# WHO MAY HAVE HOW MUCH OF THE COMPUTE SERVER. Two shares of one pool: each is sure of its half, and has the other's too while that is not asked for. Nothing that runs is ended to give
+# a share back (Kueue's default): it comes back as copies and runs end.
+# A job counts for what it asks for, not for what it uses. The sum of the shares is what the kubelet lets containers have (kubelet.conf): 30 processors and 111 GiB.
+apiVersion: v1
+kind: Namespace
+metadata: {name: foresay}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: tests}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata: {name: server}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata: {name: foresay}
+spec:
+  cohortName: compute
+  namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: foresay}}
+  resourceGroups:
+    - coveredResources: [cpu, memory]
+      flavors:
+        - name: server
+          resources: [{name: cpu, nominalQuota: 15}, {name: memory, nominalQuota: 55Gi}]
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata: {name: tests}
+spec:
+  cohortName: compute
+  namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: tests}}
+  resourceGroups:
+    - coveredResources: [cpu, memory]
+      flavors:
+        - name: server
+          resources: [{name: cpu, nominalQuota: 15}, {name: memory, nominalQuota: 55Gi}]
+---
+# The name `default` is Kueue's own: a job of the namespace that names no queue is put in it, so none passes the queue by.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata: {name: default, namespace: foresay}
+spec: {clusterQueue: foresay}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata: {name: default, namespace: tests}
+spec: {clusterQueue: tests}

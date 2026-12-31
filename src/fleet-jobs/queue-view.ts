@@ -1,9 +1,11 @@
-import { estimateStart } from "../fleet-leases/eta.ts";
+import { NO_USABLE_BOX, estimateStart } from "../fleet-leases/eta.ts";
 import { availability, placeOf } from "../fleet-leases/grant.ts";
 import type { Estimate } from "../fleet-leases/eta.ts";
 import type { LeaseLedger } from "../fleet-leases/ledger.ts";
 import type { Waiter } from "../fleet-leases/types.ts";
+import { leftOut } from "./cannot-use.ts";
 import { holderOf } from "./claims.ts";
+import type { IdleFleet } from "./idle-boxes.ts";
 import type { JobStore } from "./store.ts";
 import { FACTS_PAGE, askedBoxes, captureCount, isFactsJob } from "./types.ts";
 import type { QueueView } from "./view.ts";
@@ -70,16 +72,28 @@ function namesNoBoxFor(waiter: Waiter | undefined, store: JobStore): string | nu
   return request?.ok ? request.value.sameBoxAs ?? null : null;
 }
 
+/** The status also reads the records that keep a box out, to say why each is left out. */
+type ViewDeps = QueueDeps & { idleFleet?: () => IdleFleet };
+
+/** Why each box is left out, for a job no box is known to come free for; nothing otherwise. Records that cannot be read are said, never thrown. */
+function leftOutOf({ store, idleFleet }: ViewDeps, waiter: Waiter): Pick<QueueView, "leftOut" | "leftOutUnread"> {
+  const request = store.readRequest(waiter.id);
+  if (!idleFleet || !request?.ok) return {};
+  try { return { leftOut: leftOut(request.value, idleFleet(), waiter.cannotUse ?? []) }; } catch (error) { return { leftOutUnread: (error as Error).message }; }
+}
+
 /** A queued job's standing: its place, the estimated start, and who it waits on. `null` when the job is not in the queue. */
-export function queueViewOf(deps: QueueDeps, jobId: string): QueueView | null {
+export function queueViewOf(deps: ViewDeps, jobId: string): QueueView | null {
   const read = deps.ledger.live();
   if (!read.ok) return { place: null, of: 0, estimatedStart: null, estimateReason: read.reason, waitingOn: [] };
   const place = placeOf(read.ledger, jobId);
   if (!place) return null;
   const estimate = estimateFor(deps, jobId);
   const { excluded, waitingOn } = availability(read.ledger, jobId, deps.fleet);
-  const want = read.ledger.queue.find((w) => w.id === jobId)!.want;
+  const waiter = read.ledger.queue.find((w) => w.id === jobId)!;
+  const { want } = waiter;
   return {
+    ...(estimate.reason === NO_USABLE_BOX ? leftOutOf(deps, waiter) : {}),
     heldBoxes: "named" in want ? want.named.filter((box) => excluded[box]) : [],
     ...place, estimatedStart: estimate.estimatedStart === null ? null : new Date(estimate.estimatedStart).toISOString(), estimateReason: estimate.reason,
     waitingOn,

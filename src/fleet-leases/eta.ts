@@ -78,9 +78,12 @@ function startOf(waiter: Waiter, free: Map<string, When>, now: number): When {
   return start;
 }
 
+/** `fleet job status` says why each box is left out under this reason (A11-1166). */
+export const NO_USABLE_BOX = "no box it can use is known to come free";
+
 /** When the `n`-th box it can use is free. A waiter that can use none now (A11-1114) has no start to tell. */
 const firstUsable = (usable: [string, When][], n: number): When =>
-  usable.length ? nthEarliest(usable, n).when : "no box it can use is known to come free";
+  usable.length ? nthEarliest(usable, n).when : NO_USABLE_BOX;
 
 /** After a waiter starts, its boxes are busy until it ends, or unknown when its start or its length is. */
 function hold(waiter: Waiter, start: When, duration: number | string, free: Map<string, When>): void {
