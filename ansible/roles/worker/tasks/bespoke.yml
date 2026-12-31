@@ -229,10 +229,10 @@
   register: wake_nic
 
 - name: Read the wake-proof ledger that fleet:wake writes (#3227)
-  # The control host's own record of which workers came up from silence after ONE packet. Read through the
-  # reader auto-off uses (`readWakeProof`), so this play and auto-off cannot disagree about what a ledger is;
-  # a missing or corrupt ledger reads as empty there, which is no proof for anyone, and a node that could
-  # not run at all is treated the same way here. Never a reason to fail provisioning.
+  # The control machine's own record of which workers came up from silence after ONE packet, in the checkout this play runs from. Parsed
+  # by `parseProofs`, which tells "not a ledger" from "a ledger with nobody in it"; only a file that is not there reads as empty, the
+  # rule `proofReadCommand` states. A read that fails is printed and counted `ignored`, never turned into an empty ledger, and never a
+  # reason to fail provisioning.
   delegate_to: localhost
   become: false
   run_once: true
@@ -243,22 +243,40 @@
       - /opt/a11y-tsx/node_modules/tsx/dist/esm/index.mjs
       - --input-type=module
       - -e
-      - "import { readWakeProof, DEFAULT_PROOF_PATH } from './packages/control/src/fleet-wake.ts'; console.log(JSON.stringify(readWakeProof(DEFAULT_PROOF_PATH)))"
-    chdir: "{{ playbook_dir }}/../../.."
+      - |
+        import { readFileSync } from 'node:fs';
+        import { parseProofs } from './src/fleet-asleep/asleep.ts';
+        const path = 'runs/fleet-wake-proof.json';
+        let text;
+        try { text = readFileSync(path, 'utf8'); } catch (cause) { if (cause.code !== 'ENOENT') throw cause; }
+        const proofs = text === undefined ? {} : parseProofs(text);
+        if (proofs === null) throw new Error(path + ' is not a wake-proof ledger');
+        console.log(JSON.stringify(proofs));
+    chdir: "{{ playbook_dir }}/.."
   register: wake_proof_ledger
   changed_when: false
-  failed_when: false
+  # It only reads, so `--check` runs it too: skipped, a dry run would have no ledger to report from.
+  check_mode: false
+  ignore_errors: true
 
 - name: Say what the wake arming proved, and what it did not
   # ARMED is a reading and PROVEN is a power cycle. This play cannot turn a box off and send it one packet, so
   # a worker is `wake-armed, UNPROVEN` and never `ok` -- unless fleet:wake's ledger holds a real cycle for it.
+  # A ledger that could not be read says `proof UNREAD`: UNPROVEN is a statement about the box, which a failed read cannot make.
   vars:
-    wake_proof_by_worker: "{{ (wake_proof_ledger.stdout | from_json) if (wake_proof_ledger.rc | default(1)) == 0 else {} }}"
+    wake_proof_by_worker: "{{ wake_proof_ledger.stdout | from_json }}"
+    # One line: Node's `Error ...` line out of its stack trace, or the module's own message where Node never ran.
+    wake_proof_unread_reason: >-
+      {{ (wake_proof_ledger.stderr | default('') | regex_findall('(?m)^\w*Error\b.*')
+      or [wake_proof_ledger.msg | default('no reason given')]) | first }}
   ansible.builtin.debug:
     msg: >-
-      {{ inventory_hostname }} wake-armed, {{ ('PROVEN: last cycled by fleet:wake at '
-      ~ ('%Y-%m-%dT%H:%M:%SZ' | strftime((wake_proof_by_worker[inventory_hostname] / 1000) | int, utc=true))
-      ) if inventory_hostname in wake_proof_by_worker else
+      {{ inventory_hostname }} wake-armed, {{
+      ('proof UNREAD -- the wake-proof ledger could not be read, so this says nothing about the box: ' ~ wake_proof_unread_reason)
+      if wake_proof_ledger is failed else
+      ('PROVEN: last cycled by fleet:wake at '
+      ~ ('%Y-%m-%dT%H:%M:%SZ' | strftime((wake_proof_by_worker[inventory_hostname] / 1000) | int, utc=true)))
+      if inventory_hostname in wake_proof_by_worker else
       'UNPROVEN -- a real cycle (box off, one magic packet, /health 200 on its address) is still owed, and fleet:wake writes that proof' }}
 
 - name: Firmware Wake-on-LAN and the adapter's IP configuration
