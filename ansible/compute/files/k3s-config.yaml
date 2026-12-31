@@ -1,0 +1,6 @@
+# K3s on the compute server. The config file is for root alone.
+write-kubeconfig-mode: "0600"
+# Nothing here serves web pages to the network, so the web entrance and the load balancer K3s brings are left out.
+disable:
+  - traefik
+  - servicelb
