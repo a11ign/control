@@ -1,0 +1,133 @@
+---
+# PUT THE PINNED BUILD OF OUR NVDA ON THIS BOX (A11-814, A11-933). The worker captures with it unless a capture asks for guidepup, so every box has it: `deploy.yml` and
+# the worker role run this for the pin in `files/own-nvda.json`, and `own-nvda.yml` runs it for a trial's own build. A box that already holds the build is
+# left as it is. It refuses a build the worker release on the box would refuse (A11-1060), before anything on the box is changed.
+- name: Which build, and how an install is checked
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/vars/own-nvda.yml"
+
+- name: Refuse an archive or a file list that is not the pinned build's
+  block:
+    - name: Read the archive and the file list
+      delegate_to: localhost
+      run_once: true
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: ["{{ own_nvda_archive }}", "{{ own_nvda_file_list }}"]
+      register: own_nvda_fetched
+
+    - name: Both are there, with the pinned hashes
+      run_once: true
+      ansible.builtin.assert:
+        that:
+          - own_nvda_fetched.results[0].stat.checksum | default('') == own_nvda_pin.archiveSha256
+          - own_nvda_fetched.results[1].stat.checksum | default('') == own_nvda_pin.fileListSha256
+        fail_msg: |
+          {{ own_nvda_archive_dir }} does not hold the pinned build ({{ own_nvda_pin.archive }} and {{ own_nvda_pin.fileList }}). Nothing was changed.
+          Fetch the pinned build with `pnpm run fleet:own-nvda -- --fetch-pinned`, or name another with `fleet:own-nvda -- --own-nvda-run=<run id>`.
+
+# Before anything is written to the box or our NVDA is ended. `any_errors_fatal` then leaves every box as it was.
+- name: Refuse a build that the worker on the box would refuse
+  block:
+    - name: Ask about the build's add-on
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/ask-own-nvda.yml"
+      vars:
+        # The add-on's lines only, not copied to the box: the list of the build already there stays.
+        own_nvda_build_list: "{{ lookup('ansible.builtin.file', own_nvda_file_list).splitlines() | select('search', '  userConfig/addons/nvdaSpeechStream/') }}"
+
+    - name: Judge the build against the release on the box
+      when: own_nvda_verdict is not none
+      vars:
+        own_nvda_named: >-
+          {{ inventory_hostname }}: the build to install is {{ own_nvda_verdict.found }}, and worker release
+          {{ own_nvda_release }} there needs {{ own_nvda_verdict.needed }}
+        # `-e` on `own_nvda_pin` names another build than the file's: the operator asked for that one by name.
+        own_nvda_overridden: "{{ own_nvda_pin != (lookup('ansible.builtin.file', playbook_dir ~ '/files/own-nvda.json') | from_json) }}"
+      block:
+        - name: The worker on the box takes the build, or the build was named by hand
+          ansible.builtin.assert:
+            that: own_nvda_verdict.accepted or own_nvda_overridden
+            fail_msg: >-
+              {{ own_nvda_named }}. Nothing was changed. To install it all the same, name it with the `-e` override of `own_nvda_pin`.
+            quiet: true
+
+        - name: Say that a build the worker refuses goes on because it was named
+          when: not own_nvda_verdict.accepted
+          ansible.builtin.debug:
+            msg: "WARNING: {{ own_nvda_named }}. It is installed because -e own_nvda_pin names it."
+
+- name: Find its place on the box
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/own-nvda-where.yml"
+
+- name: Install it
+  vars:
+    own_nvda_box: "{{ own_nvda_where.output | first }}"
+  block:
+    - name: Make the folder
+      ansible.windows.win_powershell:
+        parameters:
+          Folder: "{{ own_nvda_box.folder }}"
+        script: |
+          param($Folder)
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = -not (Test-Path -LiteralPath $Folder)
+          New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+
+    - name: Put the file list on the box
+      ansible.windows.win_copy:
+        src: "{{ own_nvda_file_list }}"
+        dest: "{{ own_nvda_box.list }}"
+
+    - name: What differs from the build
+      ansible.windows.win_powershell:
+        parameters:
+          Install: "{{ own_nvda_box.install }}"
+          List: "{{ own_nvda_box.list }}"
+        script: |
+          param($Install, $List)
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = $false
+          {{ own_nvda_differences }}
+          [ordered]@{ differences = @(Get-Differences $Install $List) }
+      register: own_nvda_before
+
+    - name: Unpack the build, and check every file before it takes the place of what was there
+      when: (own_nvda_before.output | first).differences | length > 0
+      block:
+        - name: End our NVDA if it is running
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/end-own-nvda.yml"
+
+        - name: Put the archive on the box
+          ansible.windows.win_copy:
+            src: "{{ own_nvda_archive }}"
+            dest: "{{ own_nvda_box.archive }}"
+
+        - name: Check the archive's hash, unpack it, check every file, and swap it in
+          ansible.windows.win_powershell:
+            parameters:
+              Archive: "{{ own_nvda_box.archive }}"
+              Sha256: "{{ own_nvda_pin.archiveSha256 }}"
+              List: "{{ own_nvda_box.list }}"
+              Staging: "{{ own_nvda_box.staging }}"
+              Install: "{{ own_nvda_box.install }}"
+            script: |
+              param($Archive, $Sha256, $List, $Staging, $Install)
+              $ErrorActionPreference = 'Stop'
+              {{ own_nvda_differences }}
+              $hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
+              if ($hash -ne $Sha256) { throw "the archive on this box has sha256 $hash, not $Sha256; nothing was unpacked" }
+              if (Test-Path -LiteralPath $Staging) { Remove-Item -LiteralPath $Staging -Recurse -Force }
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Staging)
+              $differences = @(Get-Differences $Staging $List)
+              if ($differences) { throw "the unpacked archive is not the build: $(($differences | Select-Object -First 5) -join '; ')" }
+              if (Test-Path -LiteralPath $Install) { Remove-Item -LiteralPath $Install -Recurse -Force }
+              Move-Item -LiteralPath $Staging -Destination $Install
+              Remove-Item -LiteralPath $Archive -Force
+
+    - name: Say what this box holds
+      ansible.builtin.debug:
+        msg: >-
+          our NVDA ({{ own_nvda_pin.archive }} of run {{ own_nvda_pin.runId }}) is in {{ own_nvda_box.install }}{{
+          ', and already was' if (own_nvda_before.output | first).differences | length == 0 else '' }}

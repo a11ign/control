@@ -177,6 +177,19 @@ function layModules(into: string) {
 /** The most boxes the fake inventory holds, in its order. */
 export const BOX_NAMES = ["a", "b", "c"];
 
+type Ran = Promise<{ status: number; output: string }>;
+
+/** Runs one step of another play, as that play's file words it. As a role's, it runs from the role's own folder, where a relative include is looked for first. */
+const stepRunner = (play: string, playbook: (file: string, args: string[]) => Ran) => (step: object, { ofRole = false } = {}, ...args: string[]): Ran => {
+  const common = { hosts: "a11y_workers", gather_facts: false, any_errors_fatal: true };
+  if (ofRole) {
+    mkdirSync(join(play, "roles/worker/tasks"), { recursive: true });
+    writeFileSync(join(play, "roles/worker/tasks/main.yml"), JSON.stringify([step]));
+  }
+  writeFileSync(join(play, "step.yml"), JSON.stringify([ofRole ? { ...common, roles: ["worker"] } : { ...common, tasks: [step] }]));
+  return playbook("step.yml", args);
+};
+
 /** Two boxes in the inventory (or `boxes`), a controller folder holding a fake build, and the play beside its pin. */
 export async function fixture({ busy = false, boxes = 2, staysHeld = false }: FixtureOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "own-nvda-"));
@@ -195,9 +208,9 @@ export async function fixture({ busy = false, boxes = 2, staysHeld = false }: Fi
   const fetched = join(root, "fetched");
   const profile = join(root, "profile");
   const modules = join(root, "collections/ansible_collections/ansible/windows/plugins/modules");
-  for (const dir of [join(play, "tasks"), join(play, "files"), fetched, profile, modules]) mkdirSync(dir, { recursive: true });
-  copyFileSync(join(ANSIBLE, "own-nvda.yml"), join(play, "own-nvda.yml"));
-  for (const tasks of ["ask-own-nvda.yml", "require-inventory-group.yml", "end-own-nvda.yml", "own-nvda-held-files.yml", "own-nvda-reboot.yml", "restart-worker.yml"]) copyFileSync(join(ANSIBLE, "tasks", tasks), join(play, "tasks", tasks));
+  for (const dir of [join(play, "tasks"), join(play, "vars"), join(play, "files"), fetched, profile, modules]) mkdirSync(dir, { recursive: true });
+  for (const file of ["own-nvda.yml", "vars/own-nvda.yml"]) copyFileSync(join(ANSIBLE, file), join(play, file));
+  for (const tasks of ["install-own-nvda.yml", "own-nvda-where.yml", "ask-own-nvda.yml", "require-inventory-group.yml", "end-own-nvda.yml", "own-nvda-held-files.yml", "own-nvda-reboot.yml", "restart-worker.yml"]) copyFileSync(join(ANSIBLE, "tasks", tasks), join(play, "tasks", tasks));
   if (staysHeld) shortenWaits(join(play, "tasks"));
   layModules(modules);
   const port = (worker.address() as AddressInfo).port;
@@ -219,14 +232,16 @@ export async function fixture({ busy = false, boxes = 2, staysHeld = false }: Fi
     JSON.stringify({ ...PIN, archiveSha256: sha256(build.archive), fileListSha256: sha256(build.list) }));
   pin();
 
-  const run = (...args: string[]) => new Promise<{ status: number; output: string }>((done) => {
-    execFile("ansible-playbook", ["-i", "hosts.ini", "own-nvda.yml", "-e", `own_nvda_archive_dir=${fetched}`, ...args], {
+  const playbook = (file: string, args: string[]): Ran => new Promise((done) => {
+    execFile("ansible-playbook", ["-i", "hosts.ini", file, "-e", `own_nvda_archive_dir=${fetched}`, ...args], {
       cwd: play, encoding: "utf8",
       env: { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, ...quiet, LOCALAPPDATA: profile, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "False",
         ANSIBLE_COLLECTIONS_PATH: join(root, "collections"),
         ANSIBLE_HOME: join(root, ".ansible"), ANSIBLE_REMOTE_TMP: join(root, ".ansible/tmp") },
     }, (error, stdout, stderr) => done({ status: error ? Number(error.code) || 1 : 0, output: `${stdout}${stderr}` }));
   });
+  const run = (...args: string[]) => playbook("own-nvda.yml", args);
+  const runStep = stepRunner(play, playbook);
   const installed = join(profile, "a11ign/own-nvda");
   const close = () => {
     worker.close();
@@ -248,7 +263,7 @@ export async function fixture({ busy = false, boxes = 2, staysHeld = false }: Fi
   const failTheLook = () => writeFileSync(join(root, "fail-the-look"), "");
   const healthAnswers = (...next: Health[]) => answers.push(...next);
   const installedOn = (name: string) => join(profileOf(name), "a11ign/own-nvda");
-  return { run, installed, installedOn, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit,
+  return { run, runStep, installed, installedOn, profile, fetched, build, pin, workerStarts, damageCopies, exitsBeforeStop, stillToExit,
     reboots, rebootEnds, letsGoSoon, failTheLook, healthAnswers, askedAt, close, ...releaseOnBox(root, play) };
 }
 

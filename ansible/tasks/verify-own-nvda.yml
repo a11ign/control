@@ -3,17 +3,27 @@
 # for our NVDA (`own-nvda-build-outdated`), so without this a deploy passed and the fault showed in a job. Imported by `deploy.yml` after `verify-code.yml`,
 # and before its `Report`: a box that fails here has no Report line and is not counted as read back.
 #
-# A box without our NVDA can only capture with guidepup, and is warned, not failed. So is every box whose release has no checker.
+# A box without our NVDA fails too: a capture that names no reader is read by ours (A11-933), and `deploy.yml` has just put the pinned build on. On a trial, and
+# where `fleet:own-nvda` puts a build on in its next play, the box is only warned. So is every box whose release has no checker.
 - name: Ask about the install on the box
   ansible.builtin.include_tasks: ask-own-nvda.yml
 
 - name: Judge what the release answered
   when: own_nvda_verdict is not none
+  vars:
+    own_nvda_may_be_missing: "{{ a11y_trial_version is defined or own_nvda_follows | default(false) | bool }}"
   block:
     - name: Say that this box can only capture with guidepup
-      when: not own_nvda_verdict.installed
+      when: not own_nvda_verdict.installed and own_nvda_may_be_missing
       ansible.builtin.debug:
         msg: "WARNING: {{ inventory_hostname }}: our NVDA is not installed, so this box can only capture with guidepup."
+
+    - name: Our NVDA is on this box
+      ansible.builtin.assert:
+        that: own_nvda_verdict.installed or own_nvda_may_be_missing
+        fail_msg: >-
+          {{ inventory_hostname }}: our NVDA is not installed, and worker release {{ own_nvda_release }} captures with it. Deploy again: the deploy installs it.
+        quiet: true
 
     # `own_nvda_follows` (A11-1134): `fleet:own-nvda` replaces or removes this add-on in its next play, so it does not fail the deploy.
     - name: Say that a build the worker refuses is replaced or removed next
@@ -29,7 +39,6 @@
         that: own_nvda_verdict.accepted
         fail_msg: >-
           {{ inventory_hostname }}: our NVDA on this box is {{ own_nvda_verdict.found }}, and worker release {{ own_nvda_release }} needs
-          {{ own_nvda_verdict.needed }}. A capture that asks for our NVDA would fail here. Put the needed build on with `own-nvda.yml
-          --limit={{ inventory_hostname }}` and the `-e` override of `own_nvda_pin`, or take ours off with `own-nvda.yml
-          --limit={{ inventory_hostname }} -e own_nvda_state=absent`.
+          {{ own_nvda_verdict.needed }}. A capture that asks for our NVDA would fail here. Move the pin in `ansible/files/own-nvda.json` to the
+          build it needs, in the pull request that moves the worker.
         success_msg: "{{ inventory_hostname }}: worker release {{ own_nvda_release }} takes our NVDA, {{ own_nvda_verdict.found }}"

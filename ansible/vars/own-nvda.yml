@@ -1,0 +1,23 @@
+---
+# Which build of our NVDA goes on a box, where its files are, and the one check of an install. Read by `tasks/install-own-nvda.yml`; `-e` overrides each.
+own_nvda_pin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/own-nvda.json') | from_json }}"
+# On the machine that runs ansible.
+own_nvda_archive_dir: /var/lib/a11y/own-nvda
+own_nvda_archive: "{{ own_nvda_archive_dir }}/{{ own_nvda_pin.archive }}"
+own_nvda_file_list: "{{ own_nvda_archive_dir }}/{{ own_nvda_pin.fileList }}"
+# One verification, used before unpacking is decided and again on what was unpacked: what differs between a folder and the build's file list.
+own_nvda_differences: |
+  function Get-Differences([string]$Root, [string]$List) {
+    if (-not (Test-Path -LiteralPath $Root)) { return "not installed" }
+    $listed = @{}
+    foreach ($line in Get-Content -LiteralPath $List -Encoding UTF8) { $hash, $name = $line -split '  ', 2; $listed[$name] = $hash }
+    if ($listed.Count -eq 0) { return "the file list is empty" }
+    $top = (Get-Item -LiteralPath $Root).FullName
+    $found = @{}
+    foreach ($file in Get-ChildItem -LiteralPath $top -Recurse -File -Force) { $found[$file.FullName.Substring($top.Length + 1).Replace('\', '/')] = $file.FullName }
+    foreach ($name in $listed.Keys) {
+      if (-not $found.ContainsKey($name)) { "missing: $name" }
+      elseif ((Get-FileHash -LiteralPath $found[$name] -Algorithm SHA256).Hash -ne $listed[$name]) { "changed: $name" }
+    }
+    foreach ($name in $found.Keys) { if (-not $listed.ContainsKey($name)) { "not in the build: $name" } }
+  }
