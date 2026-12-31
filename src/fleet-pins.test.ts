@@ -224,11 +224,18 @@ const OUR_BUILDS_FILE_NAMES = /^"(artifact|archive|fileList)": "nvda-/;
 const isOurBuildsName = (path: string, label: string, line: string): boolean =>
   path.endsWith("ansible/files/own-nvda.json") && label === "nvda.version" && OUR_BUILDS_FILE_NAMES.test(line.trim());
 
+/**
+ * A SECOND ONE (A11-228): the compute server is no box of the fleet and runs no capture. Its Node is a Linux download with a hash of its own, so a manifest that moves the
+ * boxes' Node must not move the server's. Only that one line of its playbook, only a Node version.
+ */
+const isComputeServersNode = (path: string, label: string, line: string): boolean =>
+  path.endsWith("ansible/compute-server.yml") && (label === "a Node version" || label === "node.version") && /^node_version: v[\d.]+$/.test(line.trim());
+
 /** What a file's code holds of the fleet's versions, as `label` strings. */
 function copiesIn(path: string, text: string): string[] {
   const found: string[] = [];
   for (const line of codeLines(path, text)) {
-    for (const { label, pattern } of [...PINNED_VALUES, ...VERSION_SHAPES]) if (pattern.test(line) && !isOurBuildsName(path, label, line)) found.push(`${label}: ${line.trim().slice(0, 120)}`);
+    for (const { label, pattern } of [...PINNED_VALUES, ...VERSION_SHAPES]) if (pattern.test(line) && !isOurBuildsName(path, label, line) && !isComputeServersNode(path, label, line)) found.push(`${label}: ${line.trim().slice(0, 120)}`);
   }
   return found;
 }
@@ -254,6 +261,12 @@ test("the scan is not blind: it finds a stray Edge, Node, Windows, KB or manifes
   assert.deepEqual(copiesIn("ansible/files/own-nvda.json", ours), [], "our build's file names are its own");
   assert.equal(copiesIn("ansible/files/own-nvda.json", `"nvdaVersion": "${PINS.nvda.version}",\n`).length, 1, "and nothing else in that file is excused");
   assert.equal(copiesIn("ansible/files/other.json", ours).length, 1);
+  const server = (text: string) => copiesIn("ansible/compute-server.yml", text);
+  assert.deepEqual(server("    node_version: v24.99.0\n"), [], "the compute server's Node is its own");
+  assert.deepEqual(server(`    node_version: ${PINS.node.version}\n`), [], "also while it is the boxes' version");
+  assert.equal(server("    other_version: v24.99.0\n").length, 1, "and nothing else in that playbook is excused");
+  assert.equal(server(`    edge_version: ${PINS.edge.version}\n`).length > 0, true);
+  assert.equal(copiesIn("ansible/other.yml", "    node_version: v24.99.0\n").length, 1);
   const ts = (text: string) => copiesIn("src/x.ts", text);
   assert.equal(ts(`const EDGE = "${PINS.edge.version}";\n`).length > 0, true);
   assert.deepEqual(ts(` * the pin was ${PINS.edge.version}\n// ${PINS.edge.version}\n`), []);
