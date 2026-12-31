@@ -37,7 +37,7 @@ test("A11-1175: a deploy of a named box goes ahead with no flag when a box outsi
 test("A11-1175: the fleet status is asked about the named boxes only, and no line names an unparked box outside", async () => {
   const one = await gate(NAMED, { off: [OUTSIDE] });
   assert.deepEqual(one.asked, [NAMED]);
-  assert.deepEqual(one.lines, [`${PARKED} is left alone: ${PARKED_WORDS}`]);
+  assert.deepEqual(one.lines, [`${PARKED} is left out: ${PARKED_WORDS}`]);
 });
 
 test("A11-1175: a named box that is off or unknown is still woken, or refused when it is parked", async () => {
@@ -45,11 +45,11 @@ test("A11-1175: a named box that is off or unknown is still woken, or refused wh
   for (const silent of [{ off: [PARKED] }, { unknown: [PARKED] }]) assert.match((await gate(PARKED, silent)).refusal!, /holds this write at layer 2/);
 });
 
-test("A11-1175: a --limit nobody can read as inventory workers, or none, asks the whole fleet; so does a play that books no box", async () => {
+test("A11-1175: a --limit nobody can read as inventory workers, or none, asks every box that is not parked (A11-1180); so does a play that books no box", async () => {
   const runs = [[`${NAMED},a11y-worker-99`], ["a11y-worker-*"], [undefined], ["a11y_workers"], [NAMED, "provision-role.yml"], [NAMED, "patch.yml"]];
   for (const [limit, chosen] of runs) {
     const { asked, refusal } = await gate(limit, { off: [OUTSIDE] }, { chosen });
-    assert.deepEqual(asked, BOXES, `${chosen} ${limit}`);
+    assert.deepEqual(asked, [NAMED, OUTSIDE], `${chosen} ${limit}`);
     assert.match(refusal!, /off the network: {2}a11y-worker-7\n/, `${chosen} ${limit}`);
   }
 });
@@ -79,8 +79,8 @@ test("A11-1175: a refusal for parked boxes tells nobody to wake them; beside an 
   assert.match(refused([], [OUTSIDE]), /fleet:wake[^]*needs:chairman/, "an unparked unknown box alone keeps the advice it had");
 });
 
-test("A11-1175: the gate's own refusal of a parked box carries the parked words, for a named deploy and a run over the fleet", async () => {
-  for (const [limit, chosen] of [[PARKED, "deploy.yml"], [undefined, "deploy.yml"], [NAMED, "provision-role.yml"]] as const) {
+test("A11-1175: the gate's own refusal of a parked box the run names carries the parked words", async () => {
+  for (const [limit, chosen] of [[PARKED, "deploy.yml"], [PARKED, "patch.yml"], [`${PARKED},${NAMED}`, "provision-role.yml"]] as const) {
     const { refusal } = await gate(limit, { off: [PARKED] }, { chosen });
     assert.match(refusal!, /do not wake it/, `${chosen} ${limit}`);
     assert.doesNotMatch(refusal!, /fleet:wake|needs:chairman/, `${chosen} ${limit}`);

@@ -5,6 +5,9 @@
 #     ansible-playbook patch.yml                       # this play alone: one box first, then the rest
 #     ansible-playbook patch.yml --limit a11y-worker-4 # one box (a re-run after a refusal)
 #
+# A run through `fleet:*` passes `-e a11y_leave_out=<box>,<box>` for the parked boxes and the ones named with `--allow-offline` (A11-1180), and `hosts:`
+# subtracts them. A play started by hand leaves out only what that variable names.
+#
 # ## Why this exists
 #
 # Nothing on a box upgrades by itself (A11-205, docs/adr/0001): Windows Update is stopped, not deferred (`roles/worker/tasks/freeze.yml`), and the Edge updater,
@@ -116,7 +119,7 @@
   # The freeze puts the Windows levers back on every reachable box. Fired between a box's lift and its install it would undo the lift mid-run, and the install
   # would find a redirect it was told to drop. Its own unit refuses to start while this play runs (`files/a11y-fleet-freeze-daily.service`); this is the other half.
   # On the control plane, where this runs: the workers play, run once and delegated to it, because `hosts: localhost` matches nothing there ("skipping: no hosts matched").
-  hosts: a11y_workers
+  hosts: "a11y_workers{{ a11y_leave_out | default('') | split(',') | select | map('regex_replace', '^', ':!') | join }}"
   gather_facts: false
   run_once: true
   tasks:
@@ -140,7 +143,7 @@
 - name: Read every box's Windows build, to choose the upgrade's batches
   # A READ, and it changes nothing. It judges every box the run covers (so `--limit` is judged on the boxes it names), and the upgrade play's `serial` reads the
   # answer from the hosts' facts. An unreachable box is ignored here so that the upgrade play's busy check still refuses it, as before.
-  hosts: a11y_workers
+  hosts: "a11y_workers{{ a11y_leave_out | default('') | split(',') | select | map('regex_replace', '^', ':!') | join }}"
   gather_facts: false
   ignore_unreachable: true
   vars:
@@ -177,7 +180,7 @@
           {{ [1] if others else [1, '100%'] }}
 
 - name: Upgrade every worker to the manifest, one box first
-  hosts: a11y_workers
+  hosts: "a11y_workers{{ a11y_leave_out | default('') | split(',') | select | map('regex_replace', '^', ':!') | join }}"
   gather_facts: false
   # `[1]` when there is no fact (no reading was made, and under `--list-hosts` and `--syntax-check`, where `hostvars` is undefined).
   serial: "{{ (groups['a11y_workers'] | map('extract', hostvars) | selectattr('patch_batches', 'defined') | map(attribute='patch_batches') | first | default([1])) if hostvars is defined else [1] }}"
@@ -660,7 +663,7 @@
 # sees every box's reading, and tagged so a test can run it alone over a synthetic inventory (`patch-playbook.test.ts`). The worker code is the wrapper's to read
 # (`fleet:drift` over `/health.code`, after this play): the code is the hash of the pinned worker release and is delivered by `deploy.yml`, which `fleet:patch` runs first.
 - name: Every box is on the manifest, or the boxes that are not are named
-  hosts: a11y_workers
+  hosts: "a11y_workers{{ a11y_leave_out | default('') | split(',') | select | map('regex_replace', '^', ':!') | join }}"
   gather_facts: false
   run_once: true
   tags: [patch_verdict]

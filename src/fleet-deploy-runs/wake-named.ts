@@ -65,7 +65,7 @@ export const REAL_WAKE_DEPS: WakeDeps = { run: (command) => runThere(command), d
  * Wake `boxes`. Null when the run may go on; otherwise why it may not. A box named with `--allow-offline` is tried like the others and, if it stays down,
  * is said and passed over, since that flag already allows a part.
  */
-export async function wakeNamed({ boxes, allowOffline }: { boxes: string[]; allowOffline: string[] }, { run, down, say }: WakeDeps = REAL_WAKE_DEPS): Promise<{ blocked: string } | null> {
+export async function wakeNamed({ boxes, allowOffline, passedOver }: { boxes: string[]; allowOffline: string[]; passedOver?: (boxes: string[]) => void }, { run, down, say }: WakeDeps = REAL_WAKE_DEPS): Promise<{ blocked: string } | null> {
   say(`  waking ${boxes.join(", ")} from the control plane, and waiting until they are ready\n`);
   const status = await run(wakeCommand(boxes));
   if (status === 0) return null;
@@ -74,6 +74,7 @@ export async function wakeNamed({ boxes, allowOffline }: { boxes: string[]; allo
   const stayedDown = await down(boxes);
   const passed = stayedDown.filter((box) => allowOffline.includes(box));
   if (passed.length) say(`  did not come up, and the run goes on without: ${passed.join(", ")} (--allow-offline)\n`);
+  passedOver?.(passed);
   const stopping = stayedDown.filter((box) => !allowOffline.includes(box));
   return stopping.length ? { blocked: `did not come up: ${stopping.join(", ")}` } : null;
 }

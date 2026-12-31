@@ -4,8 +4,8 @@
  *     a11y_parked: "2026-12-22: no answer to Wake on LAN, needs a physical check"
  *
  * A host var on a worker. The date and the reason are one value, so neither is ever stored without the other. `ansible/park.yml` is the only writer.
- * A parked box is still read and still deployed to; it is not woken by anything that was not asked for it by name, is not chosen for work, and is not
- * an alert. A value that does not parse, or the key anywhere but on a worker host, throws: read as "not parked" it would put a dead box back in the pool.
+ * A parked box is still read; a deploy, provision or patch leaves it out unless `--limit` names it (A11-1180). It is not woken by anything that was not
+ * asked for it by name, is not chosen for work, and is not an alert. A value that does not parse, or the key anywhere but on a worker host, throws: read as "not parked" it would put a dead box back in the pool.
  *
  * Imports `node:` built-ins and the carried group reader only: the control plane has no `node_modules`.
  */
@@ -56,4 +56,31 @@ export function leaveOutParked<T extends { name: string; parked?: Parked }>(boxe
     usable: boxes.filter((box) => !box.parked),
     skipped: boxes.flatMap((box) => (box.parked ? [`${box.name}  ${parkedWords(box.parked)}`] : [])),
   };
+}
+
+/** A box a deploy, provision or patch leaves out, and why, in the words the person is shown. */
+export type LeftOut = { box: string; why: string };
+
+/**
+ * A11-1180: every parked box `--limit` does not name (no `--limit`, or the group, names none), and every box named with `--allow-offline`.
+ * A box in `waking` is not left out for the flag: it is left out only if it stays down.
+ */
+export function leftOutOf({ workers, limitFlag, allowOffline, waking }: {
+  workers: { name: string; parked?: Parked }[]; limitFlag: string | undefined; allowOffline: string[]; waking: string[];
+}): LeftOut[] {
+  const named = limitFlag === undefined || limitFlag === WORKER_GROUP ? [] : limitFlag.split(",");
+  return workers.flatMap(({ name, parked }) => {
+    const box = name.split(/\s+/)[0];
+    if (parked && !named.includes(box)) return [{ box, why: parkedWords(parked) }];
+    return allowOffline.includes(box) && !waking.includes(box) ? [{ box, why: "named with --allow-offline" }] : [];
+  });
+}
+
+export const leftOutLine = ({ box, why }: LeftOut): string => `${box} is left out: ${why}`;
+
+/** The `-e` each worker play's `hosts:` subtracts, or nothing. A remote shell reads it, so a name that is not a plain host name throws. */
+export function leaveOutExtraVars(boxes: string[] = []): string {
+  const unsafe = boxes.filter((box) => !/^[A-Za-z0-9][\w-]*$/.test(box));
+  if (unsafe.length) throw new Error(`may not reach a shell: ${unsafe.join(" ")}`);
+  return boxes.length ? ` -e a11y_leave_out=${boxes.join(",")}` : "";
 }
