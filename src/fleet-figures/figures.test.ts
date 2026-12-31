@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { remote } from "../fleet-jobs/remote.ts";
 import { HEARTBEAT_STALE_MS } from "../fleet-jobs/view.ts";
@@ -253,6 +253,12 @@ test("A11-1092: each idle trial box's seconds, how many idle unkept ones stand w
   assert.deepEqual(sent(0)[1], ["=0"]);
   assert.deepEqual(sent(1)[1], ["=1"]);
   assert.doesNotMatch(JSON.stringify(figures(known(), { trialIdle: () => ({ boxes, waiting: 1, idleMinutesWhileJobWaits: 0 }) })), /A11-/);
+});
+
+test("A11-1159: The boxes dashboard shows the idle trial minutes beside the jobs that wait", () => {
+  const { panels } = JSON.parse(readFileSync(new URL("../../grafana/the-boxes.json", import.meta.url), "utf8")) as { panels: { targets?: { expr: string }[] }[] };
+  const shown = panels.map((panel) => (panel.targets ?? []).map(({ expr }) => expr));
+  assert.ok(shown.some((exprs) => exprs.includes('a11y_fleet_jobs{state="waiting"}') && exprs.includes("a11y_fleet_trial_idle_minutes_while_job_waits")));
 });
 
 test("A11-1092: trial waits that cannot be read give no figure, never a zero, and say so", () => {

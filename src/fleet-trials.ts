@@ -325,7 +325,6 @@ export function idleWords(holder: string, { idleSince, waiting = [], ask = "none
   return [idle, jobWords(waitingJobs), noticeWords(holder, notice), waits, kept, askWords(holder, ask, askReason)].filter(Boolean).join("; ");
 }
 
-/** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
 /** The commands that undo what a box's record names: the worker's trial, our own NVDA, or both. */
 function putBackAdvice({ release, ownNvda, owner, box }: TrialStatus): string {
   if (ownNvda === undefined) return "pnpm run fleet:deploy";
@@ -333,6 +332,7 @@ function putBackAdvice({ release, ownNvda, owner, box }: TrialStatus): string {
   return release === NO_WORKER_TRIAL ? `pnpm run fleet:own-nvda -- --off ${own}` : `pnpm run fleet:own-nvda -- --put-back ${own} --allow-protocol-change`;
 }
 
+/** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
 export function trialLines(statuses: TrialStatus[], now: number): string[] {
   return statuses.map((status) => {
     const words = idleWords(status.owner, status, now);
