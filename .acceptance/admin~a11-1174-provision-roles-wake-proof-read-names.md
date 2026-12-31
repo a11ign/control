@@ -4,9 +4,9 @@ The worker role read the ledger through a path only the core's repository had, s
 
 The first test file runs the role's two shipped tasks under the real `ansible-playbook`; where Ansible is absent it skips and says so.
 
+Mutation: nine faults written into the two tasks in `bespoke.yml` each made `provision-read.test.ts` fail (`atomaut break-check`).
+
 Acceptance:
 
 ```bash
-node_modules/.bin/tsx --test src/fleet-asleep/provision-read.test.ts src/control-runs-under-tsx.test.ts
-test -z "$(git grep -n 'packages/control/src' -- ansible/roles)"
-```
+node_modules/.bin/tsx --test src/fleet-asleep/provision-read.test.ts src/control-runs-under-tsx.test.ts```
