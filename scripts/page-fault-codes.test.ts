@@ -12,7 +12,7 @@ import { EITHERS_FAULT, HANDED_ON_FAULT, PAGE_FAULT } from "../src/fleet-jobs/pa
  * Codes written ahead of the pin: a published worker release has them, the installed one does not yet. The change that pins a release holding one takes
  * it off this list, and the test below fails until it does.
  */
-const AHEAD_OF_PIN: readonly string[] = ["PAGE_NEVER_ANSWERED"];
+const AHEAD_OF_PIN: readonly string[] = [];
 
 const written: Record<string, string> = { ...PAGE_FAULT, ...EITHERS_FAULT, ...HANDED_ON_FAULT };
 const workers: Record<string, string> = FAULT;

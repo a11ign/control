@@ -28,10 +28,10 @@ export const SERVICE_STALE_MS = 30_000;
 
 const sample = (name: string, value: number, labels: Record<string, string> = {}): Sample => ({ name: `a11y_fleet_${name}`, labels, value });
 
-/** The reader a capture asked for, as the worker itself decides: `guidepup` when the body does not say `own`. */
+/** The reader a capture asked for, as the worker itself decides from release 0.46.0 on: our own NVDA when the body does not say `guidepup` (A11-933). */
 export function readerOf(request: JobRequest, entry: CaptureEntry): Reader {
   const body = (entry.case === undefined ? undefined : request.cases?.find((c) => c.id === entry.case)?.body) ?? request.body;
-  return body?.screenReaderBackend === "own" ? "own" : "guidepup";
+  return body?.screenReaderBackend === "guidepup" ? "guidepup" : "own";
 }
 
 /** The boxes with a capture on them in a running page or case job. */
