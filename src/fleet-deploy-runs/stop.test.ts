@@ -4,8 +4,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { controlMachine, type ControlMachine } from "./control.fixture.ts";
@@ -60,6 +61,16 @@ for (const signal of SIGNALS) {
     assert.equal(control.claims().every((claim) => claim.endedAt !== undefined), true, JSON.stringify(control.claims()));
   }));
 
+  test(`a second ${signal} while the first is undoing changes nothing`, () => onControl(async (control) => {
+    const run = start([RUN, control.root, "waking"]);
+    await until(() => run.out().includes("at:waking"), "the wake");
+    run.child.kill(signal);
+    await until(() => run.out().includes(`stopped by ${signal}`), "the handler");
+    run.child.kill(signal);
+    assert.equal(await run.closed, STOP_STATUS[signal], run.out());
+    assert.equal(leased(control), false, run.out());
+  }));
+
   test(`${signal} after the play has started: the play is left, and the lease is held until it ends`, () => onControl(async (control) => {
     const run = start([RUN, control.root, "playing"]);
     await until(() => run.out().includes("at:playing"), "the follow");
@@ -102,4 +113,24 @@ setInterval(() => {}, 1000);
 test("the release handed to the control plane carries nothing systemd would expand, and names a unit no start check counts as a play", () => {
   const command = releaseAfterPlayCommand({ id: "fleet-deploy:put-back:x1-2", chosenUnit: "a11y-fleet-deploy", boxes: ["a11y-worker-7"], ttlMs: 60_000 });
   assert.match(command, /^systemd-run --collect --unit=a11y-lease-release-fleet-deploy-put-back-x1-2 \/bin\/sh -c 'echo [A-Za-z0-9+/=]+ \| base64 -d \| sh'$/);
+});
+
+/** A stand-in `ssh` that says which process group it and its caller are in. */
+test("the ssh and the wake that a Ctrl-C must not cut short run in their own process group", () => {
+  const dir = mkdtempSync(join(tmpdir(), "own-group-"));
+  try {
+    writeFileSync(join(dir, "ssh"), "#!/bin/sh\necho $$ $(ps -o pgid= -p $$) $(ps -o pgid= -p $PPID)\n", { mode: 0o755 });
+    const script = `
+import { sshToControlPlane } from ${JSON.stringify(new URL("../control-plane-fleet.ts", import.meta.url).href)};
+import { runThere } from ${JSON.stringify(new URL("./wake-named.ts", import.meta.url).href)};
+process.stdout.write(sshToControlPlane("x", { capture: true, ownGroup: true }));
+await runThere("x", () => ({ file: "ssh", args: [] }));
+`;
+    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8",
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: "/nonexistent" } });
+    assert.equal(ran.status, 0, ran.stderr);
+    const lines = ran.stdout.trim().split("\n").map((line) => line.split(/\s+/));
+    assert.equal(lines.length, 2, ran.stdout);
+    for (const [pid, group, callers] of lines) assert.deepEqual([group === pid, group === callers], [true, false], ran.stdout);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

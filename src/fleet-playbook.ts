@@ -93,7 +93,7 @@ import { bookedBoxes, givenAndStartedLine, isBlocked, parseWaitFlag, unitStarted
 import { holdRun, refuseBlocked, takenBy, type Hold } from "./fleet-deploy-runs/hold.ts";
 import { checkoutStepCommand, differMessage, parseCheckoutAnswer, type CheckoutAnswer, type CheckoutRequest } from "./fleet-deploy-runs/checkout-step.ts";
 import { startCheckCommand } from "./fleet-deploy-runs/start-check.ts";
-import { REAL_WAKE_DEPS, wakeNamed, type WakeDeps } from "./fleet-deploy-runs/wake-named.ts";
+import { wakeNamed, type WakeDeps } from "./fleet-deploy-runs/wake-named.ts";
 import { handOverRelease, hearSignals, stopHandler } from "./fleet-deploy-runs/stop.ts";
 import { ownNvdaGates, type GateDeps } from "./own-nvda-trial/preflight.ts";
 import { parkedWords, type Parked } from "./fleet-parked.ts";
@@ -572,8 +572,9 @@ const DEFAULT_PLAYBOOK_TIMEOUT_MS = 30 * 60 * 1000;
  * `onTheControlPlane`'s local-shortcut and the key/host resolution live in the shared module now; this
  * wrapper adds nothing but the default.
  */
-function ssh(command: string, { capture = false, showStderr = false, timeoutMs = DEFAULT_PLAYBOOK_TIMEOUT_MS, ownGroup = false }: { capture?: boolean; showStderr?: boolean; timeoutMs?: number; ownGroup?: boolean; } = {}) {
-  return sshToControlPlane(command, { capture, showStderr, timeoutMs, ownGroup });
+function ssh(command: string, { capture = false, showStderr = false, timeoutMs = DEFAULT_PLAYBOOK_TIMEOUT_MS }: { capture?: boolean; showStderr?: boolean; timeoutMs?: number; } = {}) {
+  // A11-1163: in its own group, so that a Ctrl-C is heard after the command, never cuts it short and leaves unknown what it did.
+  return sshToControlPlane(command, { capture, showStderr, timeoutMs, ownGroup: true });
 }
 
 /**
@@ -1132,7 +1133,7 @@ function declaredCoreCommit(): string {
  * ssh to the control plane, the fleet lock it takes, and the core pin it reads. The defaults are the real ones.
  */
 export interface StartPlaybookDeps {
-  ssh: (command: string, options?: { capture?: boolean; showStderr?: boolean; timeoutMs?: number; ownGroup?: boolean }) => unknown;
+  ssh: (command: string, options?: { capture?: boolean; showStderr?: boolean; timeoutMs?: number }) => unknown;
   declaredCore: () => string;
   /** How a start that failed ends: the lock it took, and the exit. */
   endLock?: (chosen: string) => void;
@@ -1296,7 +1297,7 @@ try {
     // is this repo's most-recorded defect, and it is the reason to remove the flag rather than to point it
     // at the new path: one source of truth, in the file every playbook already honours.
     + playCommand({ chosen, core, layerCommits, trial, ownNvda, ownNvdaFollows, limitFlag, serialFlag, allowEdgeDowngrade, displayMode, apply }) }),
-  { timeoutMs: PLAYBOOK_TIMEOUT_MS[chosen] ?? DEFAULT_PLAYBOOK_TIMEOUT_MS, ownGroup: true });
+  { timeoutMs: PLAYBOOK_TIMEOUT_MS[chosen] ?? DEFAULT_PLAYBOOK_TIMEOUT_MS });
 } catch (cause) {
   if (unlessRunning && (cause as { status?: number }).status === PLAY_RUNNING_EXIT_CODE) return null;
   exitUnitFailedToStart({ chosen, boxes, cause, booked }, deps);
@@ -1828,7 +1829,7 @@ function boxesToWake(gate: { off: string[]; unknown: string[]; asleep?: string[]
 }
 
 /** Present only when there is a box to wake, the way `moved` is. */
-const woken = (wake: string[]): { wake?: string[] } => (wake.length ? { wake } : {});
+const wakeField = (wake: string[]): { wake?: string[] } => (wake.length ? { wake } : {});
 
 const wakeLines = (wake: string[]): string[] => (wake.length ? [`${wake.join(", ")}: not answering; this run wakes ${wake.length > 1 ? "them" : "it"} once it holds the lease`] : []);
 
@@ -1957,10 +1958,10 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
     const { linkLayer } = await status({ workers: () => fleet.workers, asleepRead });
     const wake = boxesToWake(linkLayer.gate, named, parked);
     // own-nvda.yml gets no network hold of its own: the read is only for which of its boxes to wake.
-    if (!gated) return { refusal: null, notice: null, lines: wakeLines(wake), ...woken(wake) };
+    if (!gated) return { refusal: null, notice: null, lines: wakeLines(wake), ...wakeField(wake) };
     const { leftAlone, lines } = parkedOutside(chosen, limitFlag, parked);
     return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag, leftAlone: [...leftAlone, ...wake] }),
-      lines: [...linkLayer.lines, ...lines, ...wakeLines(wake)], ...woken(wake), ...movedWorkers(linkLayer.gate, fleet.workers) };
+      lines: [...linkLayer.lines, ...lines, ...wakeLines(wake)], ...wakeField(wake), ...movedWorkers(linkLayer.gate, fleet.workers) };
   } catch (error) {
     return couldNotAsk(error, "the layer-2 gate could not be read");
   }
@@ -2760,7 +2761,7 @@ function bookRunRecords(run: GatedRun, boxes: string[] | null, remote: Transport
  */
 export async function runBehindTheGates(run: GatedRun, {
   ssh: remote = ssh, exit = process.exit, wait = sleep, now = Date.now, writeIdentity = enforceWriteIdentity, putPlaneOnRef: ship = putPlaneOnRef,
-  startUnit = startPlaybookUnit, claim, endLock = endFleetLock, wakeDeps = REAL_WAKE_DEPS,
+  startUnit = startPlaybookUnit, claim, endLock = endFleetLock, wakeDeps,
 }: Partial<GatedRunDeps> = {}): Promise<void> {
   const { chosen, limitFlag } = run;
   // A11-901: a fleet run that is already running refuses here, with only this read made. A run of named boxes has a unit of its own.
@@ -2796,7 +2797,7 @@ function refusalUnderHold(run: GatedRun, held: Hold, taken: ReturnType<typeof ta
 }
 
 /** A11-1163: the named boxes that are off, woken under the lease and the claim, which keep auto-off from them; then the check that needed them awake. */
-async function wakeFirst(run: GatedRun, held: Hold, { wakeDeps, refuse }: { wakeDeps: WakeDeps; refuse: (blocked: Blocked) => never }): Promise<void> {
+async function wakeFirst(run: GatedRun, held: Hold, { wakeDeps, refuse }: { wakeDeps: WakeDeps | undefined; refuse: (blocked: Blocked) => never }): Promise<void> {
   await hearSignals();
   if (!run.wake?.length) return;
   const down = await wakeNamed({ boxes: run.wake, allowOffline: run.allowOffline ?? [] }, wakeDeps);

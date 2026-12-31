@@ -32,12 +32,19 @@ export type WakeDeps = {
   say: (line: string) => void;
 };
 
-function runThere(command: string): Promise<number | null> {
-  const { file, args } = controlPlaneInvocation(command);
+/** Its own group, so that a Ctrl-C does not read as a failed wake; ended with the deploy, so that nothing is left holding the deploy's output open. */
+export function runThere(command: string, invocation: typeof controlPlaneInvocation = controlPlaneInvocation): Promise<number | null> {
+  const { file, args } = invocation(command);
   return new Promise((done) => {
-    const child = spawn(file, args, { stdio: ["ignore", "inherit", "inherit"], timeout: WAKE_LIMIT_MS });
-    child.on("error", () => done(null));
-    child.on("close", (status) => done(status));
+    const child = spawn(file, args, { stdio: ["ignore", "inherit", "inherit"], timeout: WAKE_LIMIT_MS, detached: true });
+    const end = () => { child.kill(); };
+    process.once("exit", end);
+    const ended = (status: number | null) => {
+      process.removeListener("exit", end);
+      done(status);
+    };
+    child.on("error", () => ended(null));
+    child.on("close", ended);
   });
 }
 
@@ -52,7 +59,7 @@ async function stillDown(names: string[]): Promise<string[]> {
   return names.filter((_, index) => !answers[index]);
 }
 
-export const REAL_WAKE_DEPS: WakeDeps = { run: runThere, down: stillDown, say: (line) => process.stdout.write(line) };
+export const REAL_WAKE_DEPS: WakeDeps = { run: (command) => runThere(command), down: stillDown, say: (line) => process.stdout.write(line) };
 
 /**
  * Wake `boxes`. Null when the run may go on; otherwise why it may not. A box named with `--allow-offline` is tried like the others and, if it stays down,
@@ -64,9 +71,9 @@ export async function wakeNamed({ boxes, allowOffline }: { boxes: string[]; allo
   if (status === 0) return null;
   // 1 is `fleet:wake`'s "a box did not come back". Any other ending says nothing about the boxes.
   if (status !== 1) return { blocked: `the control plane could not be asked to wake ${boxes.join(", ")} (${status === null ? "stopped or timed out" : `exit ${status}`})` };
-  const asleep = await down(boxes);
-  const passed = asleep.filter((box) => allowOffline.includes(box));
+  const stayedDown = await down(boxes);
+  const passed = stayedDown.filter((box) => allowOffline.includes(box));
   if (passed.length) say(`  did not come up, and the run goes on without: ${passed.join(", ")} (--allow-offline)\n`);
-  const stopping = asleep.filter((box) => !allowOffline.includes(box));
+  const stopping = stayedDown.filter((box) => !allowOffline.includes(box));
   return stopping.length ? { blocked: `did not come up: ${stopping.join(", ")}` } : null;
 }

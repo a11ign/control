@@ -27,13 +27,16 @@ export const hearSignals = (): Promise<void> => new Promise((resolve) => { setTi
 
 /** The one handler of a run. What it does is whatever the run last handed to `onStop`. */
 export function stopHandler(exit: (status: number) => unknown, say: (line: string) => void = (line) => process.stderr.write(line)) {
-  let undo: (signal: StopSignal) => void = () => {};
+  let undo: () => void = () => {};
+  let stopping = false;
+  // The listener stays while the undo runs: `pnpm` passes a Ctrl-C on a second time, and with no listener that one would end the process half way.
   const dispose = onStopSignal((signal) => {
-    dispose();
+    if (stopping) return;
+    stopping = true;
     say(`\n  stopped by ${signal}.\n`);
-    try { undo(signal); } finally { exit(STOP_STATUS[signal]); }
+    try { undo(); } finally { exit(STOP_STATUS[signal]); }
   });
-  return { onStop: (next: (signal: StopSignal) => void) => { undo = next; }, dispose };
+  return { onStop: (next: () => void) => { undo = next; }, dispose };
 }
 
 export type HandOver = { id: string; chosenUnit: string; boxes: string[]; /** When the lease lapses by itself, and the watch ends with it. */ ttlMs: number };

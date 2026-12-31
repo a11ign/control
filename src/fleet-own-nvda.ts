@@ -88,7 +88,7 @@ export function playDispatcher(dispatcher: string, args: string[], stopped: Abor
 
 const REAL_DEPS: OwnNvdaDeps = {
   play: (args, stopped) => playDispatcher(DISPATCHER, args, stopped),
-  remote: (command: string, options?: { timeoutMs?: number }) => sshToControlPlane(command, { capture: true, ...options }),
+  remote: (command: string, options?: { timeoutMs?: number }) => sshToControlPlane(command, { capture: true, ownGroup: true, ...options }),
   say: (line) => process.stderr.write(line),
   send: sendToControlPlane,
   gh,
