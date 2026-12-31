@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse, stringify } from "yaml";
@@ -39,9 +39,10 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
   git("repo", "fetch", "-q", join(home, "origin"), fork);
   const standIn = (name: string, does: string) => writeFileSync(join(home, "bin", name), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
   standIn("systemd-run", 'echo "$@" >> "$HOME/units"\nwhile [ "$1" != -- ]; do case $1 in --setenv=*) export "${1#--setenv=}";; esac; shift; done\nshift\nexec "$@"');
-  standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; echo "$COPY_LIMIT_MIB MiB a copy"; mkdir -p "$1"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
+  standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; echo "$COPY_LIMIT_MIB MiB a copy"; ls "$DEV_LOOP_HOME/cache/earlier-probes"; mkdir -p "$DEV_LOOP_HOME/projects" "$DEV_LOOP_HOME/readings" "$1"; echo start > "$DEV_LOOP_HOME/cache/earlier-probes/$(basename "$1")"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
+  standIn("systemctl", 'echo "$@" >> "$HOME/looks"\n[ -f "$HOME/at-work" ] || exit 3\n[ "$(wc -l < "$HOME/looks")" -lt 3 ] && exit\nrm "$HOME/at-work"\necho 0 > "$HOME/runs/$(cat "$HOME/ends")/ended"');
   const ask = (asked: string) => {
-    const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked } });
+    const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked, FORESAY_GATE_LOOK_EVERY: "0.01" } });
     return { status, said: stdout.toString(), bytes: stdout, refused: stderr.toString() };
   };
   look({ home, ask, main, branch, fork });
@@ -67,13 +68,37 @@ test("a pass of some pages is read beside an earlier one, and one that fails say
   assert.equal(JSON.parse(ask("status three").said).state, "under way");
 }));
 
+test("each pass has a home of its own, shares the walk starts, and leaves its readings and not its builds", () => onAServer(({ home, ask, main }) => {
+  ask(`submit one ${main} --full why`);
+  ask(`submit two ${main} --full why`);
+  assert.match(ask("log two").said, /MiB a copy\none\n$/);
+  for (const name of ["one", "two"]) assert.deepEqual(readdirSync(join(home, `${OUT}/../../dev-loop-${name}`)), ["readings"]);
+  assert.deepEqual(readdirSync(join(home, `${OUT}/../cache/earlier-probes`)), ["one", "two"]);
+}));
+
+test("a pass waits for the end of the one it is compared with", () => onAServer(({ home, ask, main }) => {
+  mkdirSync(join(home, "runs/one"), { recursive: true });
+  writeFileSync(join(home, "ends"), "one");
+  writeFileSync(join(home, "at-work"), "");
+  assert.equal(JSON.parse(ask(`submit two ${main} --only 18100 --before one`).said).state, "done");
+  assert.equal(readFileSync(join(home, "looks"), "utf8"), "--user is-active --quiet foresay-pass-one\n".repeat(3));
+  assert.match(ask("log two").said, /MiB a copy/);
+}));
+
+test("a pass whose earlier one is gone without an end says so, and reads nothing", () => onAServer(({ home, ask, main }) => {
+  mkdirSync(join(home, "runs/one"), { recursive: true });
+  assert.deepEqual(JSON.parse(ask(`submit two ${main} --only 18100 --before one`).said), { pass: "two", state: "failed", exit: 1 });
+  assert.equal(ask("log two").said, "foresay-gate: the pass one, which this one is compared with, is gone without an end\n");
+  assert.equal(existsSync(join(home, OUT, "two")), false);
+}));
+
 test("what is no pass of a commit of the repository is refused, and nothing is started", () => onAServer(({ home, ask, main, fork }) => {
   const refusals: Record<string, RegExp> = {
     "": /say one of/, "bash -i": /say one of/, "status; id": /say one of/,
     [`submit one ${fork} --full why`]: /in no branch/, [`submit one ${"0".repeat(40)} --full why`]: /in no branch/, "submit one main --full why": /40 characters/,
     [`submit ../one ${main} --full why`]: /no name of a pass/, [`submit one ${main} --score-only /etc x`]: /say --full/, [`submit one ${main} --only $(id) --before one`]: /say --full/,
     [`submit one ${main} --full why --tickets /etc/passwd`]: /say --full/, [`submit one ${main} --only 18100 --before one`]: /there is no pass one/, "submit one": /not asked so/,
-    "log ../..": /no name of a pass/, "fetch one": /there is no pass/, "status one": /there is no pass/, "log one -f": /not asked so/,
+    "log ../..": /no name of a pass/, "fetch one": /there is no pass/, "status one": /there is no pass/, "log one -f": /not asked so/, "read one out": /say one of/,
   };
   for (const [asked, why] of Object.entries(refusals)) {
     const { status, said, refused } = ask(asked);
@@ -87,6 +112,29 @@ test("a name that is taken is refused, and its pass left as it is", () => onASer
   ask(`submit one ${main} --full why`);
   assert.match(ask(`submit one ${branch} --full why`).refused, /a pass one already/);
   assert.match(ask("log one").said, /\nmain\n/);
+}));
+
+test("the pages' server is installed once, and not while a pass is read", { skip }, () => inAFolder((home) => {
+  const [play] = parse(readFileSync(join(ANSIBLE, "compute-server.yml"), "utf8").replaceAll("/home/foresay", home));
+  const names = ["The saved pages are served to every pass", "A pass is being read, so the pages' server is for a later play"];
+  const tasks = play.tasks.filter(({ name }: { name: string }) => names.includes(name)).map((task: object) => ({ ...task, become_user: undefined }));
+  const vars = { ansible_facts: { default_ipv4: { address: "192.0.2.7" } } };
+  writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars, tasks }]));
+  for (const folder of ["bin", "repo/middleware/agreement", ".config/systemd/user"]) mkdirSync(join(home, folder), { recursive: true });
+  writeFileSync(join(home, "bin/flock"), `#!/bin/sh\n[ ! -f ${home}/reading ] || exit "$3"\necho "$4" >> ${home}/did\nshift 4\nexec "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(home, "repo/middleware/agreement/frozen_pages.sh"), `echo "$@" >> ${home}/did\ntouch ${home}/.config/systemd/user/announcement-emulator-frozen-pages.service\n`);
+  const played = () => {
+    const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...process.env, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    return ran.stdout;
+  };
+  writeFileSync(join(home, "reading"), "");
+  assert.match(played(), /Run this playbook again while no pass is read/);
+  assert.equal(existsSync(join(home, "did")), false);
+  rmSync(join(home, "reading"));
+  assert.doesNotMatch(played(), /Run this playbook again/);
+  played();
+  assert.equal(readFileSync(join(home, "did"), "utf8"), `${home}/.local/share/a11ign/dev-loop-reading.lock\nservice-install 192.0.2.7 18100\n`);
 }));
 
 test("each key of the inventory is held to the gate, and with none named no key gets in", { skip }, () => inAFolder((home) => {
