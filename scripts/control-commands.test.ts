@@ -79,3 +79,7 @@ test("A11-205: the patch window's timer command is gone, no schedule command ins
   assert.equal(manifest.scripts["fleet:drift"], "node src/fleet-drift.ts", "the hourly read is a command a person can run too");
   assert.match(manifest.scripts["fleet:freeze-schedule"], /freeze-schedule\.yml$/);
 });
+
+test("A11-1163: pnpm's shell is replaced by node, so that a SIGTERM to `pnpm run` reaches the deploy", () => {
+  for (const name of ["fleet:deploy", "fleet:own-nvda"]) assert.match(manifest.scripts[name]!, /^exec node src\//, name);
+});

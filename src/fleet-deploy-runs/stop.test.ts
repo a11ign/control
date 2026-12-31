@@ -134,8 +134,3 @@ await runThere("x", () => ({ file: "ssh", args: [] }));
     for (const [pid, group, callers] of lines) assert.deepEqual([group === pid, group === callers], [true, false], ran.stdout);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-
-test("pnpm's shell is replaced by node, so that a SIGTERM to `pnpm run` reaches the deploy", () => {
-  const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
-  for (const name of ["fleet:deploy", "fleet:own-nvda"]) assert.match(scripts[name], /^exec node src\//, name);
-});
