@@ -112,12 +112,24 @@ async function observed(args: string[], given: Given = {}) {
     const status = await ownNvdaCommand(args, deps);
     const there = (path: string) => existsSync(here(path));
     const read = (path: string) => readFileSync(here(path), "utf8");
-    const state = { ticket: there(TICKET), copied: there(`${TICKET}/52/${ARCHIVE}`), vars: there(`${TICKET}/52/vars.json`) ? JSON.parse(read(`${TICKET}/52/vars.json`)) as unknown : null };
+    const state = { pinnedHeld: there(`${ROOT}/own-nvda/${ARCHIVE}`) && read(`${ROOT}/own-nvda/${ARCHIVE}`) === ZIP, ticket: there(TICKET), copied: there(`${TICKET}/52/${ARCHIVE}`), vars: there(`${TICKET}/52/vars.json`) ? JSON.parse(read(`${TICKET}/52/vars.json`)) as unknown : null };
     return { status, plays, asked, said: said.join(""), gh, checked, extraVars, ...state };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+test("A11-933: --fetch-pinned puts the pinned build where a deploy reads it, over an older one, and touches no box", async () => {
+  const cases: NonNullable<Given["held"]>[] = [{}, { [`${ROOT}/own-nvda`]: null }];
+  for (const held of cases) {
+    const production = Object.keys(held).length > 0;
+    const run = await observed(["--fetch-pinned"], { held });
+    assert.deepEqual([run.status, run.pinnedHeld, run.plays, run.asked], [0, true, [], []], run.said);
+    assert.equal(run.gh.length, production ? 0 : 2, "a build that is there with the pin's hashes is not fetched again");
+    assert.match(run.said, production ? /already was in/ : /is now in/);
+  }
+  assert.equal((await observed(["--fetch-pinned", ...BOXES])).status, 2, "it names no box");
+});
 
 const leaseOf = (play: string[]): string => play.find((arg) => arg.startsWith("--lease="))!;
 const pinFileOf = (play: string[]): string => play.find((arg) => arg.startsWith("--own-nvda-pin="))!;

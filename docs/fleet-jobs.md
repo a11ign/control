@@ -265,7 +265,9 @@ The wait is counted from "box given", so the checks before the lease (about 42 s
 
 ### Our NVDA on named boxes (A11-814, A11-1094, A11-1134)
 
-A trial worker and our add-on go on with one command and come off with one:
+Every box has the build `ansible/files/own-nvda.json` names (A11-933): a deploy without `--trial` and provisioning install it (`ansible/tasks/install-own-nvda.yml`), and a deploy fails on a box without it. They read the build from `/var/lib/a11y/own-nvda` on the control machine. After a pull request moves the pin, and before the deploy, put it there with `pnpm run fleet:own-nvda -- --fetch-pinned`, on a machine that has `gh`. Until then a deploy refuses and changes nothing.
+
+The commands below are for a trial's build. A trial worker and our add-on go on with one command and come off with one:
 
 ```bash
 pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --trial=nvda-worker@<version> --trial-core=<sha> --own-nvda-run=<run id> --allow-protocol-change
@@ -278,16 +280,16 @@ The add-on alone:
 pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes>                        # the pinned build
 pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-run=<run>   # the build of a run of a11ign/nvda-speech-stream
 pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-pin=<json>  # a build pinned by hand: the fields of ansible/files/own-nvda.json
-pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=<boxes>                  # take it off
+pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=<boxes>                  # the ticket's build off, the pinned one back
 ```
 
 - **A put-on, in order:** what the command line shows to be wrong; one `maintain` lease on every box; the build, on the control machine and hashed there; both plays' gates (`--preflight`, which changes nothing); `deploy.yml --trial`, then `own-nvda.yml`, both under the lease. It refuses a box that is leased or recorded for another ticket (naming the holder), silent or busy. A gate that refuses releases the lease and removes a folder this run made. What another run takes between the two plays (the checkout, a fleet claim) is waited for up to 10 minutes and then refused.
-- **A put-back, in order:** lease, both gates, the manifest's worker (`deploy.yml`), our NVDA off, then the ticket's folder on the control machine is removed. The worker goes first, so a box whose trial worker no longer answers can still be put back. Run it again after a failure part-way.
+- **A put-back, in order:** lease, both gates, the manifest's worker (`deploy.yml`), the pinned build of our NVDA, then the ticket's folder on the control machine is removed. The worker goes first, so a box whose trial worker no longer answers can still be put back. Run it again after a failure part-way.
 - **Parked boxes need no flag** and are not woken or touched: a `deploy.yml` of named boxes leaves a parked box outside them alone and says so. A named box that is off and not parked is woken (A11-1163); one that is off and not named still refuses. A parked box cannot be named for a trial or for our NVDA.
 - **Where builds are kept.** A run by this command keeps its copy in `/var/lib/a11y/own-nvda-trials/<ticket>/<run id>/` (the two files and `vars.json`). A build counts as held only where its hashes are known and both files match them: the pinned build in `/var/lib/a11y/own-nvda`, the ticket's folder, or `/var/lib/a11y/own-nvda-<run id>/` with its `vars.json`. Otherwise the command fetches the run's artifact on the machine it runs on (which needs `gh`), checks GitHub's digest and copies it over. `--off` and `--put-back` remove the ticket's own folder, unless a box record of the ticket still names an add-on or another lease of it is live. Folders made by hand are never removed.
 - **A build the trial release does not list** is a warning when it was named (`--own-nvda-run`, `--own-nvda-pin`) and a refusal for the pinned build.
 
-The build is written into the box's trial record, so `fleet:status` says `TRIAL <box>: our NVDA <build> for <owner>`. A `fleet:deploy` without `--trial` keeps the record of our NVDA; `--off` removes it once the play has taken the build off. Our NVDA alone does not take the box from fleet jobs: guidepup's NVDA is untouched, and a job asks for ours by name.
+The build is written into the box's trial record, so `fleet:status` says `TRIAL <box>: our NVDA <build> for <owner>`. A `fleet:deploy` without `--trial` keeps the record of our NVDA; `--off` removes it once the play has put the pinned build back. Our NVDA alone does not take the box from fleet jobs: guidepup's NVDA is untouched, and a job asks for ours by name.
 
 ### Scheduled work takes leases too (A11-244)
 

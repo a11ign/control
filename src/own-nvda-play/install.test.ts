@@ -41,7 +41,7 @@ playTest("an archive or file list that is missing or not the pinned one is refus
     writeFileSync(file, "another build");
     const changed = await fleet.run(...ONE_BOX);
     assert.notEqual(changed.status, 0, `${file}\n${changed.output}`);
-    assert.match(changed.output, new RegExp(`pnpm run fleet:own-nvda -- .* --own-nvda-run=${PIN.runId}`), `${file}\n${changed.output}`);
+    assert.match(changed.output, /pnpm run fleet:own-nvda -- --fetch-pinned/, `${file}\n${changed.output}`);
     rmSync(file);
     const absent = await fleet.run(...ONE_BOX);
     assert.notEqual(absent.status, 0, `${file} absent\n${absent.output}`);

@@ -17,6 +17,7 @@
 #   freeze    nothing on the box upgrades by itself (A11-205); after edge, whose install lifts and re-lays its own lever, and after the firewall, whose
 #             rules it adds to. Idempotent and installs nothing, so `ansible/freeze.yml` runs it every day, followed by `copilot`
 #   nvda      needs the repo and npm; caches per-USER, so it must not be becomed
+#   our NVDA  after nvda and the install, since it asks the worker release on the box; before tasks, which start the worker that captures with it
 #   tasks     names the account and the node it will launch, so it comes after both exist
 #   bespoke   power and NIC state; no module, no dependency either way
 #   verify    after all of those, because it is the only step that can prove any of them took
@@ -71,6 +72,15 @@
 
 - name: Dependencies, guidepup and NVDA
   ansible.builtin.import_tasks: nvda.yml
+  tags: [nvda]
+
+- name: Our NVDA, the pinned build
+  # The deploy's own tasks, so a new box and a deployed one get it one way (A11-933). Its scripts write, so a dry run leaves them out.
+  ansible.builtin.include_tasks:
+    file: "{{ playbook_dir }}/tasks/install-own-nvda.yml"
+    apply:
+      tags: [nvda]
+  when: not ansible_check_mode
   tags: [nvda]
 
 - name: Scheduled tasks

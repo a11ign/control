@@ -1,5 +1,5 @@
 ---
-# PUT OUR NVDA ON NAMED BOXES, beside guidepup's, or take it off again (A11-814, step 7 of 13).
+# PUT A TRIAL'S BUILD OF OUR NVDA ON NAMED BOXES, or put the pinned one back (A11-814, step 7 of 13).
 #
 #     pnpm run fleet:own-nvda -- --owner=<ticket> --limit=a11y-worker-2,a11y-worker-3
 #     pnpm run fleet:own-nvda -- --off --owner=<ticket> --limit=a11y-worker-2,a11y-worker-3
@@ -17,7 +17,8 @@
 # IT REFUSES A BUILD THE WORKER ON THE BOX WOULD REFUSE (A11-1060), by asking that release, before anything is changed. A build named by the `-e` override
 # goes on with a warning: `-e '{"own_nvda_pin": {...}}'` with the fields of `files/own-nvda.json`, or `-e @<a file holding that>`.
 #
-# IT REFUSES THE WHOLE FLEET: `--limit` is required and must leave at least one worker out. Our NVDA is on trial until the timed comparison passes.
+# IT REFUSES THE WHOLE FLEET: `--limit` is required and must leave at least one worker out. It is for a trial's build. The pinned one reaches every box by
+# `deploy.yml` and the worker role, which run the same `tasks/install-own-nvda.yml` (A11-933).
 #
 # WHAT IT INSTALLS is one build, pinned by hash in `files/own-nvda.json`, or the one the command names (`--own-nvda-run`). The build is a workflow artifact
 # and the control plane holds no GitHub token, so the command fetches it on the machine that runs it and copies the two files here (A11-1134).
@@ -37,16 +38,16 @@
   gather_facts: false
   any_errors_fatal: true
   tasks:
-    - name: Refuse the whole fleet, a host that is no worker, and any state but present or absent
+    - name: Refuse the whole fleet, a host that is no worker, and any state but present, pinned or absent
       run_once: true
       ansible.builtin.assert:
         that:
           - ansible_limit is defined
           - ansible_play_hosts_all | difference(groups['a11y_workers']) | length == 0
           - ansible_play_hosts_all | length < groups['a11y_workers'] | length
-          - own_nvda_state | default('present') in ['present', 'absent']
+          - own_nvda_state | default('present') in ['present', 'pinned', 'absent']
         fail_msg: >-
-          own-nvda.yml needs `--limit=<some workers, not all>` and `own_nvda_state` present or absent. The limit matched
+          own-nvda.yml needs `--limit=<some workers, not all>` and `own_nvda_state` present, pinned or absent. The limit matched
           {{ ansible_play_hosts_all }} of the {{ groups['a11y_workers'] | length }} workers, with own_nvda_state={{ own_nvda_state | default('present') }}.
 
 - name: Put our NVDA on the named boxes, or take it off
@@ -56,27 +57,6 @@
   become: false
   vars:
     own_nvda_state: present
-    own_nvda_pin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/own-nvda.json') | from_json }}"
-    # On the machine that runs ansible.
-    own_nvda_archive_dir: /var/lib/a11y/own-nvda
-    own_nvda_archive: "{{ own_nvda_archive_dir }}/{{ own_nvda_pin.archive }}"
-    own_nvda_file_list: "{{ own_nvda_archive_dir }}/{{ own_nvda_pin.fileList }}"
-    # One verification, used before unpacking is decided and again on what was unpacked: what differs between a folder and the build's file list.
-    own_nvda_differences: |
-      function Get-Differences([string]$Root, [string]$List) {
-        if (-not (Test-Path -LiteralPath $Root)) { return "not installed" }
-        $listed = @{}
-        foreach ($line in Get-Content -LiteralPath $List -Encoding UTF8) { $hash, $name = $line -split '  ', 2; $listed[$name] = $hash }
-        if ($listed.Count -eq 0) { return "the file list is empty" }
-        $top = (Get-Item -LiteralPath $Root).FullName
-        $found = @{}
-        foreach ($file in Get-ChildItem -LiteralPath $top -Recurse -File -Force) { $found[$file.FullName.Substring($top.Length + 1).Replace('\', '/')] = $file.FullName }
-        foreach ($name in $listed.Keys) {
-          if (-not $found.ContainsKey($name)) { "missing: $name" }
-          elseif ((Get-FileHash -LiteralPath $found[$name] -Algorithm SHA256).Hash -ne $listed[$name]) { "changed: $name" }
-        }
-        foreach ($name in $found.Keys) { if (-not $listed.ContainsKey($name)) { "not in the build: $name" } }
-      }
 
   tasks:
     - name: Refuse a worker that is mid-capture
@@ -87,145 +67,14 @@
       register: own_nvda_health
       failed_when: own_nvda_health.json.busy | default(true)
 
-    - name: Refuse an archive or a file list that is not the pinned build's
-      when: own_nvda_state == 'present'
-      block:
-        - name: Read the archive and the file list
-          delegate_to: localhost
-          run_once: true
-          ansible.builtin.stat:
-            path: "{{ item }}"
-            checksum_algorithm: sha256
-          loop: ["{{ own_nvda_archive }}", "{{ own_nvda_file_list }}"]
-          register: own_nvda_fetched
+    # `present` puts on the build named; `pinned` is a trial's end, and puts back the build every box has.
+    - name: Put the build on
+      when: own_nvda_state in ['present', 'pinned']
+      ansible.builtin.include_tasks: tasks/install-own-nvda.yml
 
-        - name: Both are there, with the pinned hashes
-          run_once: true
-          ansible.builtin.assert:
-            that:
-              - own_nvda_fetched.results[0].stat.checksum | default('') == own_nvda_pin.archiveSha256
-              - own_nvda_fetched.results[1].stat.checksum | default('') == own_nvda_pin.fileListSha256
-            fail_msg: |
-              {{ own_nvda_archive_dir }} does not hold the pinned build ({{ own_nvda_pin.archive }} and {{ own_nvda_pin.fileList }}). Nothing was changed.
-              Run it through the command, which fetches the build and copies it here:
-                pnpm run fleet:own-nvda -- --owner=<ticket> --limit=<boxes> --own-nvda-run={{ own_nvda_pin.runId }}
-
-    # Before anything is written to the box or our NVDA is ended. `any_errors_fatal` then leaves every box as it was.
-    - name: Refuse a build that the worker on the box would refuse
-      when: own_nvda_state == 'present'
-      block:
-        - name: Ask about the build's add-on
-          ansible.builtin.include_tasks: tasks/ask-own-nvda.yml
-          vars:
-            # The add-on's lines only, not copied to the box: the list of the build already there stays.
-            own_nvda_build_list: "{{ lookup('ansible.builtin.file', own_nvda_file_list).splitlines() | select('search', '  userConfig/addons/nvdaSpeechStream/') }}"
-
-        - name: Judge the build against the release on the box
-          when: own_nvda_verdict is not none
-          vars:
-            own_nvda_named: >-
-              {{ inventory_hostname }}: the build to install is {{ own_nvda_verdict.found }}, and worker release
-              {{ own_nvda_release }} there needs {{ own_nvda_verdict.needed }}
-            # `-e` on `own_nvda_pin` names another build than the file's: the operator asked for that one by name.
-            own_nvda_overridden: "{{ own_nvda_pin != (lookup('ansible.builtin.file', playbook_dir ~ '/files/own-nvda.json') | from_json) }}"
-          block:
-            - name: The worker on the box takes the build, or the build was named by hand
-              ansible.builtin.assert:
-                that: own_nvda_verdict.accepted or own_nvda_overridden
-                fail_msg: >-
-                  {{ own_nvda_named }}. Nothing was changed. To install it all the same, name it with the `-e` override of `own_nvda_pin`.
-                quiet: true
-
-            - name: Say that a build the worker refuses goes on because it was named
-              when: not own_nvda_verdict.accepted
-              ansible.builtin.debug:
-                msg: "WARNING: {{ own_nvda_named }}. It is installed because -e own_nvda_pin names it."
-
-    - name: Where it goes on the box
-      ansible.windows.win_powershell:
-        script: |
-          $ErrorActionPreference = 'Stop'
-          $Ansible.Changed = $false
-          if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is not set' }
-          $folder = Join-Path $env:LOCALAPPDATA 'a11ign'
-          [ordered]@{
-            folder = $folder; install = Join-Path $folder 'own-nvda'; state = Join-Path $folder 'own-nvda-state'; staging = Join-Path $folder 'own-nvda.new'
-            archive = Join-Path $folder 'own-nvda.zip'; list = Join-Path $folder 'own-nvda.files.sha256'
-          }
-      register: own_nvda_where
-
-    - name: Install it
-      when: own_nvda_state == 'present'
-      vars:
-        own_nvda_box: "{{ own_nvda_where.output | first }}"
-      block:
-        - name: Make the folder
-          ansible.windows.win_powershell:
-            parameters:
-              Folder: "{{ own_nvda_box.folder }}"
-            script: |
-              param($Folder)
-              $ErrorActionPreference = 'Stop'
-              $Ansible.Changed = -not (Test-Path -LiteralPath $Folder)
-              New-Item -ItemType Directory -Force -Path $Folder | Out-Null
-
-        - name: Put the file list on the box
-          ansible.windows.win_copy:
-            src: "{{ own_nvda_file_list }}"
-            dest: "{{ own_nvda_box.list }}"
-
-        - name: What differs from the build
-          ansible.windows.win_powershell:
-            parameters:
-              Install: "{{ own_nvda_box.install }}"
-              List: "{{ own_nvda_box.list }}"
-            script: |
-              param($Install, $List)
-              $ErrorActionPreference = 'Stop'
-              $Ansible.Changed = $false
-              {{ own_nvda_differences }}
-              [ordered]@{ differences = @(Get-Differences $Install $List) }
-          register: own_nvda_before
-
-        - name: Unpack the build, and check every file before it takes the place of what was there
-          when: (own_nvda_before.output | first).differences | length > 0
-          block:
-            - name: End our NVDA if it is running
-              ansible.builtin.include_tasks: tasks/end-own-nvda.yml
-
-            - name: Put the archive on the box
-              ansible.windows.win_copy:
-                src: "{{ own_nvda_archive }}"
-                dest: "{{ own_nvda_box.archive }}"
-
-            - name: Check the archive's hash, unpack it, check every file, and swap it in
-              ansible.windows.win_powershell:
-                parameters:
-                  Archive: "{{ own_nvda_box.archive }}"
-                  Sha256: "{{ own_nvda_pin.archiveSha256 }}"
-                  List: "{{ own_nvda_box.list }}"
-                  Staging: "{{ own_nvda_box.staging }}"
-                  Install: "{{ own_nvda_box.install }}"
-                script: |
-                  param($Archive, $Sha256, $List, $Staging, $Install)
-                  $ErrorActionPreference = 'Stop'
-                  {{ own_nvda_differences }}
-                  $hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
-                  if ($hash -ne $Sha256) { throw "the archive on this box has sha256 $hash, not $Sha256; nothing was unpacked" }
-                  if (Test-Path -LiteralPath $Staging) { Remove-Item -LiteralPath $Staging -Recurse -Force }
-                  Add-Type -AssemblyName System.IO.Compression.FileSystem
-                  [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Staging)
-                  $differences = @(Get-Differences $Staging $List)
-                  if ($differences) { throw "the unpacked archive is not the build: $(($differences | Select-Object -First 5) -join '; ')" }
-                  if (Test-Path -LiteralPath $Install) { Remove-Item -LiteralPath $Install -Recurse -Force }
-                  Move-Item -LiteralPath $Staging -Destination $Install
-                  Remove-Item -LiteralPath $Archive -Force
-
-        - name: Say what this box holds
-          ansible.builtin.debug:
-            msg: >-
-              our NVDA ({{ own_nvda_pin.archive }} of run {{ own_nvda_pin.runId }}) is in {{ own_nvda_box.install }}{{
-              ', and already was' if (own_nvda_before.output | first).differences | length == 0 else '' }}
+    - name: Find what is to be taken off
+      when: own_nvda_state == 'absent'
+      ansible.builtin.include_tasks: tasks/own-nvda-where.yml
 
     - name: End our NVDA before it is taken off
       when: own_nvda_state == 'absent'
