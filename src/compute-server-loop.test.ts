@@ -24,15 +24,17 @@ function filledIn() {
   });
 }
 
-/** Runs the command as `user` with these arguments. */
-function start(user: string, ...words: string[]) {
+/** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. */
+function start(user: string, words: string[], checkout?: string) {
   const home = mkdtempSync(join(tmpdir(), "foresay-loop-"));
   try {
-    mkdirSync(join(home, "repo/middleware/agreement"), { recursive: true });
-    writeFileSync(join(home, "repo/middleware/agreement/dev_loop.sh"), 'printf "%s\\n" "in=$PWD" "words=$*" "$(env)"\nexit 7\n');
+    for (const repo of ["repo", ...(checkout ? [checkout] : [])]) {
+      mkdirSync(join(home, repo, "middleware/agreement"), { recursive: true });
+      writeFileSync(join(home, repo, "middleware/agreement/dev_loop.sh"), 'printf "%s\\n" "in=$PWD" "words=$*" "$(env)"\nexit 7\n');
+    }
     writeFileSync(join(home, "id"), `#!/bin/sh\n[ "$1" = -un ] && echo ${user} || echo 1500\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay-loop"), filledIn());
-    const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin` } });
+    const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }) } });
     return { status: ran.status, stderr: ran.stderr, said: ran.stdout.split("\n"), home };
   } finally {
     rmSync(home, { recursive: true });
@@ -40,7 +42,7 @@ function start(user: string, ...words: string[]) {
 }
 
 test("a pass is given its containers, their image, the address of its pages and the pinned Node, and its end is the command's", () => {
-  const { status, said, home } = start("foresay", "out", "--full", "why");
+  const { status, said, home } = start("foresay", ["out", "--full", "why"]);
   assert.equal(status, 7);
   assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/repo")));
   for (const line of [
@@ -49,8 +51,13 @@ test("a pass is given its containers, their image, the address of its pages and 
   ]) assert.ok(said.includes(line), line);
 });
 
+test("a pass handed in through the gate runs in the checkout that was made for it", () => {
+  const { said } = start("foresay", ["out"], "runs/one/repo");
+  assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/runs/one/repo")));
+});
+
 test("nobody but foresay starts one", () => {
-  const { status, said, stderr } = start("root", "out");
+  const { status, said, stderr } = start("root", ["out"]);
   assert.equal(status, 2);
   assert.deepEqual(said, [""]);
   assert.match(stderr, /run it as foresay/);
