@@ -30,20 +30,21 @@ after(() => { for (const dir of scratch) rmSync(dir, { recursive: true, force: t
 type Task = { name: string; "ansible.builtin.command"?: { argv: string[] } };
 
 /** The two tasks as they ship, with the control machine's loader swapped for this repository's. */
-function wakeTasks(): Task[] {
+function wakeTasks(node = "node"): Task[] {
   const all = parse(readFileSync(join(REPO, "ansible/roles/worker/tasks/bespoke.yml"), "utf8")) as Task[];
   const tasks = [READ, SAY].map((name) => all.find((task) => task.name === name)!);
   const argv = tasks[0]["ansible.builtin.command"]!.argv;
   const loader = argv.indexOf("--import") + 1;
   assert.ok(argv[loader]?.startsWith("/opt/a11y-tsx/"), "the read names the control machine's loader");
   argv[loader] = TSX;
+  argv[0] = node;
   return tasks;
 }
 
-type Laid = { ledger?: string; withModule?: boolean; check?: boolean; ledgerIsFolder?: boolean };
+type Laid = { ledger?: string; withModule?: boolean; check?: boolean; ledgerIsFolder?: boolean; node?: string };
 
 /** A provision of two boxes from a scratch checkout: what it said of each, and its recap. */
-function provision({ ledger, withModule = true, check = false, ledgerIsFolder = false }: Laid) {
+function provision({ ledger, withModule = true, check = false, ledgerIsFolder = false, node }: Laid) {
   const dir = mkdtempSync(join(tmpdir(), "provision-read-"));
   scratch.push(dir);
   writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
@@ -53,7 +54,7 @@ function provision({ ledger, withModule = true, check = false, ledgerIsFolder = 
   const path = join(dir, relative(CONTROL_PLANE_CHECKOUT_PATH, DEFAULT_PROOF_PATH));
   mkdirSync(ledgerIsFolder ? path : dirname(path), { recursive: true });
   if (ledger !== undefined) writeFileSync(path, ledger);
-  writeFileSync(join(dir, "ansible/play.yml"), stringify([{ hosts: "all", gather_facts: false, any_errors_fatal: true, tasks: wakeTasks() }]));
+  writeFileSync(join(dir, "ansible/play.yml"), stringify([{ hosts: "all", gather_facts: false, any_errors_fatal: true, tasks: wakeTasks(node) }]));
   const local = { ansible_connection: "local" };
   writeFileSync(join(dir, "ansible/inventory.json"), JSON.stringify({ all: { hosts: { "a11y-worker-2": local, "a11y-worker-3": local } } }));
   writeFileSync(join(dir, "ansible/ansible.cfg"), "[defaults]\nlocalhost_warning = False\n");
@@ -110,4 +111,11 @@ test("a ledger that is there and cannot be read is UNREAD, not absent", { skip: 
   const run = provision({ ledgerIsFolder: true });
   assert.ok(run.two.startsWith(`${UNREAD}Error: EISDIR`), run.two);
   assert.equal(run.ignored, 1);
+});
+
+test("where Node never ran there is no Error line, and the reason is what Ansible said", { skip: NO_ANSIBLE }, () => {
+  const run = provision({ ledger: LEDGER, node: "no-such-node" });
+  assert.equal(run.status, 0, run.out);
+  assert.ok(run.two.startsWith(UNREAD), run.two);
+  assert.equal(run.two.slice(UNREAD.length), "Error executing command.");
 });
