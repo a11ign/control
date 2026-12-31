@@ -59,7 +59,9 @@ function play(playbook: string, args: string[], { unreachable = [] as number[], 
     writeFileSync(join(dir, "inventory.json"), JSON.stringify({ a11y_workers: { hosts } }));
     writeFileSync(join(dir, "ansible.cfg"), "[defaults]\nlocalhost_warning = False\nforks = 20\n");
     const run = spawnSync("ansible-playbook", ["-i", join(dir, "inventory.json"), playbook, ...args], { cwd: cwd || dir, encoding: "utf8",
-      env: { ...process.env, ANSIBLE_CONFIG: join(dir, "ansible.cfg"), ANSIBLE_NOCOLOR: "1" } });
+      // Ansible's temp directories are under the home directory by default, which a sandboxed run may not write.
+      env: { ...process.env, ANSIBLE_CONFIG: join(dir, "ansible.cfg"), ANSIBLE_NOCOLOR: "1", ANSIBLE_HOME: dir, ANSIBLE_LOCAL_TEMP: join(dir, "local"),
+        ANSIBLE_REMOTE_TEMP: join(dir, "remote") } });
     return { status: run.status, out: `${run.stdout}\n${run.stderr}` };
   } finally {
     rmSync(dir, { recursive: true, force: true });
