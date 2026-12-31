@@ -9,4 +9,5 @@ Mutation: nine faults written into the two tasks in `bespoke.yml` each made `pro
 Acceptance:
 
 ```bash
-node_modules/.bin/tsx --test src/fleet-asleep/provision-read.test.ts src/control-runs-under-tsx.test.ts```
+node_modules/.bin/tsx --test src/fleet-asleep/provision-read.test.ts src/control-runs-under-tsx.test.ts
+```
