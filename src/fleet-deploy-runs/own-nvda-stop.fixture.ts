@@ -14,5 +14,5 @@ process.exitCode = await ownNvdaCommand(args, {
   play: (playArgs, stopped) => playDispatcher(standIn!, playArgs, stopped),
   remote: (command: string) => machine.sh(command),
   say: (line) => process.stderr.write(line),
-  send: unused, gh: unused, unzip: unused, askRelease: unused, leases: unused, production: unused,
+  send: unused, gh: unused, unzip: unused, askRelease: unused, leases: unused, production: unused, planeProduction: unused,
 } as OwnNvdaDeps);

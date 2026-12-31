@@ -91,7 +91,8 @@ import { bookRecords, deployLeaseTtlMs, leasedBoxes, trialChange, type RecordBoo
 // A11-1094: what lets runs of different boxes go side by side.
 import { bookedBoxes, givenAndStartedLine, isBlocked, parseWaitFlag, unitStartedAt, untilClear, type Blocked, type Clockwork } from "./fleet-deploy-runs/box-run.ts";
 import { holdRun, refuseBlocked, takenBy, type Hold } from "./fleet-deploy-runs/hold.ts";
-import { checkoutStepCommand, differMessage, parseCheckoutAnswer, type CheckoutAnswer, type CheckoutRequest } from "./fleet-deploy-runs/checkout-step.ts";
+import { OWN_TREE_ENV, onPlaneCommit, planeDeps } from "./plane-commit/run-at.ts";
+import { checkoutStepCommand, differMessage, parseCheckoutAnswer, stillOnCommitCheck, type CheckoutAnswer, type CheckoutRequest } from "./fleet-deploy-runs/checkout-step.ts";
 import { startCheckCommand } from "./fleet-deploy-runs/start-check.ts";
 import { wakeNamed, type WakeDeps } from "./fleet-deploy-runs/wake-named.ts";
 import { handOverRelease, hearSignals, stopHandler } from "./fleet-deploy-runs/stop.ts";
@@ -121,7 +122,7 @@ import { CONTROL_PLANE_CHECKOUT } from "./control-plane-checkout.ts";
 import { FLEET_LOCK_PLAYBOOKS, LOCK_GRACE_MINUTES, takeFleetLock, expireFleetLock, fleetLockRefusal, lockHolder, type LockTransport } from "./fleet-lock.ts";
 import { WAKE_LOCK_OPERATION } from "./fleet-wake.ts";
 // A11-901: one run of a play at a time, and what counts as a finished one.
-import { INTERRUPTED_EXIT_CODE, PLAY_RUNNING_EXIT_CODE, PLAY_UNREADABLE_EXIT_CODE, deployDescription, followVerdict, guardedStart, interruptedMessage, isInProgress, journalCommand, journalScope, parseUnitState,
+import { INTERRUPTED_EXIT_CODE, MOVED_ON_STATUS, PLAY_RUNNING_EXIT_CODE, PLAY_UNREADABLE_EXIT_CODE, deployDescription, followVerdict, guardedStart, interruptedMessage, isInProgress, journalCommand, journalScope, parseUnitState,
   playUnitName, runningRefusal, startedMessage, START_LOCK, unitStateCommand, unreadFollowMessage, unreadableRefusal, type FollowVerdict, type UnitState } from "./fleet-play-unit.ts";
 // #2832: WHAT PROVES A MOVED WORKER'S IDENTITY BEFORE A WRITE LANDS. A sibling and builtin-only, so ADR 0012's
 // no-`npm install` property is unchanged.
@@ -153,7 +154,7 @@ export { inventorySources, inventoryReadScript, parseInventoryReads };
 refuseUnknownFlags(
   ["--playbook=", "--ref=", "--limit=", "--serial=", "--allow-protocol-change", "--allow-edge-downgrade", "--apply", "--preflight",
     "--allow-offline=", "--allow-hold=", "--record-put-back", "--trial=", "--trial-core=", "--trial-nvda=", "--owner=",
-    "--display-mode=", "--layer-ref=", "--wait=", "--lease=", "--off", "--own-nvda-pin=", "--own-nvda-dir=", "--own-nvda-follows"],
+    "--display-mode=", "--layer-ref=", "--wait=", "--lease=", "--off", "--own-nvda-pin=", "--own-nvda-dir=", "--own-nvda-follows", "--plane-at="],
   { entry: import.meta.url, command: "npm run fleet:deploy" });
 
 /** CT 120. Named here rather than parsed out of the inventory, which needs Ansible to read properly. */
@@ -1149,7 +1150,8 @@ const REAL_START_DEPS: StartPlaybookDeps = { ssh, declaredCore: declaredCoreComm
  * pin again where it is used, so none travels between the two. A function of its own so a test can observe that the refusal comes
  * BEFORE the write, by what `ssh` was asked, rather than by where two lines sit in `main`.
  */
-export function moveControlPlane({ ref, expected, layerCommits, holder = lockHolder() }: { ref: string; expected: string; layerCommits: Record<string, string>; holder?: string },
+export function moveControlPlane({ ref, expected, layerCommits, holder = lockHolder(), stay = false }:
+  { ref: string; expected: string; layerCommits: Record<string, string>; holder?: string; /** A11-1154: `expected` is the plane's own commit, and nothing is moved. */ stay?: boolean },
   deps: Pick<StartPlaybookDeps, "ssh" | "declaredCore"> & PlaneRefusal = REAL_START_DEPS): CheckoutAnswer {
   deps.declaredCore();
   // #5556: the installed layers are READ here, in the function every run's first write goes through, so the order is observable by what `ssh` is asked.
@@ -1162,8 +1164,12 @@ export function moveControlPlane({ ref, expected, layerCommits, holder = lockHol
     if (installed.action === "differ") return installed;
     lagging = rereadAfterInstall(deps);
   }
-  if (lagging) return (deps.refuse ?? refuseWithExit)(lagging);
-  return step("move", controlPlaneCheckout(ref, expected, layerCommits));
+  if (lagging) {
+    // A11-1154: layers that differ because the plane moved on are not lagging: the run is started again from the newer commit.
+    const moved = stay ? step("stay", "") : null;
+    return moved?.action === "moved-on" ? moved : (deps.refuse ?? refuseWithExit)(lagging);
+  }
+  return stay ? step("stay", "") : step("move", controlPlaneCheckout(ref, expected, layerCommits));
 }
 
 const checkoutStep = (remote: Transport, request: CheckoutRequest): CheckoutAnswer => parseCheckoutAnswer(String(remote(checkoutStepCommand(request), { capture: true, showStderr: true })));
@@ -1236,7 +1242,7 @@ function rereadAfterInstall(deps: Pick<StartPlaybookDeps, "ssh"> & Pick<PlaneRef
  * @returns {string} the unit name
  */
 export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply,
-  displayMode, layerCommits, aim, startedAt, ownNvdaFollows = false, trial = null, unit = playUnitName(chosen), boxes = null, ownNvda = null, booked = null, unlessRunning = false }: {
+  displayMode, layerCommits, aim, startedAt, ownNvdaFollows = false, trial = null, unit = playUnitName(chosen), boxes = null, ownNvda = null, booked = null, unlessRunning = false, planeAt }: {
         chosen: string; limitFlag: string | undefined;
         serialFlag: string | undefined; allowEdgeDowngrade: boolean; apply: boolean;
         displayMode: string | undefined; layerCommits: Record<string, string>;
@@ -1253,6 +1259,8 @@ export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDown
         unit?: string; boxes?: string[] | null; ownNvda?: OwnNvdaRun | null; booked?: { restore: () => void } | null;
         /** Answer null, and change nothing, when the start is refused for a play that runs: the caller waits and asks again. */
         unlessRunning?: boolean;
+        /** A11-1154: the commit the start is held to: moved on in a file a play reads, nothing is started. */
+        planeAt?: string;
     }, deps: StartPlaybookDeps = REAL_START_DEPS): string | null {
   // The guests' core commit, read HERE where it is used (#5515): no value travels from `main` to this call, so there is no
   // call site that can hand a guest control's own commit. `main` still reads it first, for the refusal, before the control plane moves.
@@ -1280,7 +1288,7 @@ export function startPlaybookUnit({ chosen, limitFlag, serialFlag, allowEdgeDown
 const override = overrideUnitParts({ unit, aim,
   ansibleCfgText: readFileSync(resolve(ANSIBLE_DIR, "ansible.cfg"), "utf8") });
 try {
-  deps.ssh(guardedStart({ unit, ...startGuard({ chosen, unit, boxes }), then: `${override.install} || exit 1; systemctl stop ${unit} 2>/dev/null; systemctl reset-failed ${unit} 2>/dev/null; `
+  deps.ssh(guardedStart({ unit, ...startGuard({ chosen, unit, boxes }), then: `${heldToPlane(planeAt)}${override.install} || exit 1; systemctl stop ${unit} 2>/dev/null; systemctl reset-failed ${unit} 2>/dev/null; `
     + planeUnitStart(unit)
     + unitDescription({ chosen, trial: trial !== null, startedAt, boxes })
     + `--setenv=ANSIBLE_CONFIG=ansible.cfg${override.setenv} `
@@ -1305,6 +1313,9 @@ try {
 }
   return unit;
 }
+
+/** A11-1154: the start's own look at the checkout, for a run held to its commit. */
+const heldToPlane = (planeAt: string | undefined): string => planeAt ? stillOnCommitCheck(planeAt, MOVED_ON_STATUS) : "";
 
 /** A11-1094: a run that claims boxes, or the fleet, starts under the one start lock and looks at what runs there before it does. */
 const startGuard = ({ chosen, unit, boxes }: { chosen: string; unit: string; boxes: string[] | null }): { lock?: string; check?: string } =>
@@ -1355,9 +1366,18 @@ function unitDescription({ chosen, trial, startedAt, boxes }: { chosen: string; 
  * this exists to surface AND to exit with, so it is load-bearing. A unit that never started holds nobody awake (#5014), so
  * the lock its start took is shortened to the grace first.
  */
+/** A11-1154: nothing was started, so what was taken goes back. */
+function exitMovedOn(chosen: string, booked: { restore: () => void } | null, { endLock, exit }: { endLock: (chosen: string) => void; exit: (status: number) => never }): never {
+  booked?.restore();
+  endLock(chosen);
+  process.stderr.write(`\n  ${chosen} was not started: the control machine moved off this run's commit in a file a play reads.\n`);
+  return exit(MOVED_ON_STATUS);
+}
+
 function exitUnitFailedToStart({ chosen, boxes, cause, booked }: { chosen: string; boxes: string[] | null; cause: unknown; booked: { restore: () => void } | null },
   { ssh: remote, endLock = endFleetLock, exit = process.exit }: StartPlaybookDeps): never {
   const failure = (cause as { status?: number });
+  if (failure.status === MOVED_ON_STATUS) return exitMovedOn(chosen, booked, { endLock, exit });
   if (failure.status === PLAY_RUNNING_EXIT_CODE || failure.status === PLAY_UNREADABLE_EXIT_CODE) {
     // A11-1094: a run of named boxes has a unit of its own, so it started nothing: what it took goes back, the other run's records with it.
     // A11-901: a fleet run's claim is now this run's in name, and the other play still walks boxes. It is left to expire.
@@ -2662,12 +2682,29 @@ function effectiveTarget(parsed: ReturnType<typeof parseArgs>, staged: Awaited<R
   };
 }
 
+/** A11-1154: whether the run puts a trial on or takes it off: `own-nvda.yml`, or `deploy.yml` of named boxes or of a trial. */
+export function isTrialRun(argv: string[], env: Record<string, string | undefined> = process.env): boolean {
+  if (env[OWN_TREE_ENV]) return false;
+  const chosen = flagValue(argv, "playbook") ?? "deploy.yml";
+  return chosen === "own-nvda.yml" || (chosen === "deploy.yml" && (flagValue(argv, "limit") !== undefined || flagValue(argv, "trial") !== undefined));
+}
+
+/** The commit this run is held to, when the control machine's decides it; a run from another commit's tree ends this process with its status. */
+async function planeCommitOrExit(argv: string[]): Promise<string | undefined> {
+  if (!isTrialRun(argv)) return undefined;
+  const at = await onPlaneCommit({ entry: "src/fleet-playbook.ts", args: argv, again: true }, planeDeps(ssh));
+  if (at.kind === "ran") process.exit(at.status);
+  return at.planeAt;
+}
+
 async function main() {
   // Throws before anything else if neither A11Y_CONTROL_HOST nor its installed file exist -- see #83, #285.
   CONTROL_PLANE = requireControlPlaneHost();
   requireControlPlaneKey(); // same, for A11Y_PVE_KEY -- see #85
   // A11-1072: before `parseArgs`, which fetches releases. It passes no gate, takes no lock and moves no checkout.
   if (process.argv.includes(RECORD_PUT_BACK_FLAG)) process.exit(await recordPutBack(process.argv.slice(2), ssh));
+  // A11-1154: before `parseArgs`, whose pins and protocol are read from this tree.
+  const planeAt = await planeCommitOrExit(process.argv.slice(2));
   const parsed = parseArgs();
   const { chosen, serialFlag, ref, allowEdgeDowngrade, apply, preflight, displayMode } = parsed;
   const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, parsed.limitFlag) : null;
@@ -2680,7 +2717,7 @@ async function main() {
   // #4446: AFTER the gates that ask least of the control plane, BEFORE anything is written to it. A dry run ends HERE.
   const patchGate = await enforcePatchGate({ chosen, limitFlag, apply, preflight });
   if (patchGate.dryRun) return;
-  const run: GatedRun = { chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved,
+  const run: GatedRun = { planeAt, chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved,
     wake, allowOffline: allowOfflineNames(process.argv.slice(2)), protocolCheck,
     waitMinutes: parsed.waitMinutes, lease: parsed.lease, ownNvda: parsed.ownNvda, ownNvdaFollows: parsed.ownNvdaFollows,
     followBudgetMs: patchGate.followBudgetMs, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null };
@@ -2702,7 +2739,7 @@ export type PreflightDeps = GateDeps & {
 export async function preflightBehindGates(run: GatedRun, {
   ssh: remote = ssh, exit = process.exit, checkRef = shippableRefOrExit, buildPin = enforceBuildPin, readFleet = readControlPlaneFleet, probe = probeWorker,
 }: Partial<PreflightDeps> = {}): Promise<void> {
-  checkRef(run.ref);
+  if (!run.planeAt) checkRef(run.ref); // a run held to the plane's commit is already on origin
   await buildPin(run.chosen);
   const boxes = bookedBoxes(run.chosen, run.limitFlag)!;
   const putOn = run.ownNvda?.present ?? false;
@@ -2723,6 +2760,8 @@ export interface GatedRun {
   waitMinutes?: number | null; lease?: string; ownNvda?: OwnNvdaRun | null; ownNvdaFollows?: boolean;
   /** A11-1163: the named boxes to wake before anything is written, the boxes a part is allowed without, and the protocol check that waits for the wake. */
   wake?: string[]; allowOffline?: string[]; protocolCheck?: () => Promise<void>;
+  /** A11-1154: the control machine's commit, which this run's tree is on: the checkout is not moved. */
+  planeAt?: string;
 }
 
 /** What `runBehindTheGates` reaches outside the process for, so a test can run it. The defaults are the real ones. */
@@ -2870,13 +2909,13 @@ async function startRun(run: GatedRun, held: Hold, { aim, records, startUnit, no
   /** Called the moment the unit is up, with no turn of the event loop between: from here on a signal leaves the play running. */
   started: (unit: string) => void;
 }): Promise<{ unit: string; startedAt: string }> {
-  const { chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, trial, ownNvda = null, ownNvdaFollows = false } = run;
+  const { chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, trial, ownNvda = null, ownNvdaFollows = false, planeAt } = run;
   const booked = held.boxes ? { restore: () => { records?.restore(); held.lease?.release(); } } : null;
   const started = await untilClear(async () => {
     await hearSignals();
     const startedAt = new Date(now()).toISOString();
     const unit = startUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: trial?.staged ?? null, ownNvda, unit: held.unit, boxes: held.boxes, booked,
-      displayMode, layerCommits, aim, startedAt, ownNvdaFollows, unlessRunning: held.deadline !== null });
+      displayMode, layerCommits, aim, startedAt, ownNvdaFollows, planeAt, unlessRunning: held.deadline !== null });
     if (unit !== null) {
       nowRunning(unit);
       return { unit, startedAt };
@@ -2936,7 +2975,11 @@ function shippableRefOrExit(ref: string): string {
 }
 
 /** The control plane, put on the commit this run is for and read back. False when the playbook is a bootstrap, which runs from here. */
-async function putPlaneOnRef({ chosen, ref, layerCommits }: GatedRun): Promise<boolean | Blocked> {
+async function putPlaneOnRef({ chosen, ref, layerCommits, planeAt }: GatedRun): Promise<boolean | Blocked> {
+  if (planeAt) {
+    await stayOnPlaneCommit({ chosen, planeAt, layerCommits });
+    return true;
+  }
   const expected = shippableRefOrExit(ref);
 
   process.stdout.write(`\n  control plane: ${CONTROL_PLANE}   playbook: ${chosen}\n`
@@ -2965,6 +3008,23 @@ async function putPlaneOnRef({ chosen, ref, layerCommits }: GatedRun): Promise<b
     return false;
   }
   return true;
+}
+
+/**
+ * A11-1154: the run's tree is on the plane's own commit, so nothing is moved. Moved on in a file a play reads, the run ends here with `MOVED_ON_STATUS`,
+ * and the exit gives back the lease and the claim; no record is written yet.
+ */
+export async function stayOnPlaneCommit({ chosen, planeAt, layerCommits }: { chosen: string; planeAt: string; layerCommits: Record<string, string> },
+  { deps = REAL_START_DEPS, exit = process.exit, buildPin = enforceBuildPin }: { deps?: Parameters<typeof moveControlPlane>[1]; exit?: (status: number) => never; buildPin?: (chosen: string) => Promise<void> } = {}): Promise<void> {
+  process.stdout.write(`\n  playbook: ${chosen}   commit: ${planeAt.slice(0, 12)}, the control machine's own\n\n`);
+  const step = moveControlPlane({ ref: "HEAD", expected: planeAt, layerCommits, stay: true }, deps);
+  if (step.action === "moved-on") {
+    // No file is named: the idle end reads this output, and a play's name in it is taken as the reason a put-back failed.
+    process.stderr.write(`  the control machine is now on ${step.head.slice(0, 12)}, where ${step.files.length} file(s) a play reads differ. Nothing was started.\n`);
+    exit(MOVED_ON_STATUS);
+  }
+  if (step.action === "kept") process.stdout.write(`  the control machine has moved to ${step.head.slice(0, 12)}, and no file a play reads differs\n`);
+  await buildPin(chosen);
 }
 
 /** How a finished run is recorded and ended: what was followed, what it was asked to do, and when it was started. */

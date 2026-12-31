@@ -9,6 +9,8 @@
  * another does, and one differs                             -> `differ`: the caller waits or refuses
  * ```
  *
+ * A run held to the control machine's own commit (`stay`, A11-1154) never moves it: `same` or `kept` as above, else `moved-on`.
+ *
  * A run has passed the step once it is named in `checkout-passed.json`: its play may not have started yet. It counts while its claim is open in the
  * fleet lock, or, for a play that claims nothing, for two minutes.
  */
@@ -72,15 +74,22 @@ const SCRIPT = [
   'const mine = open.includes(want.holder) ? { holder: want.holder } : { holder: want.holder, until: want.now + want.unclaimedMs };',
   'const pass = (action, head) => { if (action !== "installed") { fs.writeFileSync(want.passedFile + ".tmp", JSON.stringify([...passed, mine]));',
   '  fs.renameSync(want.passedFile + ".tmp", want.passedFile); } out({ action, head }); };',
+  // Only a layer that is a clone is moved by `command`. A published one is under `node_modules/` and a laid one has no history: neither changes here.
+  'const layersDiffer = () => want.layers.filter((layer) => fs.existsSync(`${want.checkout}/${layer.path}/.git`)',
+  '  && git(`${want.checkout}/${layer.path}`, "rev-parse", "HEAD") !== layer.sha).map((layer) => layer.path);',
+  'const changed = (from) => git(want.checkout, "diff", "--name-only", from, want.expected, "--", ...want.paths).split("\\n").filter(Boolean).concat(layersDiffer());',
+  'if (want.mode === "stay") {',
+  '  const at = git(want.checkout, "rev-parse", "HEAD");',
+  '  if (at === want.expected && layersDiffer().length === 0) pass("same", at);',
+  '  const files = changed(at);',
+  '  if (files.length === 0) pass("kept", at);',
+  '  out({ action: "moved-on", head: at, files }); }',
   'if (!busy) { shell(want.command); pass(want.mode === "install" ? "installed" : "moved", git(want.checkout, "rev-parse", "HEAD")); }',
   'if (want.mode === "install") out({ action: "differ", plays: plays.concat(others), files: ["node_modules, which lags pnpm-lock.yaml"] });',
   'const head = git(want.checkout, "rev-parse", "HEAD");',
-  // Only a layer that is a clone is moved by `command`. A published one is under `node_modules/` and a laid one has no history: neither changes here.
-  'const layersDiffer = want.layers.filter((layer) => fs.existsSync(`${want.checkout}/${layer.path}/.git`)',
-  '  && git(`${want.checkout}/${layer.path}`, "rev-parse", "HEAD") !== layer.sha).map((layer) => layer.path);',
-  'if (head === want.expected && layersDiffer.length === 0) pass("same", head);',
+  'if (head === want.expected && layersDiffer().length === 0) pass("same", head);',
   'git(want.checkout, "fetch", "--quiet", "--all");',
-  'const files = git(want.checkout, "diff", "--name-only", head, want.expected, "--", ...want.paths).split("\\n").filter(Boolean).concat(layersDiffer);',
+  'const files = changed(head);',
   'if (files.length === 0) pass("kept", head);',
   'out({ action: "differ", head, plays: plays.concat(others), files });',
 ].join(" ");
@@ -89,11 +98,13 @@ export type CheckoutAnswer =
   /** `head` is where the checkout is left: the asked commit, or for `kept` the one it was on. */
   | { action: "moved" | "same" | "kept" | "installed"; head: string }
   /** Nothing was moved or installed: these play, and these files would change under them. */
-  | { action: "differ"; head?: string; plays: string[]; files: string[] };
+  | { action: "differ"; head?: string; plays: string[]; files: string[] }
+  /** `stay` only: the checkout is on `head`, where these files differ from the commit the run is of. */
+  | { action: "moved-on"; head: string; files: string[] };
 
 export type CheckoutRequest = {
-  /** `move` runs `command` to put the checkout on `expected`; `install` runs it only when nothing else does. */
-  mode: "move" | "install";
+  /** `move` runs `command` to put the checkout on `expected`; `install` runs it only when nothing else does; `stay` runs nothing. */
+  mode: "move" | "install" | "stay";
   command: string; expected: string; holder: string; now: number;
   /** The separate layers' checkouts beside it, each with the commit it is to be on. */
   layers?: { path: string; sha: string }[];
@@ -114,6 +125,10 @@ export function parseCheckoutAnswer(text: string): CheckoutAnswer {
   } catch { /* said below */ }
   throw new Error(`the checkout step on the control machine did not answer: ${JSON.stringify(text.slice(-200))}`);
 }
+
+/** Ends the command with `MOVED_ON_STATUS` when the checkout differs from `commit` in a file a play reads: the guarded start's own reading (A11-1154). */
+export const stillOnCommitCheck = (commit: string, status: number): string =>
+  `git -C ${CONTROL_PLANE_CHECKOUT_PATH} diff --quiet HEAD ${commit} -- ${PLAY_READ_PATHS.join(" ")} || exit ${status}; `;
 
 export const differMessage = ({ plays, files }: { plays: string[]; files: string[] }): string =>
   `the checkout on the control machine is read by ${plays.join(", ")}, and moving it would change ${files.join(", ")} under it`;
