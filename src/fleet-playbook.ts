@@ -97,6 +97,7 @@ import { wakeNamed, type WakeDeps } from "./fleet-deploy-runs/wake-named.ts";
 import { handOverRelease, hearSignals, stopHandler } from "./fleet-deploy-runs/stop.ts";
 import { ownNvdaGates, type GateDeps } from "./own-nvda-trial/preflight.ts";
 import { parkedWords, type Parked } from "./fleet-parked.ts";
+import { anyToWake, doNotWakeLines, gateBoxes } from "./fleet-deploy-runs/gate-boxes.ts";
 import { inventoryName } from "./fleet-status.ts";
 import { bookOwnNvda, ownNvdaExtraVars, ownNvdaRun, takenOff, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
 import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
@@ -1746,15 +1747,20 @@ function readLeasedBoxes(fail: (message: string) => never): Record<string, strin
  * The refusal text for a HOLD with boxes still unnamed -- OFF and UNKNOWN in separate lists, because one is
  * a walk to a machine and the other is a better read.
  */
-function holdRefusal({ chosen, off, unknown, named }: { chosen: string; off: string[]; unknown: string[]; named: string[]; }): string {
+function holdRefusal({ chosen, off, unknown, named, parked }: { chosen: string; off: string[]; unknown: string[]; named: string[]; parked: Map<string, Parked>; }): string {
+  const held = [...off, ...unknown];
+  const advice = [
+    "  An OFF box is a walk only the chairman can make: after one `npm run fleet:wake -- <name>`, label the row",
+    "  `needs:chairman` and @-mention `@DanBeckDev` in the brief naming the box by inventory name (the label is read;",
+    "  a sentence is not). An UNKNOWN box needs a better read: `npm run fleet:link-view`.",
+  ];
   return [
     `REFUSING ${chosen}: fleet:status holds this write at layer 2 (#1313).`,
     `  off the network:  ${off.join(", ") || "none"}`,
     `  unknown:          ${unknown.join(", ") || "none"}`,
     ...(named.length ? [`  already named with --allow-offline: ${named.join(", ")}`] : []),
-    "  An OFF box is a walk only the chairman can make: after one `npm run fleet:wake -- <name>`, label the row",
-    "  `needs:chairman` and @-mention `@DanBeckDev` in the brief naming the box by inventory name (the label is read;",
-    "  a sentence is not). An UNKNOWN box needs a better read: `npm run fleet:link-view`.",
+    ...doNotWakeLines(held, parked),
+    ...(anyToWake(held, parked) ? advice : []),
     "  To proceed past them deliberately, name each one: --allow-offline=<name> (repeatable).",
   ].join("\n");
 }
@@ -1769,7 +1775,7 @@ function holdRefusal({ chosen, off, unknown, named }: { chosen: string; off: str
  *
  * PURE, the way `buildGate` is, so every case is driven without a fleet; `enforceLinkGate` is the call.
  */
-export function linkGate({ chosen, gate: read, allowOffline, limitFlag, leftAlone = [] }: {
+export function linkGate({ chosen, gate: read, allowOffline, limitFlag, leftAlone = [], parked }: {
         chosen: string; gate: {
             hold: boolean; off: string[]; unknown: string[];
             moved?: { name: string; movedTo: string; }[];
@@ -1777,8 +1783,10 @@ export function linkGate({ chosen, gate: read, allowOffline, limitFlag, leftAlon
         } | null;
         allowOffline: string[];
         limitFlag?: string;
-        /** A11-1134: parked boxes the run does not name: they hold nothing, and naming one with `--allow-offline` is still accepted. */
+        /** A11-1175: boxes that hold nothing here (not named by `--limit`, or about to be woken), and may still be named with `--allow-offline`. */
         leftAlone?: string[];
+        /** The inventory's parked boxes: a refusal tells nobody to wake one. */
+        parked?: Map<string, Parked>;
     }): { refusal: string | null; notice: string | null; } {
   if (!LINK_GATED.includes(chosen)) {
     return { refusal: allowOffline.length
@@ -1795,7 +1803,7 @@ export function linkGate({ chosen, gate: read, allowOffline, limitFlag, leftAlon
   const asleep = gate?.asleep ?? [];
   const strayed = strayRefusal(allowOffline, { held, moved, asleep, leftAlone });
   if (strayed) return { refusal: strayed, notice: null };
-  const refusal = unnamedRefusal({ chosen, gate, allowOffline, limitFlag });
+  const refusal = unnamedRefusal({ chosen, gate, allowOffline, limitFlag, parked });
   if (refusal) return { refusal, notice: null };
   if (!gate?.hold) return { refusal: null, notice: null };
   return { refusal: null, notice: `  proceeding past a layer-2 HOLD: ${held.join(", ")}, each named with `
@@ -1844,21 +1852,18 @@ function parkedTargetRefusal(boxes: string[], parked: Map<string, Parked>): stri
   return named.length ? `${named.join(", ")}: a parked box is not put on trial and takes no NVDA of ours` : null;
 }
 
-/** A11-1134: the parked boxes a deploy of named boxes leaves alone, with one line for each. A run over the whole fleet leaves none. */
-function parkedOutside(chosen: string, limitFlag: string | undefined, parked: Map<string, Parked>): { leftAlone: string[]; lines: string[] } {
-  const boxes = chosen === "deploy.yml" ? bookedBoxes(chosen, limitFlag) : null;
-  const leftAlone = boxes ? [...parked.keys()].filter((name) => !boxes.includes(name)) : [];
-  return { leftAlone, lines: leftAlone.map((name) => `${name} is left alone: ${parkedWords(parked.get(name)!)}`) };
-}
+/** A11-1134: one line for each parked box among those a run of named boxes leaves alone. */
+const parkedLeftAlone = (leftAlone: string[], parked: Map<string, Parked>): string[] =>
+  leftAlone.flatMap((name) => (parked.has(name) ? [`${name} is left alone: ${parkedWords(parked.get(name)!)}`] : []));
 
 /** Why the boxes `--allow-offline` does not name refuse the run: the held ones, and the asleep ones it would reach. Null when none does. */
-function unnamedRefusal({ chosen, gate, allowOffline, limitFlag }: Parameters<typeof linkGate>[0]): string | null {
+function unnamedRefusal({ chosen, gate, allowOffline, limitFlag, parked = new Map() }: Parameters<typeof linkGate>[0]): string | null {
   const unnamed = (names: string[]) => names.filter((name) => !allowOffline.includes(name));
   const off = gate?.hold ? unnamed(gate.off) : [];
   const unknown = gate?.hold ? unnamed(gate.unknown) : [];
   const touched = unnamed(gate?.asleep ?? []).filter((name) => limitTouches(name, limitFlag));
   const refusals = [
-    ...(off.length || unknown.length ? [holdRefusal({ chosen, off, unknown, named: allowOffline })] : []),
+    ...(off.length || unknown.length ? [holdRefusal({ chosen, off, unknown, named: allowOffline, parked })] : []),
     ...(touched.length ? [asleepRefusal(chosen, touched)] : []),
   ];
   return refusals.length ? refusals.join("\n") : null;
@@ -1955,13 +1960,13 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
   const ungated = gated ? null : ungatedAnswer({ chosen, argv, allowOffline, limitFlag, parked });
   if (ungated && (ungated.refusal || !named.length)) return { ...ungated, lines: [] };
   try {
-    const { linkLayer } = await status({ workers: () => fleet.workers, asleepRead });
+    const { asked, leftAlone } = gateBoxes(chosen, limitFlag, fleet.workers);
+    const { linkLayer } = await status({ workers: () => asked, asleepRead });
     const wake = boxesToWake(linkLayer.gate, named, parked);
     // own-nvda.yml gets no network hold of its own: the read is only for which of its boxes to wake.
     if (!gated) return { refusal: null, notice: null, lines: wakeLines(wake), ...wakeField(wake) };
-    const { leftAlone, lines } = parkedOutside(chosen, limitFlag, parked);
-    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag, leftAlone: [...leftAlone, ...wake] }),
-      lines: [...linkLayer.lines, ...lines, ...wakeLines(wake)], ...wakeField(wake), ...movedWorkers(linkLayer.gate, fleet.workers) };
+    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag, leftAlone: [...leftAlone, ...wake], parked }),
+      lines: [...linkLayer.lines, ...parkedLeftAlone(leftAlone, parked), ...wakeLines(wake)], ...wakeField(wake), ...movedWorkers(linkLayer.gate, fleet.workers) };
   } catch (error) {
     return couldNotAsk(error, "the layer-2 gate could not be read");
   }
