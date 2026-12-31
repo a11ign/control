@@ -231,9 +231,11 @@ test("a silent trial box that another job holds is not asked for", async () => {
   t.done();
 });
 
-test("an all-at-once count whose box did not wake is not asked for a second time", async () => {
-  const t = fleet({ dead: ["w3"] });
-  t.submit({ kind: "count", count: 2 }, { allAtOnce: true, passes: 2 });
+test("an all-at-once count given one box of two, both free to be had, is not asked a second time", async () => {
+  const t = fleet();
+  const choose = t.deps.boxes.choose.bind(t.deps.boxes);
+  t.deps.boxes.choose = async (request, claimed, everyBox) => choose(request, new Set([...claimed, "w3"]), everyBox);
+  t.submitTwoPasses({ kind: "count", count: 2 }, { allAtOnce: true });
   await t.drain();
   assert.deepEqual(t.asked, [{ kind: "count", count: 2 }]);
   t.done();
