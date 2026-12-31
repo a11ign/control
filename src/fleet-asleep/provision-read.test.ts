@@ -59,7 +59,7 @@ function provision({ ledger, withModule = true, check = false, ledgerIsFolder = 
   writeFileSync(join(dir, "ansible/ansible.cfg"), "[defaults]\nlocalhost_warning = False\n");
   const result = spawnSync("ansible-playbook", ["-i", "inventory.json", ...(check ? ["--check"] : []), "play.yml"], {
     cwd: join(dir, "ansible"), encoding: "utf8",
-    env: { ...process.env, ANSIBLE_CONFIG: join(dir, "ansible/ansible.cfg"), ANSIBLE_NOCOLOR: "1" },
+    env: { ...process.env, ANSIBLE_CONFIG: join(dir, "ansible/ansible.cfg"), ANSIBLE_NOCOLOR: "1", ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_REMOTE_TMP: join(dir, ".ansible/tmp") },
   });
   const out = `${result.stdout}${result.stderr}`;
   const said = (box: string) => new RegExp(`"msg": "${box} wake-armed, (.*)"`).exec(out)?.[1] ?? assert.fail(out);
