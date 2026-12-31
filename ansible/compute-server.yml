@@ -45,9 +45,22 @@
       changed_when: "'existing rule' not in allowed.stdout"
 
     - name: Everything else is refused
-      ansible.builtin.command: ufw --force enable
-      register: enabled
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - ufw default deny incoming
+        - ufw --force enable
       changed_when: false
+
+    - name: Read the firewall back
+      ansible.builtin.command: ufw status verbose
+      register: firewall
+      changed_when: false
+
+    - name: The firewall is on, and refuses what is not named above
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in firewall.stdout"
+          - "'deny (incoming)' in firewall.stdout"
 
     # A browser opens many files and watches; Ubuntu's defaults are for one person's desktop.
     - name: Room for many browsers at once
