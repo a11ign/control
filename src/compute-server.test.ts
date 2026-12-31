@@ -28,7 +28,7 @@ test("the playbook names the compute group alone, and the boxes' inventory has n
 test("every download is checked against a sha256 the playbook holds", () => {
   const [play] = plays as [Play];
   const downloads = play.tasks.flatMap((task) => task["ansible.builtin.get_url"] ?? []);
-  assert.equal(downloads.length, 3, "K3s, its installer and Kueue");
+  assert.equal(downloads.length, 4, "K3s, its installer, Kueue and Node");
   for (const { url, checksum } of downloads) {
     const name = /^sha256:\{\{ (\w+) \}\}$/.exec(checksum ?? "")?.[1];
     assert.ok(name, `${url} has no checksum`);

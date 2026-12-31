@@ -1,0 +1,7 @@
+The playbook gives the compute server what a pass of Foresay needs: the packages, Node from a download checked against a sha256, the repository, the copies' image where it is absent, and `foresay-loop`. That command runs the development loop with containers for its copies and the saved pages served from the server's own address; it refuses any user but `foresay`. The tests run the command against a stand-in for the loop. The saved pages are third parties' and are copied by hand: the playbook does not bring them.
+
+Acceptance:
+
+```bash
+node --test src/compute-server.test.ts src/compute-server-loop.test.ts
+```
