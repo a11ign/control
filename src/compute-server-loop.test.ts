@@ -46,7 +46,7 @@ test("a pass is given its containers, their image, the address of its pages and 
   assert.equal(status, 7);
   assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/repo")));
   for (const line of [
-    "words=out --full why", "FORESAY_COPY_IN=pod", `FORESAY_COPY_IMAGE=${play.vars["copy_image"]}`, `FROZEN_BIND=${ADDRESS}`, "KUBECTL=k3s kubectl", `KUBECONFIG=${home}/.kube/config`,
+    "words=out --full why", "FORESAY_COPY_IN=pod", "FORESAY_COPY_QUEUE=default", `FORESAY_COPY_IMAGE=${play.vars["copy_image"]}`, `FROZEN_BIND=${ADDRESS}`, "KUBECTL=k3s kubectl", `KUBECONFIG=${home}/.kube/config`,
     "XDG_RUNTIME_DIR=/run/user/1500", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1500/bus", `PATH=${play.vars["node_folder"]}/node-${play.vars["node_version"]}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin`,
   ]) assert.ok(said.includes(line), line);
 });

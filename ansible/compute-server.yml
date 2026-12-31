@@ -247,6 +247,23 @@
     - name: What another computer may ask of Foresay here
       ansible.builtin.copy: {src: compute/files/foresay-gate.py, dest: /usr/local/bin/foresay-gate, mode: "0755"}
 
+    # Passes read side by side share one server of the saved pages. Its installation takes the ports from the server of a pass, so it holds the passes' own lock and is left for a later play while one reads.
+    - name: The saved pages are served to every pass
+      ansible.builtin.command:
+        cmd: >-
+          flock -n -E 75 /home/foresay/.local/share/a11ign/dev-loop-reading.lock
+          sh /home/foresay/repo/middleware/agreement/frozen_pages.sh service-install {{ ansible_facts['default_ipv4']['address'] }} 18100
+        creates: /home/foresay/.config/systemd/user/announcement-emulator-frozen-pages.service
+      become_user: foresay
+      environment: {HOME: /home/foresay, XDG_RUNTIME_DIR: /run/user/1500, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1500/bus"}
+      register: page_server
+      changed_when: page_server.rc == 0
+      failed_when: page_server.rc not in [0, 75]
+
+    - name: A pass is being read, so the pages' server is for a later play
+      ansible.builtin.debug: {msg: "Run this playbook again while no pass is read: until then passes are read one after the other."}
+      when: page_server.rc | default(0) == 75
+
     - name: Where foresay's keys are
       ansible.builtin.file: {path: /home/foresay/.ssh, state: directory, owner: foresay, group: foresay, mode: "0700"}
 
