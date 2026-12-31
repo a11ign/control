@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parse } from "yaml";
+import { parse, parseAllDocuments } from "yaml";
 
 const ANSIBLE = resolve(import.meta.dirname, "../ansible");
 const read = (file: string) => parse(readFileSync(resolve(ANSIBLE, file), "utf8"));
@@ -100,4 +100,42 @@ test("the cluster's key is for root alone, and nothing of K3s's serves the netwo
   const settings = settingsPutAt("/etc/rancher/k3s/config.yaml");
   assert.equal(settings["write-kubeconfig-mode"], "0600");
   assert.deepEqual(settings.disable, ["traefik", "servicelb"]);
+});
+
+/** The objects of a file the play gives the cluster. */
+const objects = (file: string) => parseAllDocuments(readFileSync(resolve(ANSIBLE, "compute/files", file), "utf8")).map((document) => document.toJS());
+
+test("the two shares are equal, lend to each other, and add up to what the containers may have of the 128 GB server", () => {
+  const queues = objects("queues.yaml").filter((each) => each.kind === "ClusterQueue");
+  assert.deepEqual(queues.map((queue) => queue.metadata.name), ["foresay", "tests"]);
+  for (const { spec } of queues) {
+    assert.equal(spec.cohortName, "compute");
+    assert.equal(spec.preemption, undefined, "nothing that runs is ended to give a share back");
+    const [{ flavors: [{ resources }] }] = spec.resourceGroups;
+    assert.deepEqual(resources, [{ name: "cpu", nominalQuota: 15 }, { name: "memory", nominalQuota: "55Gi" }]);
+  }
+});
+
+test("a job that names no queue is put in its namespace's own", () => {
+  const queues = objects("queues.yaml").filter((each) => each.kind === "LocalQueue");
+  assert.deepEqual(queues.map(({ metadata, spec }) => [metadata.namespace, metadata.name, spec.clusterQueue]), [["foresay", "default", "foresay"], ["tests", "default", "tests"]]);
+});
+
+test("the policy holds jobs to the user and the home the play makes", () => {
+  const [play] = plays as [Play];
+  const user = play.tasks.map((task) => (task as Record<string, unknown>)["ansible.builtin.user"] as { uid: number; home: string } | undefined).find(Boolean);
+  assert.ok(user);
+  const policy = objects("foresay-access.yaml").find((each) => each.kind === "ValidatingAdmissionPolicy");
+  const rules = policy.spec.validations.map((each: { expression: string }) => each.expression).join("\n");
+  assert.ok(rules.includes(`runAsUser.orValue(0) == ${user.uid} `), rules);
+  assert.ok(rules.includes(`v.hostPath.path == '${user.home}'`), rules);
+});
+
+test("foresay may start, see and end jobs in its own namespace, and nothing more", () => {
+  const access = objects("foresay-access.yaml");
+  assert.deepEqual(access.filter((each) => /Role$/.test(each.kind)).map((role) => [role.kind, role.metadata.namespace, role.rules]), [["Role", "foresay", [
+    { apiGroups: ["batch"], resources: ["jobs"], verbs: ["create", "get", "list", "watch", "delete"] },
+    { apiGroups: [""], resources: ["pods", "pods/log"], verbs: ["get", "list", "watch"] },
+  ]]]);
+  assert.deepEqual(access.filter((each) => /Binding$/.test(each.kind)).map((binding) => [binding.kind, binding.roleRef?.name ?? binding.spec.validationActions]), [["RoleBinding", "driver"], ["ValidatingAdmissionPolicyBinding", ["Deny"]]]);
 });
