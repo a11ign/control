@@ -3,6 +3,7 @@ import { formatDuration } from "./duration.ts";
 import { askedBoxes, captureCount, isFactsJob, isTerminal } from "./types.ts";
 import { idlingLine, idlingOf } from "./idle.ts";
 import type { Idling } from "./idle.ts";
+import type { LeftOut } from "./cannot-use.ts";
 import { CHANNELS } from "./self-agreement.ts";
 import { UNPLACED } from "./plan.ts";
 import { hadBoxes, unplaced } from "./partial-start.ts";
@@ -24,6 +25,9 @@ export type QueueView = {
   place: number | null; of: number; estimatedStart: string | null; estimateReason: string | null; waitingOn: string[];
   /** The boxes a named job cannot have now, by name. */
   heldBoxes?: string[];
+  /** Why each box is left out, when no box is known to come free (A11-1166); `leftOutUnread` says why that cannot be told. */
+  leftOut?: LeftOut[];
+  leftOutUnread?: string;
 };
 
 export type JobView = {
@@ -206,6 +210,8 @@ export function queueLines(queue: QueueView | null): string[] {
   return [
     `place: ${queue.place ?? "?"} of ${queue.of}`,
     `estimated start: ${start}`,
+    ...(queue.leftOut ?? []).map(({ box, reason }) => `  ${box} is left out: ${reason}`),
+    ...(queue.leftOutUnread ? [`  why each box is left out cannot be told: ${queue.leftOutUnread}`] : []),
     ...(queue.waitingOn.length ? [`waiting on: ${queue.waitingOn.join(", ")}`] : []),
   ];
 }

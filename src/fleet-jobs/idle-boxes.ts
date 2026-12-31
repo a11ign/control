@@ -50,16 +50,19 @@ function unfitReason({ name, parked }: Box, { drifting, trials }: IdleFleet): st
 }
 
 /**
- * Whether the service would give this job the box. No job is given a parked one, and a facts job is not held to the manifest. A trial job is held to its
- * release instead: its named boxes are its own, and a count or `ready` takes only a box the trial records say carries that code.
+ * Why the service would not give this job the box, or null when it would. No job is given a parked one, and a facts job is not held to the manifest. A
+ * trial job is held to its release instead: its named boxes are its own, and a count or `ready` takes only a box the trial records say carries that code.
  */
-export function wouldBeGiven(request: JobRequest, box: IdleFleet["boxes"][number], inputs: IdleFleet): boolean {
-  if (box.parked) return false;
-  if (isFactsJob(request)) return true;
+export function notGivenReason(request: JobRequest, box: Box, inputs: IdleFleet): string | null {
+  if (box.parked) return parkedWords(box.parked);
+  if (isFactsJob(request)) return null;
   const { trial, boxes } = request;
-  if (trial) return boxes.kind === "named" || inputs.trials.some((record) => record.box === box.name && record.code === trial.code);
-  return unfitReason(box, inputs) === null;
+  if (!trial) return unfitReason(box, inputs);
+  const carries = boxes.kind === "named" || inputs.trials.some((record) => record.box === box.name && record.code === trial.code);
+  return carries ? null : `no trial record puts ${trial.package}@${trial.version} on it`;
 }
+
+export const wouldBeGiven = (request: JobRequest, box: Box, inputs: IdleFleet): boolean => notGivenReason(request, box, inputs) === null;
 
 /** The first in the queue that could have the box: a waiting job, or a scheduled `maintain`, which a box out of capture is nothing to. */
 function firstInLine(box: Box, inputs: IdleInputs): Waiter | undefined {

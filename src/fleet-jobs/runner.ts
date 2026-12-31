@@ -16,7 +16,7 @@ import { idleFleetOf } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
 import type { BoxResolver, Choose, Chosen, DroppedBox } from "./boxes.ts";
 import type { DriftFields, DriftReader } from "./drift.ts";
-import { trialBoxRefusal } from "./trial.ts";
+import { NVDA_FIELD, WORKER_CODE_FIELD, trialBoxRefusal } from "./trial.ts";
 import type { Trial } from "./trial.ts";
 import { workerTrialsOf } from "../fleet-trials.ts";
 import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
@@ -183,7 +183,7 @@ const holdsItBack = ({ boxes }: JobRequest, held: string[]): boolean =>
   boxes.kind === "named" ? boxes.names.some((name) => held.includes(name)) : held.length > 0;
 
 /** The boxes others have (`held`), all the job may not be given (`unusable`), and what a refusal adds about trials. */
-type Pool = { held: string[]; unusable: Set<string>; trialNotes: string };
+type Pool = { held: string[]; unusable: Set<string>; onTrial: Record<string, string>; trialNotes: string };
 
 /** Why a job that named its boxes cannot have them: one is on a trial, or differs from the manifest. */
 function namedUnfit({ boxes }: JobRequest, onTrial: Record<string, string>, drifting: Record<string, string>): string | null {
@@ -194,6 +194,27 @@ function namedUnfit({ boxes }: JobRequest, onTrial: Record<string, string>, drif
   const drifted = why(drifting);
   return drifted ? `${drifted}: a box that differs from the manifest is out of capture` : null;
 }
+
+/**
+ * Whether a job that takes its boxes together, and names none, was given fewer than one for each of its passes. A `ready` job given no box at all is
+ * short too, whatever its passes: its boxes may be asleep. So is a count of two or more passes. A trial job given none keeps the reason its boxes were
+ * refused for.
+ */
+const shortOfPasses = (request: JobRequest, choice: Choose): boolean => {
+  if (startsOnAny(request) || request.boxes.kind === "named" || isFactsJob(request)) return false;
+  if ("refusal" in choice) return (request.boxes.kind === "ready" || request.passes > 1) && !request.trial;
+  return passesRefusal(choice.chosen.boxes.length + choice.chosen.dropped.length, request.passes) !== null;
+};
+
+/** Whether a short job may wake boxes: a `ready` one, unless its proof is about the boxes that are on (`--each-box`, `--idle-before`). */
+const wakesForPasses = ({ boxes, eachBox, idleBefore }: JobRequest): boolean => boxes.kind === "ready" && !eachBox && idleBefore === undefined;
+
+/** Whether a sleeping box may qualify for a trial once it answers: the drift record holds nothing against it that a trial does not allow. */
+const mayQualify = (fields: string[] = []): boolean => fields.every((field) => field === WORKER_CODE_FIELD || field === NVDA_FIELD);
+
+/** Why a job short of boxes did not start, for its log and for the reason it fails with. */
+const shortWords = (choice: Choose, passes: number): string =>
+  "refusal" in choice ? choice.refusal : `${choice.chosen.boxes.length} of the ${passes} boxes its passes need could be had`;
 
 /** Short of ready boxes, a job waits for the held ones. A count short only because a chosen box did not wake runs on the rest. */
 const shortOfReadyBoxes = ({ boxes: asked }: JobRequest, { boxes, dropped, short }: Chosen): boolean =>
@@ -503,11 +524,72 @@ export class Runner {
     const choice = await this.whileRenewing(() => this.chooseBoxes(asking, unusable));
     if (choice === null) return this.whenNoBoxChosen(request, true, "");
     this.passedOver.delete(request.id);
+    if (shortOfPasses(request, choice)) return this.whenShortOfPasses(request, pool, choice);
     if ("refusal" in choice) return this.whenChoiceRefused(request, asking.boxes, pool, choice.refusal);
-    if (!flexible && shortOfReadyBoxes(request, choice.chosen) && this.waitsForHeld(request, held, choice.chosen)) return this.whenNoBoxChosen(request, true, "");
+    // A count with a box for each pass waits for the held boxes it could use before it runs short.
+    if (!flexible && shortOfReadyBoxes(request, choice.chosen) && this.usableBy(request.id, held).length) return this.whenNoBoxChosen(request, true, "");
     const { boxes, dropped, short } = choice.chosen;
     if (flexible && short) await this.passOver(request, [...unusable, ...[...boxes, ...dropped].map((b) => b.name)]);
     return this.takeChosen(request, choice.chosen);
+  }
+
+  /**
+   * A job that must have its boxes together, short of one for each pass (A11-1166). It fails only when the boxes it could ever use are fewer than its
+   * passes. Otherwise a `ready` job asks again for as many boxes as passes, which wakes sleeping ones, and a job still short stays queued and takes
+   * nothing: with no time limit while a box it could use is held, reserved or on a trial.
+   */
+  private async whenShortOfPasses(request: JobRequest, pool: Pool, choice: Choose): Promise<Start | { wait: true } | { fail: string }> {
+    let ever: string[];
+    try { ever = await this.everUsable(request, choice); } catch (error) {
+      this.d.log(`${request.id}: the fleet could not be read, so the job stays queued: ${(error as Error).message}`);
+      return this.whenNoBoxChosen(request, true, "");
+    }
+    const never = passesRefusal(ever.length, request.passes);
+    if (never) return { fail: never };
+    const enough = wakesForPasses(request) ? await this.wokenForPasses(request, pool, ever) : null;
+    if (enough) return this.takeChosen(request, enough);
+    const reason = `${shortWords(choice, request.passes)}${pool.trialNotes}`;
+    const comesBack = ever.some((box) => pool.held.includes(box) || box in pool.onTrial);
+    return comesBack ? this.whenNoBoxChosen(request, true, reason) : this.waitAtMost(request, reason);
+  }
+
+  /** Every box this job could be given in time: the unparked ones, and for a trial job those that carry its release or were just chosen for it. */
+  private async everUsable(request: JobRequest, choice: Choose): Promise<string[]> {
+    const unparked = (await this.inventory()).filter((box) => !box.parked).map((box) => box.name);
+    if (!request.trial) return unparked;
+    const read = workerTrialsOf(this.d.trials());
+    if ("unreadable" in read) throw new Error(read.unreadable);
+    const carrying = read.records.filter((record) => record.code === request.trial!.code).map((record) => record.box);
+    const chosen = "chosen" in choice ? [...choice.chosen.boxes, ...choice.chosen.dropped].map((box) => box.name) : [];
+    return unparked.filter((name) => carrying.includes(name) || chosen.includes(name));
+  }
+
+  /**
+   * One box for each pass, sleeping ones woken to make them up, or null when that many cannot be had. None is woken when the boxes of `ever` it may be
+   * given now are too few for that to help.
+   */
+  private async wokenForPasses(request: JobRequest, pool: Pool, ever: string[]): Promise<Chosen | null> {
+    const unusable = new Set(pool.unusable);
+    for (const name of await this.sleepingOfTrial(request, pool, ever)) unusable.delete(name);
+    if (ever.filter((name) => !unusable.has(name)).length < request.passes) return null;
+    const counted: JobRequest = { ...request, boxes: { kind: "count", count: request.passes } };
+    const choice = await this.whileRenewing(() => this.chooseBoxes(counted, unusable));
+    if (choice === null || "refusal" in choice) return null;
+    // A box that did not wake does not count: both passes of a page would share one of the others.
+    return choice.chosen.boxes.length >= request.passes ? choice.chosen : null;
+  }
+
+  /**
+   * A trial job's pool is judged by `/health`, which a sleeping box does not answer. These carry its release by record and are silent, so they may be
+   * woken, and are judged once awake (`trialJudgement`).
+   */
+  private async sleepingOfTrial({ trial }: JobRequest, { held, unusable }: Pool, ever: string[]): Promise<string[]> {
+    if (!trial) return [];
+    const fields = this.d.driftFields();
+    const names = ever.filter((name) => unusable.has(name) && !held.includes(name) && mayQualify(fields[name]));
+    const { found } = await this.d.boxes.locate(names);
+    const silent = await Promise.all(found.map(async (box) => (await this.read(box)) === null ? [box.name] : []));
+    return silent.flat();
   }
 
   /** What a queued job may be chosen from, or why it is not chosen for at all: parked, on trial, drifting, or a record that cannot be read. */
@@ -527,7 +609,7 @@ export class Runner {
     const unfit = namedUnfit(request, onTrial, drifting);
     if (unfit) return { fail: unfit };
     const trialNotes = Object.entries(onTrial).map(([box, why]) => `; ${box} is ${why}`).join("");
-    return { held, unusable: new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial]), trialNotes };
+    return { held, unusable: new Set([...held, ...Object.keys(drifting), ...Object.keys(onTrial), ...notTrial]), onTrial, trialNotes };
   }
 
   /** No box could be chosen. A job that starts on any of its boxes leaves out the named ones that did not wake, or says which a count cannot use. */
@@ -593,15 +675,6 @@ export class Runner {
     }
     this.passedOver.set(request.id, new Set(inventory.filter((box) => !box.parked && !except.includes(box.name)).map((box) => box.name)));
     await this.refreshPlaces();
-  }
-
-  /**
-   * Whether a job short of boxes, that must have them together, waits for the `held` ones: for one it could use. With too few boxes for its passes it
-   * cannot start short, so it waits for any, since one that is on a trial or drifting under a deploy comes back.
-   */
-  private waitsForHeld(request: JobRequest, held: string[], { boxes, dropped }: Chosen): boolean {
-    if (this.usableBy(request.id, held).length) return true;
-    return held.length > 0 && passesRefusal(boxes.length + dropped.length, request.passes) !== null;
   }
 
   /** Of `boxes`, those the job's place does not say it cannot use. */
@@ -672,6 +745,11 @@ export class Runner {
     const id = request.id;
     if (somethingHeld) { this.noBoxSince.delete(id); return { wait: true }; }
     if (request.boxes.kind === "named" || request.trial) return { fail: reason };
+    return this.waitAtMost(request, reason);
+  }
+
+  /** The job stays queued, and fails with `reason` once it has waited `noBoxWaitMs` this way (A11-766). */
+  private waitAtMost({ id }: JobRequest, reason: string): { wait: true } | { fail: string } {
     const since = this.noBoxSince.get(id) ?? this.d.now();
     this.noBoxSince.set(id, since);
     if (this.d.now() - since > this.d.noBoxWaitMs) { this.noBoxSince.delete(id); return { fail: `no box could be had for ${formatDuration(this.d.noBoxWaitMs)}: ${reason}` }; }

@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { driftRecordOf } from "./fleet-drift.ts";
 import { ownNvdaCommand, type OwnNvdaDeps } from "./fleet-own-nvda.ts";
 import { boxRunFlags } from "./fleet-playbook.ts";
 import { ownNvdaExtraVars, type OwnNvdaPin } from "./fleet-deploy-runs/own-nvda.ts";
@@ -45,6 +46,23 @@ type Given = {
   verdict?: Verdict | null; records?: object[] | string; leases?: Lease[];
 };
 
+/** What the control machine answers a drift re-take with: its clock, then a record read after it with every box on the manifest. */
+const retakenRecord = (now: string): string => `${now}\n${JSON.stringify(driftRecordOf({ drift: { failed: false, expected: null, unreadable: null, differences: [], lines: [] },
+  probes: [], previous: null, freeze: null, now: new Date(now) }))}`;
+
+/** The drift re-take, answered by the test: its command starts a unit, which must never be asked of this host. Null for any other command. */
+function answerRetake(command: string, asked: string[]): string | null {
+  if (!command.includes("a11y-fleet-drift.service")) return null;
+  asked.push("retake");
+  return retakenRecord(new Date(Date.now() + 1000).toISOString());
+}
+
+function runShell(command: string): string {
+  const ran = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+  if (ran.status !== 0) throw new Error(ran.stderr);
+  return ran.stdout;
+}
+
 /** A control machine in a directory, the command over it, and everything it asked. */
 async function observed(args: string[], given: Given = {}) {
   const root = mkdtempSync(join(tmpdir(), "fleet-own-nvda-"));
@@ -79,9 +97,7 @@ async function observed(args: string[], given: Given = {}) {
         asked.push(lease[1] ? "release-after-play" : lease[2]!);
         return JSON.stringify(given.lease ?? { taken: true, takenAt: 1 });
       }
-      const ran = spawnSync("sh", ["-c", here(command)], { encoding: "utf8" });
-      if (ran.status !== 0) throw new Error(ran.stderr);
-      return ran.stdout;
+      return answerRetake(command, asked) ?? runShell(here(command));
     },
     send: (local, path) => {
       copyFileSync(local, here(path));
@@ -289,7 +305,7 @@ test("A11-1134: a put-back asks both gates, deploys the manifest's worker, takes
   const deploy = ["--playbook=deploy.yml", "--limit=a11y-worker-7", "--allow-protocol-change", "--allow-offline=a11y-worker-2", lease, "--own-nvda-follows"];
   const own = ["--playbook=own-nvda.yml", ...BOXES, "--off", lease];
   assert.deepEqual(run.plays, [[...deploy, "--preflight"], [...own, "--preflight"], deploy, [...own, "--wait=10"]]);
-  assert.deepEqual(run.asked, ["take", "release"]);
+  assert.deepEqual(run.asked, ["take", "release", "retake"], "A11-1166: the drift is read again once the boxes are let go");
   assert.equal(run.ticket, false);
 });
 
@@ -298,9 +314,10 @@ test("A11-1134: a put-back that fails part-way keeps the folder and says to run 
     const run = await observed(PUT_BACK, { held: MINE, statuses: [...statuses] });
     assert.deepEqual([run.status, run.plays.length, run.ticket], [1, ran, true], run.said);
     assert.match(run.said, /the boxes are NOT all back \(exit 1\)\. Run this again: pnpm run fleet:own-nvda -- --put-back/);
+    assert.deepEqual(run.asked, ["take", "release", "retake"]);
   }
   const refused = await observed(PUT_BACK, { held: MINE, statuses: [0, 2] });
-  assert.deepEqual([refused.status, refused.plays.length, refused.ticket], [2, 2, true]);
+  assert.deepEqual([refused.status, refused.plays.length, refused.ticket, refused.asked], [2, 2, true, ["take", "release"]]);
 });
 
 const record = (owner: string, ownNvda?: string) => ({ box: "a11y-worker-9", owner, release: "manifest", code: "manifest", core: "manifest", startedAt: "2026-12-29T00:00:00Z", ...(ownNvda ? { ownNvda } : {}) });

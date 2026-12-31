@@ -19,6 +19,8 @@ function stand({ next = END as object, ran = { status: 0, output: STARTED } as R
   const calls: string[][] = [];
   const deploys: string[][] = [];
   const lines: string[] = [];
+  /** Each drift re-read, with the calls to the control machine that came before it. */
+  const retaken: { boxes: string[]; after: number }[] = [];
   const deps = {
     call: (args: string[]) => {
       calls.push(args);
@@ -27,8 +29,9 @@ function stand({ next = END as object, ran = { status: 0, output: STARTED } as R
     },
     pnpm: async (args: string[]) => { deploys.push(args); return ran; },
     log: (line: string) => { lines.push(line); },
+    retake: (boxes: string[]) => { retaken.push({ boxes, after: calls.length }); },
   };
-  return { calls, deploys, lines, deps };
+  return { calls, deploys, lines, retaken, deps };
 }
 
 test("one booked box: the documented put-back for that box alone, never --trial, then the report", async () => {
@@ -36,6 +39,22 @@ test("one booked box: the documented put-back for that box alone, never --trial,
   assert.equal(await endIdle(s.deps), 0);
   assert.deepEqual(s.deploys, [["run", "fleet:deploy", "--", "--limit=a11y-worker-10", "--lease=fleet-trial-end:a11y-worker-10:ta-1", "--allow-protocol-change"]]);
   assert.deepEqual(s.calls, [["trial-end-next"], ["trial-end-done", "a11y-worker-10", "ok"]]);
+});
+
+test("A11-1166: the box's drift is read again once the report has let it go, whether the put-back worked or failed", async () => {
+  for (const ran of [{ status: 0, output: STARTED }, { status: 4, output: `${STARTED}fatal: x\nPLAY RECAP\n` }]) {
+    const s = stand({ ran });
+    await endIdle(s.deps);
+    assert.deepEqual(s.retaken, [{ boxes: ["a11y-worker-10"], after: 2 }]);
+  }
+});
+
+test("A11-1166: nothing is read again when the play may still run, was not started, or the report was refused", async () => {
+  for (const given of [{ ran: { status: null, output: STARTED } }, { ran: { status: 1, output: "Not deploying." } }, { down: ["trial-end-done"] }]) {
+    const s = stand(given);
+    await endIdle(s.deps);
+    assert.deepEqual(s.retaken, [], JSON.stringify(given));
+  }
 });
 
 test("nothing to end runs nothing, and an unread fleet says why", async () => {

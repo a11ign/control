@@ -16,6 +16,6 @@ Environment=NODE_COMPILE_CACHE=%h/.cache/node-compile-cache
 Environment=GH_CONFIG_DIR=%h/.local/state/a11ign/fleet-trial-ends-gh
 # How this host reaches the control machine, as the `fleet` command's follow unit reads it.
 EnvironmentFile=-%h/.config/a11ign/fleet.env
-# Over the program's own limit for its deploy (45 min), with its calls to the control machine.
-TimeoutStartSec=55min
+# Over the program's own limit for its deploy (45 min), with its calls to the control machine and its two drift re-reads of 10 min at most (A11-1166).
+TimeoutStartSec=75min
 ExecStart=%h/.local/bin/node %h/.atomaut/fleet-cli/src/fleet-trial-waits/end-idle.ts

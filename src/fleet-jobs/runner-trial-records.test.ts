@@ -58,7 +58,8 @@ test("A11-983: a job that fails for want of a box says which are on trial", asyn
   let clock = Date.parse("2026-12-24T11:25:00Z");
   const t = harness({ trials: () => ({ records: BOXES.map(({ name }) => ({ ...RECORD, box: name })) }), now: () => clock, noBoxWaitMs: 1000 });
   try {
-    const id = t.submit({ kind: "ready" });
+    // A count job: a `ready` one waits for a box on a trial with no limit (A11-1166, `ready-short-of-passes.test.ts`).
+    const id = t.submit({ kind: "count", count: 1 });
     await t.drain();
     assert.equal(t.store.readState(id), null);
     clock += 2000;

@@ -10,6 +10,7 @@ import { holderOf, ledgerClaims } from "./claims.ts";
 import { staticResolver } from "./fake-fleet.ts";
 import { remote } from "./remote.ts";
 import { flush, harness, heldCaptures } from "./runner.fixture.ts";
+import { NO_BOX_WAIT_MS } from "./runner.ts";
 import type { RunnerDeps } from "./runner.ts";
 import type { BoxResolver } from "./boxes.ts";
 import type { TrialRecord, TrialsRead } from "../fleet-trials.ts";
@@ -335,11 +336,17 @@ test("an unreadable ledger has no places to refresh", () => {
   t.done();
 });
 
-test("with nothing held, a job that has too few boxes for its passes fails as it did", async () => {
+test("A11-1166: with nothing held, a job that has too few boxes for its passes waits for the one on a trial, past the limit", async () => {
   const t = rig(["w2", "w3", "w4"], ["w4"]);
   const id = t.submit(count(3), { allAtOnce: true, passes: 3 });
   await t.step();
-  assert.equal(t.stateOf(id)?.state, "failed");
+  assert.equal(t.stateOf(id), null, "queued");
+  t.world.at += NO_BOX_WAIT_MS + 1;
+  await t.step();
+  assert.equal(t.stateOf(id), null);
+  t.world.trials = [];
+  await t.later();
+  assert.equal(t.stateOf(id)?.state, "running");
   t.done();
 });
 

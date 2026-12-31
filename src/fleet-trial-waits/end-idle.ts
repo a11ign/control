@@ -11,11 +11,15 @@
  * `fleet:deploy` refuses every write while any box of the fleet is off the network, and a write to a box the idle power-off switched off (`asleep`). A put-back
  * changes one box, so each OTHER box it is held on is named with `--allow-offline`, and the box itself is woken first. A play that may still be running is reported to nobody: its
  * lease lapses by itself, and the pass after that reads the box's trial record.
+ *
+ * The box is booked until `trial-end-done` is accepted, so the drift record the deploy re-takes skips it. It is taken again after that (A11-1166).
  */
 import { spawn, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { sshToControlPlane } from "../control-plane-fleet.ts";
+import { retakeDriftRecordFor } from "../fleet-drift-refresh.ts";
 import { controlPlaneTransport, loadFleetEnv } from "../fleet-jobs/route.ts";
 import { playUnitName, startedMessage } from "../fleet-play-unit.ts";
 import type { EndNextAnswer, EndOutcome } from "./commands.ts";
@@ -37,6 +41,8 @@ export type EndIdleDeps = {
   /** `pnpm <args>` in this checkout, stopped after `timeoutMs`. */
   pnpm: (args: string[], timeoutMs: number) => Promise<Ran>;
   log: (line: string) => void;
+  /** Reads the drift of these boxes again, once nothing books them. */
+  retake: (boxes: string[]) => void;
   now?: () => number;
 };
 
@@ -131,7 +137,9 @@ export async function endIdle(deps: EndIdleDeps): Promise<number> {
   const outcome = outcomeOf(done);
   const reason = outcome === "ok" ? "" : reasonOf(done);
   deps.log(`${box}: ${outcome}${reason && `: ${reason}`}`);
-  return report(box, outcome, reason, deps) ? 0 : 1;
+  if (!report(box, outcome, reason, deps)) return 1;
+  if (outcome !== "not-started") deps.retake([box]);
+  return 0;
 }
 
 function callControlPlane(args: string[]): string {
@@ -156,5 +164,6 @@ export function pnpmHere(args: string[], timeoutMs: number): Promise<Ran> {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   loadFleetEnv();
-  process.exitCode = await endIdle({ call: callControlPlane, pnpm: pnpmHere, log: (line) => process.stdout.write(`${line}\n`) });
+  const retake = (boxes: string[]): void => retakeDriftRecordFor(boxes, sshToControlPlane);
+  process.exitCode = await endIdle({ call: callControlPlane, pnpm: pnpmHere, retake, log: (line) => process.stdout.write(`${line}\n`) });
 }

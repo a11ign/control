@@ -52,7 +52,7 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-figures\/push\.ts$/,
     why: "The figures sender (A11-1061), on the agents host: it asks the control machine the two read-only commands `figures` and `errors` over the `fleet` command's own route, and posts the answers to the monitoring store. It starts no play and installs nothing anywhere. The test below reads its sources." },
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-trial-waits\/end-idle\.ts$/,
-    why: "Ends an idle trial (A11-1092), on the agents host: it runs `pnpm run fleet:deploy -- --limit=<one box>`, never `--trial`, the ordinary way back to the manifest, for the one box the control machine booked. It CHANGES that box, to what deploy-pins.json names, and upgrades nothing past it. The test below reads its source." },
+    why: "Ends an idle trial (A11-1092), on the agents host: it runs `pnpm run fleet:deploy -- --limit=<one box>`, never `--trial`, the ordinary way back to the manifest, for the one box the control machine booked. After its report it starts the read-only drift check over ssh (`a11y-fleet-drift.service`, A11-1166). It CHANGES that box, to what deploy-pins.json names, and upgrades nothing past it. The test below reads its source." },
   { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
     why: "The install server (A11-827): it serves four files over HTTP to a box that asks, answering GET and HEAD only. It starts nothing on any box." },
   { command: /^\/usr\/bin\/systemd-run --unit=a11y-job-corpus-snapshot /,
