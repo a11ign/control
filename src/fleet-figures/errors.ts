@@ -13,7 +13,7 @@ import { isFactsJob, isTerminal } from "../fleet-jobs/types.ts";
 import type { CaptureEntry } from "../fleet-jobs/types.ts";
 import { JOB_ID } from "../fleet-jobs/store.ts";
 
-/** `process`, `processMb` and `BrowserExit`'s two are optional because the control machine and the sender can be on different commits. */
+/** `process`, `processMb` and `BrowserExit`'s are optional because the control machine and the sender can be on different commits. */
 export type ErrorLine = { id: string; at: number; box: string; kind: string; job: string; reader: LineReader; process?: string; processMb?: number } & BrowserExit;
 
 /** A job's next capture is sent within this of the one before, so memory seen low in between still belongs to the job. */
