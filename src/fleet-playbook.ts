@@ -1681,7 +1681,7 @@ async function stageTrialOrExit(asked: TrialAsked, limitFlag: string | undefined
   if (fleet.refusal) fail(`could not learn which boxes are in the inventory (${fleet.refusal}). Could not ask is not may proceed.`);
   // ONE READING of the fleet, `fleet:status`'s own (A11-732): ready is what it says, read once at the start of the deploy.
   const probes = await Promise.all(fleet.workers.map((worker) => probeWorker(worker)));
-  const targets = unleasedTrialTargets({ limitFlag, parked: parkedOf(fleet.workers), probes: probes.map((probe) => ({ name: probe.name, state: stateOf(probe) })), leasedNow: () => readLeasedBoxes(fail), ownNvdaNow: () => readOthersOwnNvda(asked.owner, fail) });
+  const targets = unleasedTrialTargets({ limitFlag, parked: parkedByBox(fleet.workers), probes: probes.map((probe) => ({ name: probe.name, state: stateOf(probe) })), leasedNow: () => readLeasedBoxes(fail), ownNvdaNow: () => readOthersOwnNvda(asked.owner, fail) });
   if ("refusal" in targets) return fail(targets.refusal);
   if (targets.warning) process.stdout.write(`  ${targets.warning}\n`);
   if (limitFlag === undefined) {
