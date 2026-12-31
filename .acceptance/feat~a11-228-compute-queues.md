@@ -1,4 +1,4 @@
-The compute server has two queues with equal shares that lend to each other, and a login `foresay` that may start, see and end jobs in one namespace, held by a policy to its own user, home and image. The tests read the settings; they do not run the policy or the queues, which only a cluster can. The playbook does on each run: it asks for a job that would be root with the whole disk, as foresay, and fails where the server would take it.
+The compute server has two queues with equal shares that lend to each other, and a login `foresay` that may start, see and end jobs in one namespace, held by a policy to its own user, home and image. The tests run the policy's own expressions, put into JavaScript, against 22 jobs, of which one is taken; the queues' settings are read and not run, which only a cluster can. The playbook asks the server itself for the same 22 jobs on each run, as foresay, and fails where one that asks for too much is taken.
 
 Acceptance:
 

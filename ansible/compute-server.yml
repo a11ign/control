@@ -165,7 +165,7 @@
         src: "compute/files/{{ item }}"
         dest: "{{ downloads }}/{{ item }}"
         mode: "0644"
-      loop: [queues.yaml, foresay-access.yaml, refused-job.yaml]
+      loop: [queues.yaml, foresay-access.yaml]
       register: cluster_files
 
     # Tried again for a while: Kueue's own check of what is applied can lag behind its deployment.
@@ -221,11 +221,15 @@
       changed_when: false
       failed_when: may.stdout != item.says
 
-    - name: A job that would be root is refused by the policy
-      ansible.builtin.command: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config create --dry-run=server -f {{ downloads }}/refused-job.yaml"
-      register: refused
+    - name: The server takes a copy of Foresay, and refuses every job that asks for more
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config create --dry-run=server -f -"
+        stdin: "{{ item.job | to_json }}"
+      loop: "{{ lookup('file', 'compute/files/foresay-attempts.yaml') | from_yaml }}"
+      loop_control: {label: "{{ item.name }}"}
+      register: attempt
       changed_when: false
-      failed_when: "refused.rc == 0 or 'foresay-copies' not in refused.stderr"
+      failed_when: "(attempt.rc != 0) if item.taken | default(false) else (attempt.rc == 0 or \"'foresay-copies'\" not in attempt.stderr)"
 
     # The one setting a wrong file name or a changed default would lose without a word, so it is read back from the running kubelet.
     - name: Read the kubelet's settings back
