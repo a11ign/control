@@ -63,6 +63,12 @@ export type OwnNvdaDeps = BuildDeps & {
   planeProduction: () => OwnNvdaPin | null;
 };
 
+/** The pin a file's text holds, or null when it is none. */
+export const pinIn = (text: string): OwnNvdaPin | null => {
+  const pin = parseOwnNvdaPin(text);
+  return "refusal" in pin ? null : pin;
+};
+
 /** A file of this machine, written to `path` on the control machine over the same route every command takes. */
 function sendToControlPlane(local: string, path: string): void {
   const { file, args } = controlPlaneInvocation(`cat > '${path}'`);
@@ -108,10 +114,7 @@ const REAL_DEPS: OwnNvdaDeps = {
   askRelease,
   leases: liveLeases,
   production: () => (ownNvdaRun({ owner: "", off: false, pinPath: undefined }) as OwnNvdaRun).pin,
-  planeProduction: () => {
-    const pin = parseOwnNvdaPin(sshToControlPlane(`cat ${CONTROL_PLANE_CHECKOUT_PATH}/ansible/files/own-nvda.json`, { capture: true, ownGroup: true }));
-    return "refusal" in pin ? null : pin;
-  },
+  planeProduction: () => pinIn(sshToControlPlane(`cat ${CONTROL_PLANE_CHECKOUT_PATH}/ansible/files/own-nvda.json`, { capture: true, ownGroup: true })),
 };
 
 /** What refuses the command before anything is leased. */

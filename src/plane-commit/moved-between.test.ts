@@ -9,8 +9,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ownNvdaCommand, type OwnNvdaDeps } from "../fleet-own-nvda.ts";
-import { parseOwnNvdaPin, type OwnNvdaPin } from "../fleet-deploy-runs/own-nvda.ts";
+import { ownNvdaCommand, pinIn, type OwnNvdaDeps } from "../fleet-own-nvda.ts";
+import type { OwnNvdaPin } from "../fleet-deploy-runs/own-nvda.ts";
 import { planeSandbox, type PlaneSandbox } from "./plane.fixture.ts";
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -60,8 +60,7 @@ async function command(plane: PlaneSandbox, args: string[], { afterFirstPlay, pl
     production: () => pinOf("51"),
     planeProduction: () => {
       if (planeProductionFails) throw new Error("ssh: no route");
-      const pin = parseOwnNvdaPin(readFileSync(join(plane.checkout, PIN_FILE), "utf8"));
-      return "refusal" in pin ? null : pin;
+      return pinIn(readFileSync(join(plane.checkout, PIN_FILE), "utf8"));
     },
     askRelease: () => ({ accepted: true, found: "a", needed: "a" }),
     leases: () => [],
@@ -126,6 +125,10 @@ test("A11-1154: a merge between the plays of a put-on: the second play runs the 
     assert.ok(second.args.includes("--own-nvda-dir=/var/lib/a11y/own-nvda"), second.args.join(" "));
     assert.match(run.said, /another production build of our NVDA: the one this run checked \(run 51\)/);
   }));
+
+test("A11-1154: a pin file that is no pin reads as none", () => {
+  assert.deepEqual([pinIn(JSON.stringify(pinOf("51"))), pinIn("{}"), pinIn("not json")], [pinOf("51"), null, null]);
+});
 
 test("A11-1154: a control machine that cannot be asked for its pin does not stop a trial after its first play", () =>
   inPlane({ [PIN_FILE]: JSON.stringify(pinOf("51")) }, async (plane) => {

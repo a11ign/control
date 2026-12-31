@@ -5,12 +5,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { controlMachine, type ControlMachine } from "../fleet-deploy-runs/control.fixture.ts";
 import { sandboxGitEnv } from "../git-safe-env.ts";
+import { installedLayersRead, manifestOf } from "../layer-checkouts.ts";
+import { readDeployPins } from "../layer-pins.ts";
 import { isTrialRun, preflightBehindGates, stayOnPlaneCommit, type GatedRun } from "../fleet-playbook.ts";
-import { playEnv } from "../fleet-upgrade.ts";
+import { playEnv, runThroughWrapper } from "../fleet-upgrade.ts";
 
 test("A11-1154: a trial put on or taken off asks which commit: own-nvda.yml, and deploy.yml of named boxes or of a trial", () => {
   assert.ok(isTrialRun(["--playbook=own-nvda.yml"]));
@@ -20,10 +23,16 @@ test("A11-1154: a trial put on or taken off asks which commit: own-nvda.yml, and
   assert.ok(!isTrialRun(["--playbook=provision-role.yml", "--limit=a11y-worker-6"]));
 });
 
-test("A11-1154: fleet:patch's plays stay on this tree, its deploy of named boxes included", () => {
+test("A11-1154: fleet:patch's plays stay on this tree, its deploy of named boxes included", async () => {
   const step = ["--playbook=deploy.yml", "--limit=a11y-worker-6"];
   assert.equal(isTrialRun(step, playEnv({})), false);
   assert.equal(isTrialRun(step, {}), true);
+  const folder = mkdtempSync(join(tmpdir(), "upgrade-play-"));
+  try {
+    writeFileSync(join(folder, "play.cjs"), "process.stdout.write(`own tree ${process.env.A11Y_OWN_TREE}\\n`);");
+    const played = await runThroughWrapper({ playbook: "deploy.yml", args: [] }, join(folder, "play.cjs"));
+    assert.deepEqual(played, { status: 0, output: "own tree 1\n" });
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
 /** The control machine's checkout as a repository, with a commit that changes a playbook. */
@@ -68,27 +77,44 @@ test("A11-1154: on the run's commit the unit is started", () => onMachine(async 
 const STAY = { chosen: "deploy.yml", planeAt: "1".repeat(40), layerCommits: {} };
 class Exited extends Error { status: number; constructor(status: number) { super("exit"); this.status = status; } }
 
+const MANIFEST = manifestOf(readDeployPins());
+/** The reading of a control machine whose installed layers are the declared ones. */
+const IN_STEP = Object.entries(MANIFEST.layers).map(([name, layer]) => `${name} ${layer.version} ${layer.version}`).join("\n");
+
 /** `lagging` makes the installed layers read as none; the step answers `answer`. Every command sent is kept. */
 function plane(answer: object, { lagging = false } = {}) {
   const sent: string[] = [];
   const refused: string[] = [];
   const ssh = (command: string) => {
     sent.push(command);
+    if (command === installedLayersRead(MANIFEST)) return lagging ? "" : IN_STEP;
     return command.includes("checkout-step.lock") ? JSON.stringify(answer) : "";
   };
   const deps = { ssh, declaredCore: () => "1".repeat(40), say: () => {}, refuse: (why: string): never => { refused.push(why); throw new Exited(1); } };
   const exit = (status: number): never => { throw new Exited(status); };
   const modes = () => sent.filter((command) => command.includes("checkout-step.lock"))
     .map((command) => (JSON.parse(Buffer.from(command.split(" ").at(-1)!, "base64").toString()) as { mode: string }).mode);
-  return { sent, refused, modes, run: () => stayOnPlaneCommit(STAY, { deps: lagging ? deps : { ...deps, ssh }, exit, buildPin: async () => {} }) };
+  return { refused, modes, run: () => stayOnPlaneCommit(STAY, { deps, exit, buildPin: async () => {} }) };
 }
 
 const statusOf = async (run: Promise<unknown>): Promise<number> => run.then(() => 0, (error: unknown) => (error as Exited).status);
 
 test("A11-1154: a checkout that moved on in a file a play reads ends the run with 72, having moved nothing", async () => {
-  const moved = plane({ action: "moved-on", head: "2".repeat(40), files: ["deploy-pins.json"] });
-  assert.equal(await statusOf(moved.run()), 72, moved.refused.join());
-  assert.deepEqual([moved.refused, moved.modes().filter((mode) => mode === "move")], [[], []]);
+  // Layers that differ because the checkout moved on are not a lag to refuse: the run is started again.
+  for (const lagging of [false, true]) {
+    const moved = plane({ action: "moved-on", head: "2".repeat(40), files: ["deploy-pins.json"] }, { lagging });
+    assert.equal(await statusOf(moved.run()), 72, moved.refused.join());
+    assert.deepEqual([moved.refused, moved.modes()], [[], ["stay"]]);
+  }
+});
+
+test("A11-1154: on its commit the run goes on without moving anything, and layers that lag there are still refused", async () => {
+  const same = plane({ action: "same", head: STAY.planeAt });
+  assert.equal(await statusOf(same.run()), 0, same.refused.join());
+  assert.deepEqual(same.modes(), ["stay"]);
+  const lagging = plane({ action: "same", head: STAY.planeAt }, { lagging: true });
+  assert.equal(await statusOf(lagging.run()), 1);
+  assert.match(lagging.refused.join(), /the read of .* returned no line for it/);
 });
 
 test("A11-1154: a preflight of a held run does not ask whether this tree's ref is on origin", async () => {

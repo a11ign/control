@@ -42,6 +42,7 @@ test("A11-1154: a branch that was never pushed and holds no commit of its own ru
   assert.deepEqual(plane.runs().map((run) => [run.version, run.planeAt, run.args]), [["A", plane.first, [...DEPLOY, `--plane-at=${plane.first}`]]]);
   assert.equal(plane.runs()[0]!.tree, plane.worker, "on the same commit the copy runs it, and no worktree is made");
   assert.match(plane.said(), new RegExp(`control ${plane.first.slice(0, 12)}, the commit the control machine is on`));
+  assert.doesNotMatch(plane.said(), /WARNING/, "a commit of main is run without one");
 }));
 
 test("A11-1154: --ref=main with an old local main runs the control machine's commit", () => inPlane(async (plane) => {
@@ -164,12 +165,44 @@ test("A11-1154: the worktree's program is started by its real path, also where t
   assert.ok(ran.entry.startsWith(ran.tree), `${ran.entry} is not under ${ran.tree}`);
 }));
 
+test("A11-1154: a tree that is no git checkout takes the usual route", () => inPlane(async (plane) => {
+  const bare = join(plane.root, "bare");
+  mkdirSync(bare);
+  assert.deepEqual(await plane.on(DEPLOY, { deps: { root: bare } }), { kind: "here", args: DEPLOY });
+}));
+
+test("A11-1154: a new file under ansible/ counts also where git is set to hide untracked files", () => inPlane(async (plane) => {
+  plane.git(plane.worker, "config", "status.showUntrackedFiles", "no");
+  plane.write("ansible/new.yml", "new\n");
+  assert.deepEqual(await plane.on(DEPLOY), { kind: "ran", status: 2 });
+}));
+
+test("A11-1154: a copy without packages has them installed for the worktree", () => inPlane(async (plane) => {
+  rmSync(join(plane.worker, "node_modules"), { recursive: true });
+  const installed: string[] = [];
+  const merged = plane.merge("B");
+  await plane.on(DEPLOY, { deps: { install: (_tree, _git, commit) => { installed.push(commit); } } });
+  assert.deepEqual(installed, [merged]);
+}));
+
+test("A11-1154: a signal heard while the control machine is asked starts no play", () => inPlane(async (plane) => {
+  const remote: typeof plane.deps.remote = (command, options) => {
+    process.emit("SIGINT", "SIGINT");
+    return plane.deps.remote(command, options);
+  };
+  assert.deepEqual(await plane.on(DEPLOY, { deps: { remote } }), { kind: "ran", status: 130 });
+  assert.deepEqual(plane.runs(), []);
+}));
+
 test("A11-1154: a signal is passed to the play, and the worktree is removed", () => inPlane(async (plane) => {
   plane.merge("B");
   const up = join(plane.root, "up");
   plane.env.STAND_IN_WAITS = up;
   const running = plane.on(DEPLOY);
-  while (!existsSync(up) || readFileSync(up, "utf8") === "") await new Promise((done) => setTimeout(done, 50));
+  for (let look = 0; !existsSync(up) || readFileSync(up, "utf8") === ""; look += 1) {
+    assert.ok(look < 400, `the play never started: ${plane.said()}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
   process.emit("SIGTERM", "SIGTERM");
   assert.deepEqual(await running, { kind: "ran", status: 143 });
   assert.equal(plane.worktrees(), 1);

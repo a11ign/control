@@ -166,9 +166,9 @@ async function closingRead(boxes: string[] | null, deps: UpgradeDeps): Promise<n
 export const playEnv = (env: Record<string, string | undefined>): Record<string, string | undefined> => ({ ...env, [OWN_TREE_ENV]: "1" });
 
 /** One play through `fleet-playbook.ts`, its stdout shown as it arrives and kept for the recap. */
-function runThroughWrapper({ playbook, args }: UpgradeStep): Promise<StepResult> {
+export function runThroughWrapper({ playbook, args }: UpgradeStep, wrapper: string = FLEET_PLAYBOOK): Promise<StepResult> {
   return new Promise((resolveStep) => {
-    const child = spawn(process.execPath, [FLEET_PLAYBOOK, `--playbook=${playbook}`, ...args], { stdio: ["inherit", "pipe", "inherit"], env: playEnv(process.env) });
+    const child = spawn(process.execPath, [wrapper, `--playbook=${playbook}`, ...args], { stdio: ["inherit", "pipe", "inherit"], env: playEnv(process.env) });
     let output = "";
     child.stdout.on("data", (chunk: Buffer) => {
       process.stdout.write(chunk);

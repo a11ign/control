@@ -127,8 +127,8 @@ export function parseCheckoutAnswer(text: string): CheckoutAnswer {
 }
 
 /** Ends the command with `MOVED_ON_STATUS` when the checkout differs from `commit` in a file a play reads: the guarded start's own reading (A11-1154). */
-export const stillOnCommitCheck = (commit: string, status: number, paths: string[] = PLAY_READ_PATHS): string =>
-  `git -C ${CONTROL_PLANE_CHECKOUT_PATH} diff --quiet HEAD ${commit} -- ${paths.join(" ")} || exit ${status}; `;
+export const stillOnCommitCheck = (commit: string, status: number): string =>
+  `git -C ${CONTROL_PLANE_CHECKOUT_PATH} diff --quiet HEAD ${commit} -- ${PLAY_READ_PATHS.join(" ")} || exit ${status}; `;
 
 export const differMessage = ({ plays, files }: { plays: string[]; files: string[] }): string =>
   `the checkout on the control machine is read by ${plays.join(", ")}, and moving it would change ${files.join(", ")} under it`;

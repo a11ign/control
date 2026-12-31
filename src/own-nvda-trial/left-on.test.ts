@@ -35,6 +35,12 @@ test("A11-1154: records that cannot be read are said to be, with what this put-b
   assert.match(leftOnMessage(stopped({ play: "deploy.yml" }), () => "not json"), /could not be read \(.*is not JSON.*putting the released worker back and taking our NVDA off\./);
 });
 
+test("A11-1154: the records are captured from the control machine, not printed", () => {
+  const asked: unknown[] = [];
+  leftOnMessage(stopped(), (_command, options) => { asked.push(options); return "[]"; });
+  assert.deepEqual(asked, [{ capture: true }]);
+});
+
 test("A11-1154: while a play may still run the command is for once it has ended", () => {
   assert.match(leftOnMessage(stopped({ playLeft: true }), holding([])), /A play may still be on the boxes\. Once it has ended, finish with: pnpm run/);
 });
