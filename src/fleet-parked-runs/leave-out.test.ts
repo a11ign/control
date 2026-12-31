@@ -203,3 +203,25 @@ test("A11-1180: the build pin judges the inventory's boxes that are in the run, 
     else process.env.A11Y_WORKERS = before;
   }
 });
+
+test("A11-1180: a moved box that is left out is not handed to the identity check, and one in the run is", async () => {
+  const answer = await linkGateFor({ chosen: "provision-role.yml", argv: ["--allow-offline=a11y-worker-6"], ansibleCfgText: "inventory = /etc/a11ign/inventory.yml\n",
+    groupVarsText: "a11y_port: 8765\n", readInventories: () => [{ path: "/etc/a11ign/inventory.yml", text: inventory }],
+    status: async () => ({ linkLayer: { lines: [], gate: { hold: false, off: [], unknown: [], moved: [5, 6].map((n) => ({ name: NAME(n), movedTo: "192.0.2.99" })) } } }) });
+  assert.equal(answer.refusal, null);
+  assert.deepEqual(answer.moved?.map(({ name }) => name), [NAME(5)]);
+});
+
+test("A11-1180: with nothing to leave out the build pin reads what it did before, and an inventory that cannot be read is said", async () => {
+  const refused = () => ({ workers: [], refusal: "no inventory" });
+  assert.throws(() => buildPinFleet([NAME(2)], refused), /could not be listed: no inventory/);
+  await assert.rejects(readAfterUpgrade(null, { readFleet: refused }), /no inventory/);
+  const before = process.env.A11Y_WORKERS;
+  process.env.A11Y_WORKERS = "http://192.0.2.9:8765";
+  try {
+    assert.deepEqual(buildPinFleet([], refused).map(({ url }) => url), ["http://192.0.2.9:8765"]);
+  } finally {
+    if (before === undefined) delete process.env.A11Y_WORKERS;
+    else process.env.A11Y_WORKERS = before;
+  }
+});
