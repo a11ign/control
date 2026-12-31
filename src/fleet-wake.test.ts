@@ -3,10 +3,11 @@
 // the box simply never wakes, which is indistinguishable from a firmware setting being off.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   HEALTH_TIMEOUT_MS, WAKE_DEADLINE_MS, PROOF_WINDOW_MS, DEFAULT_PROOF_PATH, magicPacket, wakeProofDelta, probeWorker, wakeFleet,
@@ -14,7 +15,10 @@ import {
   keepWokenBoxes, WAKE_LOCK_OPERATION,
 } from "./fleet-wake.ts";
 import { FLEET_LOCK_PATH, LOCK_GRACE_MS, takeFleetLock, readFleetLock } from "./fleet-lock.ts";
-import { autoOffDecision } from "./fleet-auto-off.ts";
+import { autoOffDecision, renewalFooter } from "./fleet-auto-off.ts";
+import { wakeArguments, wakeOnControlPlane, type ForwardDeps } from "./fleet-wake.ts";
+import { linkGate } from "./fleet-playbook.ts";
+import { LINK, linkLayerReport } from "./fleet-status.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "./control-plane-checkout.ts";
 
 test("a magic packet is 6 x 0xFF then the MAC sixteen times", () => {
@@ -715,4 +719,72 @@ test("A11-834 a repeat that fails to send is said and not counted, and the wait 
   assert.equal(r.packets, 2);
   assert.match(lines.join("\n"), /repeat magic packet was not sent: ENETUNREACH/);
   await assert.rejects(wakeFleet(workers("w1"), { ...timedWorld([1]).options, request: fakeHealth({ "192.0.2.1": [SILENT] }).request }), /ENETUNREACH/);
+});
+
+/** The words after each `run fleet:wake` in a printed message, as a shell would hand them on. */
+const advised = (text: string): string[][] =>
+  [...text.matchAll(/run fleet:wake ([^\n`]*)/g)].map(([, words]) => words!.replaceAll("<name>", "a11y-worker-2").split("&&")[0]!.trim().split(" "));
+
+test("A11-1163: every printed fleet:wake advice goes through the parser and comes out as box names", () => {
+  const gate = { hold: true, off: ["a11y-worker-3"], unknown: [], asleep: ["a11y-worker-2"] };
+  const messages = {
+    "the hold and the asleep refusal": linkGate({ chosen: "deploy.yml", gate, allowOffline: [] }).refusal!,
+    "fleet:status": linkLayerReport([{ name: "a11y-worker-3", link: { verdict: LINK.OFF, detail: "no answer" } }]).lines.join("\n"),
+    "the auto-off footer": renewalFooter([{ worker: { name: "a11y-worker-2" }, proof: { standing: "lapsed", provenAt: 0 } }]),
+  };
+  for (const [where, text] of Object.entries(messages)) {
+    const commands = advised(text);
+    assert.ok(commands.length > 0, `${where} advises fleet:wake: ${text}`);
+    for (const words of commands) {
+      const names = wakeArguments(words);
+      assert.ok(names.length > 0 && names.every((name) => /^a11y-worker-[0-9]+$/.test(name)), `${where}: ${words.join(" ")}`);
+    }
+  }
+});
+
+test("A11-1163: only one leading -- is dropped, and a flag is still a flag", () => {
+  assert.deepEqual(wakeArguments(["--", "a11y-worker-2"]), ["a11y-worker-2"]);
+  assert.deepEqual(wakeArguments(["a11y-worker-2", "--"]), ["a11y-worker-2", "--"]);
+  assert.deepEqual(wakeArguments(["--", "--", "--all"]), ["--", "--all"]);
+});
+
+function forwarded(status: number | null, over: ForwardDeps = {}, names = ["a11y-worker-2"]) {
+  const ran: string[][] = [];
+  const said: string[] = [];
+  const answer = wakeOnControlPlane(names, { onPlane: () => false, invocation: (command) => ({ file: "ssh", args: [command] }),
+    run: (file, args) => { ran.push([file, ...args]); return status; }, say: (line) => said.push(line), ...over });
+  return { answer, ran, said: said.join("") };
+}
+
+test("A11-1163: with no inventory the same command runs on the control plane, and its exit status is the answer", () => {
+  for (const status of [0, 1, 2]) {
+    const { answer, ran, said } = forwarded(status);
+    assert.equal(answer, status);
+    assert.match(ran[0]![1]!, /^cd \/root\/control && \/usr\/bin\/node --import \S+ src\/fleet-wake\.ts a11y-worker-2$/);
+    assert.match(said, /needs the control plane/);
+  }
+});
+
+test("A11-1163: where the control plane cannot be reached, it exits 2 and says where to run it", () => {
+  const unreachable = [forwarded(255), forwarded(null), forwarded(0, { invocation: () => { throw new Error("A11Y_PVE_KEY is required"); } })];
+  for (const { answer, said } of unreachable) {
+    assert.equal(answer, 2);
+    assert.match(said, /needs the control plane, .*cannot be reached from here .*Run it there, in \/root\/control/);
+  }
+});
+
+test("A11-1163: on the control plane itself nothing is forwarded, and a name that is not one never reaches its shell", () => {
+  assert.deepEqual([forwarded(0, { onPlane: () => true }).answer, forwarded(0, { onPlane: () => true }).ran], [null, []]);
+  const hostile = forwarded(0, {}, ["x;reboot"]);
+  assert.deepEqual([hostile.answer, hostile.ran], [2, []]);
+});
+
+const HERE_HAS_INVENTORY = existsSync("/etc/a11ign/inventory.yml") || existsSync(new URL("../ansible/inventory.yml", import.meta.url));
+
+test("A11-1163: `fleet:wake -- <box>`, as a process with no inventory, is taken and says it needs the control plane", { skip: HERE_HAS_INVENTORY }, () => {
+  const done = spawnSync(process.execPath, [fileURLToPath(new URL("./fleet-wake.ts", import.meta.url)), "--", "a11y-worker-2"],
+    { encoding: "utf8", env: { ...process.env, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: "" } });
+  assert.equal(done.status, 2, done.stderr);
+  assert.doesNotMatch(done.stderr, /unknown flag/);
+  assert.match(done.stderr, /needs the control plane/);
 });

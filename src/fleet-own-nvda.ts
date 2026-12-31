@@ -19,7 +19,7 @@
  * ORDER: what the command line shows, the lease, the build on the control machine with its fingerprint, both plays' gates (`--preflight`), and only then a
  * play that changes a box.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +27,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { flagValue } from "./worker-fleet-carried.ts";
 import { parseTrialSpec } from "./fleet-jobs/trial.ts";
 import { ownNvdaRun, type OwnNvdaPin, type OwnNvdaRun } from "./fleet-deploy-runs/own-nvda.ts";
+import { STOP_STATUS, handOverRelease, hearSignals, onStopSignal, type StopSignal } from "./fleet-deploy-runs/stop.ts";
+import { playUnitName } from "./fleet-play-unit.ts";
 import { deployLeaseId, deployLeaseTtlMs, releaseDeployLease, takeOverSsh } from "./fleet-leases/deploy-lease.ts";
 import { controlPlaneInvocation, sshToControlPlane } from "./control-plane-fleet.ts";
 import { call as callJobService, controlPlaneTransport } from "./fleet-jobs/cli.ts";
@@ -46,8 +48,8 @@ const SECOND_PLAY_WAIT_MINUTES = 10;
 const SEND_TIMEOUT_MS = 10 * 60_000;
 
 export type OwnNvdaDeps = BuildDeps & {
-  /** `fleet-playbook.ts` with these arguments; its exit status. */
-  play: (args: string[]) => number;
+  /** `fleet-playbook.ts` with these arguments; its exit status. `stopped` is aborted with the signal's name, which the play is to be passed. */
+  play: (args: string[], stopped: AbortSignal) => Promise<number>;
   say: (line: string) => void;
   askRelease: (version: string, lines: string[]) => Verdict | null;
   leases: () => Lease[];
@@ -75,10 +77,24 @@ function liveLeases(): Lease[] {
   return (JSON.parse(reply.stdout) as { leases: Lease[] }).leases;
 }
 
+/** Without blocking, so that a signal to this command reaches the play it waits for. A play that died of a signal has no status: it reads as ssh's failure does. */
+export function playDispatcher(dispatcher: string, args: string[], stopped: AbortSignal): Promise<number> {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [dispatcher, ...args], { stdio: "inherit" });
+    const pass = () => { child.kill(stopped.reason as StopSignal); };
+    stopped.addEventListener("abort", pass, { once: true });
+    const ended = (status: number | null) => {
+      stopped.removeEventListener("abort", pass);
+      done(status ?? 255);
+    };
+    child.on("error", () => ended(null));
+    child.on("close", ended);
+  });
+}
+
 const REAL_DEPS: OwnNvdaDeps = {
-  // A play stopped by a signal has no status, and may still be running: it reads as ssh's failure does.
-  play: (args) => spawnSync(process.execPath, [DISPATCHER, ...args], { stdio: "inherit" }).status ?? 255,
-  remote: (command: string, options?: { timeoutMs?: number }) => sshToControlPlane(command, { capture: true, ...options }),
+  play: (args, stopped) => playDispatcher(DISPATCHER, args, stopped),
+  remote: (command: string, options?: { timeoutMs?: number }) => sshToControlPlane(command, { capture: true, ownGroup: true, ...options }),
   say: (line) => process.stderr.write(line),
   send: sendToControlPlane,
   gh,
@@ -150,16 +166,24 @@ function readyBuild(args: string[], { scratch, lease }: { scratch: string; lease
   }
 }
 
+/** How a run plays: one that has been stopped starts no other play. */
+type Play = (args: string[]) => Promise<number>;
+
+const playUnlessStopped = (stopped: AbortSignal, { play }: OwnNvdaDeps): Play => async (args) => {
+  await hearSignals();
+  return stopped.aborted ? STOP_STATUS[stopped.reason as StopSignal] : play(args, stopped);
+};
+
 /** Both plays' gates, before either changes a box. The first refusal ends the run. */
-function preflight(plays: string[][], { play }: OwnNvdaDeps): number {
+async function preflight(plays: string[][], play: Play): Promise<number> {
   for (const args of plays) {
-    const status = play(args);
+    const status = await play(args);
     if (status !== 0) return status;
   }
   return 0;
 }
 
-function putOn(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
+async function putOn(args: string[], lease: string, deps: OwnNvdaDeps, play: Play): Promise<Ended> {
   const scratch = mkdtempSync(join(tmpdir(), "own-nvda-pin-"));
   try {
     const built = readyBuild(args, { scratch, lease }, deps);
@@ -169,19 +193,19 @@ function putOn(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
     }
     const trial = modeOf(args) === "trial";
     const addOn = { pinPath: built.pinPath, dir: built.dir, lease };
-    const refused = preflight([...(trial ? [deployArgs(args, { lease, preflight: true })] : []), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], deps);
+    const refused = await preflight([...(trial ? [deployArgs(args, { lease, preflight: true })] : []), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], play);
     if (refused !== 0) {
       if (built.made) discardFetched(built.made, { owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say);
       return { status: refused };
     }
     if (trial) {
-      const deployed = deps.play(deployArgs(args, { lease }));
+      const deployed = await play(deployArgs(args, { lease }));
       if (deployed !== 0) {
         deps.say(`  our NVDA was NOT put on: the trial worker's deploy exited ${deployed}. Put the boxes back with: ${putBackCommand(args)}\n`);
         return afterPlay(deployed);
       }
     }
-    const status = deps.play(ownNvdaPlayArgs(args, { ...addOn, ...(trial ? { waitMinutes: SECOND_PLAY_WAIT_MINUTES } : {}) }));
+    const status = await play(ownNvdaPlayArgs(args, { ...addOn, ...(trial ? { waitMinutes: SECOND_PLAY_WAIT_MINUTES } : {}) }));
     if (status !== 0 && trial) deps.say(`  our NVDA was NOT put on (exit ${status}). Put the boxes back with: ${putBackCommand(args)}\n`);
     return afterPlay(status);
   } finally {
@@ -189,13 +213,13 @@ function putOn(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
   }
 }
 
-function putBack(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
+async function putBack(args: string[], lease: string, deps: OwnNvdaDeps, play: Play): Promise<Ended> {
   const addOn = { off: true, lease };
-  const refused = preflight([deployArgs(args, { lease, preflight: true }), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], deps);
+  const refused = await preflight([deployArgs(args, { lease, preflight: true }), ownNvdaPlayArgs(args, { ...addOn, preflight: true })], play);
   if (refused !== 0) return { status: refused };
   // The worker first: a box whose trial worker no longer answers can then still be put back, since own-nvda.yml needs /health.
-  const deployed = deps.play(deployArgs(args, { lease }));
-  const status = deployed === 0 ? deps.play(ownNvdaPlayArgs(args, { ...addOn, waitMinutes: SECOND_PLAY_WAIT_MINUTES })) : deployed;
+  const deployed = await play(deployArgs(args, { lease }));
+  const status = deployed === 0 ? await play(ownNvdaPlayArgs(args, { ...addOn, waitMinutes: SECOND_PLAY_WAIT_MINUTES })) : deployed;
   if (status !== 0) {
     deps.say(`  the boxes are NOT all back (exit ${status}). Run this again: ${putBackCommand(args)}\n`);
     return afterPlay(status);
@@ -203,23 +227,28 @@ function putBack(args: string[], lease: string, deps: OwnNvdaDeps): Ended {
   return { status: removeTicketFolder({ owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say) };
 }
 
-/** `body` under the caller's lease, or one taken for both plays and released unless a play may still be on the boxes. */
-function underLease(args: string[], body: (lease: string) => Ended, { remote, say }: OwnNvdaDeps): number {
+/** `body` under the caller's lease, or one taken for both plays. It is released, or, while a play may still be on the boxes, released by the control plane once none is. */
+async function underLease(args: string[], body: (lease: string) => Promise<Ended>, { remote, say }: OwnNvdaDeps): Promise<number> {
   const given = flagValue(args, "lease");
-  if (given !== undefined) return body(given).status;
+  if (given !== undefined) return (await body(given)).status;
   const owner = flagValue(args, "owner")!;
   const id = deployLeaseId(owner);
-  const lease = takeOverSsh({ id, owner, boxes: flagValue(args, "limit")!.split(","), ttlMs: deployLeaseTtlMs(BOTH_PLAYS_MS) }, remote);
+  const boxes = flagValue(args, "limit")!.split(",");
+  const ttlMs = deployLeaseTtlMs(BOTH_PLAYS_MS);
+  const lease = takeOverSsh({ id, owner, boxes, ttlMs }, remote);
   if (!lease.ok) {
     say(`REFUSING: the boxes could not all be leased: ${lease.reason}. Nothing was started.\n`);
     return 2;
   }
   let ended: Ended = { status: 1 };
   try {
-    ended = body(id);
+    ended = await body(id);
   } finally {
-    if (ended.playLeft) say(`  a play may still be on the boxes (exit ${ended.status}): the lease ${id} is left to lapse.\n`);
-    else releaseDeployLease(id, remote, say);
+    if (ended.playLeft) {
+      say(`  a play may still be on the boxes (exit ${ended.status}).\n`);
+      // Any box run's unit on these boxes counts, so the play's own name is not needed.
+      handOverRelease({ id, chosenUnit: playUnitName("deploy.yml"), boxes, ttlMs }, remote, say);
+    } else releaseDeployLease(id, remote, say);
   }
   return ended.status;
 }
@@ -231,20 +260,35 @@ function fetchPinned(deps: OwnNvdaDeps): number {
   return 0;
 }
 
-export function ownNvdaCommand(args: string[], deps: OwnNvdaDeps = REAL_DEPS): number {
+export async function ownNvdaCommand(args: string[], deps: OwnNvdaDeps = REAL_DEPS): Promise<number> {
   if (args.length === 1 && args[0] === FETCH_PINNED) return fetchPinned(deps);
   const refusal = refusalOf(args);
   if (refusal) {
     deps.say(`${refusal}\n`);
     return 2;
   }
+  // A11-1163: heard here, passed to the play that runs, and no other is started; the lease is given back on the way out.
+  const stop = new AbortController();
+  const dispose = onStopSignal((signal) => {
+    deps.say(`\n  stopped by ${signal}: no further play is started.\n`);
+    stop.abort(signal);
+  });
+  try {
+    const status = await runMode(args, deps, playUnlessStopped(stop.signal, deps));
+    return stop.signal.aborted ? STOP_STATUS[stop.signal.reason as StopSignal] : status;
+  } finally {
+    dispose();
+  }
+}
+
+async function runMode(args: string[], deps: OwnNvdaDeps, play: Play): Promise<number> {
   const mode = modeOf(args);
   if (mode === "off") {
     const lease = flagValue(args, "lease");
-    const status = deps.play(ownNvdaPlayArgs(args, { off: true, lease }));
+    const status = await play(ownNvdaPlayArgs(args, { off: true, lease }));
     return status === 0 ? removeTicketFolder({ owner: flagValue(args, "owner")!, ownLease: lease }, deps, deps.say) : status;
   }
-  return underLease(args, (lease) => (mode === "put-back" ? putBack(args, lease, deps) : putOn(args, lease, deps)), deps);
+  return underLease(args, (lease) => (mode === "put-back" ? putBack(args, lease, deps, play) : putOn(args, lease, deps, play)), deps);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = ownNvdaCommand(process.argv.slice(2).filter((arg) => arg !== "--"));
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = await ownNvdaCommand(process.argv.slice(2).filter((arg) => arg !== "--"));

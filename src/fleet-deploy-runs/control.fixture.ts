@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { lockTakeStep, runBehindTheGates, startPlaybookUnit, type GatedRun } from "../fleet-playbook.ts";
+import { lockTakeStep, runBehindTheGates, startPlaybookUnit, type GatedRun, type GatedRunDeps } from "../fleet-playbook.ts";
 import { FLEET_LOCK_PATH, expireFleetLock, takeFleetLock, type LockTransport } from "../fleet-lock.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { TRIALS_DIR, parseTrials, type TrialRecord } from "../fleet-trials.ts";
@@ -49,6 +49,15 @@ if (verb === "stop") { for (const name of names) delete units[name]; save(); }
 const FAKE_SYSTEMD_RUN = `
 const fs = require("fs");
 const [file, ...args] = process.argv.slice(2);
+// A11-1163: the unit that releases a stopped deploy's lease is run for real, detached, with the paths of this control machine.
+if (args.includes("/bin/sh")) {
+  const script = Buffer.from(/echo ([A-Za-z0-9+/=]+) /.exec(args[args.length - 1])[1], "base64").toString();
+  const local = script
+    .replace(/cd \\/root\\/control && \\/usr\\/bin\\/node --import \\S+ /g, "cd '" + process.env.FAKE_REPO + "' && '" + process.execPath + "' ")
+    .split("/root/control").join(process.env.A11Y_FLEET_LEASES_DIR + "/checkout");
+  require("child_process").spawn("sh", ["-c", local], { detached: true, stdio: "ignore" }).unref();
+  process.exit(0);
+}
 const units = JSON.parse(fs.readFileSync(file, "utf8"));
 const of = (flag) => (args.find((a) => a.startsWith(flag)) || flag).slice(flag.length);
 units[of("--unit=") + ".service"] = { description: of("--description="), active: "active", sub: "running", invocation: String(process.pid) + Date.now() };
@@ -67,24 +76,30 @@ export type Run = {
   holder: string; boxes?: string; chosen?: string; owner?: string | null; waitMinutes?: number; lease?: string; ownNvda?: GatedRun["ownNvda"];
   /** What happens while the command sleeps between two looks. */
   onWait?: () => unknown;
+  /** A11-1163: what the run is given beyond the above, and what it reaches outside the process for. */
+  over?: Partial<GatedRun>;
+  deps?: Partial<GatedRunDeps>;
+  /** Let what the run says reach this process's own streams, for a run that is itself a process of a test. */
+  echo?: boolean;
   /** Added to this command's clock, so that a deadline is seconds away. */
   clockOffsetMs?: number;
 };
 
 export type Ran = { status: number; out: string; unit: string | null };
 
-export function controlMachine() {
-  const root = mkdtempSync(join(tmpdir(), "control-machine-"));
+/** `existing` is another process's control machine, to run against and not to set up. */
+export function controlMachine(existing?: string) {
+  const root = existing ?? mkdtempSync(join(tmpdir(), "control-machine-"));
   const unitsFile = join(root, "units.json");
   const trialsPath = join(root, "trials", "trials.json");
   for (const dir of ["bin", "run", "trials", "checkout/runs"]) mkdirSync(join(root, dir), { recursive: true });
-  writeFileSync(unitsFile, "{}");
-  for (const [name, script] of [["systemctl", FAKE_SYSTEMCTL], ["systemd-run", FAKE_SYSTEMD_RUN]] as const) {
+  if (existing === undefined) writeFileSync(unitsFile, "{}");
+  for (const [name, script] of existing === undefined ? [["systemctl", FAKE_SYSTEMCTL], ["systemd-run", FAKE_SYSTEMD_RUN]] as const : []) {
     writeFileSync(join(root, "bin", `${name}.cjs`), script);
     writeFileSync(join(root, "bin", name), `#!/bin/sh\nexec '${process.execPath}' '${join(root, "bin", `${name}.cjs`)}' '${unitsFile}' "$@"\n`);
     chmodSync(join(root, "bin", name), 0o755);
   }
-  const env = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, A11Y_FLEET_LEASES_DIR: root };
+  const env = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, A11Y_FLEET_LEASES_DIR: root, FAKE_REPO: REPO };
   const local = (command: string): string => command
     .replace(/^cd \/root\/control && \/usr\/bin\/node --import \S+ /, `cd '${REPO}' && '${process.execPath}' `)
     .replaceAll("/run/", `${root}/run/`).replaceAll(CONTROL_PLANE_CHECKOUT_PATH, `${root}/checkout`).replaceAll(TRIALS_DIR, `${root}/trials`);
@@ -104,7 +119,7 @@ export function controlMachine() {
   const ledger = new LeaseLedger(ledgerPathIn(root));
   const lockFile = FLEET_LOCK_PATH.replace(CONTROL_PLANE_CHECKOUT_PATH, `${root}/checkout`);
   return {
-    ledger, units, setUnit, sh,
+    root, ledger, units, setUnit, sh,
     held: () => ledger.held(),
     claims: (): { operation: string; holder: string; boxes?: string[]; waiting?: boolean; endedAt?: number }[] =>
       (existsSync(lockFile) ? (JSON.parse(readFileSync(lockFile, "utf8")) as { claims: [] }).claims : []),
@@ -122,7 +137,7 @@ export function controlMachine() {
 export type ControlMachine = ReturnType<typeof controlMachine>;
 
 async function runOn(sh: (command: string) => string, call: Run): Promise<Ran> {
-  const { holder, boxes, chosen = "deploy.yml", owner = null, waitMinutes = null, lease, ownNvda = null, onWait, clockOffsetMs = 0 } = call;
+  const { holder, boxes, chosen = "deploy.yml", owner = null, waitMinutes = null, lease, ownNvda = null, onWait, clockOffsetMs = 0, over = {}, deps = {}, echo = false } = call;
   const written: string[] = [];
   const real = { out: process.stdout.write, err: process.stderr.write };
   const keep = ((chunk: unknown) => { written.push(String(chunk)); return true; }) as typeof process.stdout.write;
@@ -130,11 +145,13 @@ async function runOn(sh: (command: string) => string, call: Run): Promise<Ran> {
   let unit: string | null = null;
   let offset = clockOffsetMs;
   const exit = (status: number): never => { throw new Exit(status); };
-  process.stdout.write = keep;
-  process.stderr.write = keep;
+  if (!echo) {
+    process.stdout.write = keep;
+    process.stderr.write = keep;
+  }
   try {
     await runBehindTheGates({ chosen, ref: "HEAD", limitFlag: boxes, serialFlag: undefined, allowEdgeDowngrade: false, apply: false, displayMode: undefined,
-      layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: owner && !ownNvda ? { staged: TRIAL, owner } : null, waitMinutes, lease, ownNvda }, {
+      layerCommits: {}, moved: [], followBudgetMs: 60_000, trial: owner && !ownNvda ? { staged: TRIAL, owner } : null, waitMinutes, lease, ownNvda, ...over }, {
       exit, ssh: sh, now: () => Date.now() + offset,
       // The first sleep after the start is the follow's: the command is left there, with its unit running and its boxes held.
       wait: async (ms) => { if (unit !== null) throw new Started(); offset += ms; await onWait?.(); },
@@ -146,6 +163,7 @@ async function runOn(sh: (command: string) => string, call: Run): Promise<Ran> {
         unit = startPlaybookUnit(given, { ssh: sh, declaredCore: () => "1".repeat(40), exit, endLock: (operation) => { expireFleetLock({ operation, holder, now: Date.now(), transport }); } });
         return unit;
       },
+      ...deps,
     });
     return { status: 0, out: written.join(""), unit };
   } catch (error) {

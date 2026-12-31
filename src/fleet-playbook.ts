@@ -93,6 +93,8 @@ import { bookedBoxes, givenAndStartedLine, isBlocked, parseWaitFlag, unitStarted
 import { holdRun, refuseBlocked, takenBy, type Hold } from "./fleet-deploy-runs/hold.ts";
 import { checkoutStepCommand, differMessage, parseCheckoutAnswer, type CheckoutAnswer, type CheckoutRequest } from "./fleet-deploy-runs/checkout-step.ts";
 import { startCheckCommand } from "./fleet-deploy-runs/start-check.ts";
+import { wakeNamed, type WakeDeps } from "./fleet-deploy-runs/wake-named.ts";
+import { handOverRelease, hearSignals, stopHandler } from "./fleet-deploy-runs/stop.ts";
 import { ownNvdaGates, type GateDeps } from "./own-nvda-trial/preflight.ts";
 import { parkedWords, type Parked } from "./fleet-parked.ts";
 import { inventoryName } from "./fleet-status.ts";
@@ -571,7 +573,8 @@ const DEFAULT_PLAYBOOK_TIMEOUT_MS = 30 * 60 * 1000;
  * wrapper adds nothing but the default.
  */
 function ssh(command: string, { capture = false, showStderr = false, timeoutMs = DEFAULT_PLAYBOOK_TIMEOUT_MS }: { capture?: boolean; showStderr?: boolean; timeoutMs?: number; } = {}) {
-  return sshToControlPlane(command, { capture, showStderr, timeoutMs });
+  // A11-1163: in its own group, so that a Ctrl-C is heard after the command, never cuts it short and leaves unknown what it did.
+  return sshToControlPlane(command, { capture, showStderr, timeoutMs, ownGroup: true });
 }
 
 /**
@@ -1809,11 +1812,26 @@ function strayRefusal(allowOffline: string[], { held, moved, asleep, leftAlone }
     + (moved.length ? ` (Moved by MAC, and so nameable: ${moved.join(", ")}.)` : "");
 }
 
-function withoutBoxesLeftAlone<G extends { hold: boolean; off: string[]; unknown: string[] }>(gate: G, leftAlone: string[]): G {
+function withoutBoxesLeftAlone<G extends { hold: boolean; off: string[]; unknown: string[]; asleep?: string[] }>(gate: G, leftAlone: string[]): G {
   const off = gate.off.filter((name) => !leftAlone.includes(name));
   const unknown = gate.unknown.filter((name) => !leftAlone.includes(name));
-  return { ...gate, off, unknown, hold: gate.hold && off.length + unknown.length > 0 };
+  const asleep = gate.asleep?.filter((name) => !leftAlone.includes(name));
+  return { ...gate, off, unknown, ...(asleep ? { asleep } : {}), hold: gate.hold && off.length + unknown.length > 0 };
 }
+
+/**
+ * A11-1163: the boxes a deploy of named boxes wakes itself: each one `--limit` names that does not answer (asleep, off or unknown) and is not parked. A box
+ * that is on the network with a dead worker is not one, so a deploy can still repair it.
+ */
+function boxesToWake(gate: { off: string[]; unknown: string[]; asleep?: string[] } | null, boxes: string[], parked: Map<string, Parked>): string[] {
+  const silent = [...(gate?.off ?? []), ...(gate?.unknown ?? []), ...(gate?.asleep ?? [])];
+  return boxes.filter((box) => silent.includes(box) && !parked.has(box));
+}
+
+/** Present only when there is a box to wake, the way `moved` is. */
+const wakeField = (wake: string[]): { wake?: string[] } => (wake.length ? { wake } : {});
+
+const wakeLines = (wake: string[]): string[] => (wake.length ? [`${wake.join(", ")}: not answering; this run wakes ${wake.length > 1 ? "them" : "it"} once it holds the lease`] : []);
 
 /** The parked workers of the inventory, by name. */
 function parkedOf(workers: { name: string; parked?: Parked }[]): Map<string, Parked> {
@@ -1846,7 +1864,7 @@ function unnamedRefusal({ chosen, gate, allowOffline, limitFlag }: Parameters<ty
   return refusals.length ? refusals.join("\n") : null;
 }
 
-/** A11-1108: the run would reach a box our own power-off switched off, and these plays wake nobody. */
+/** A11-1108: the run would reach a box our own power-off switched off, and does not wake it: a run over the fleet names no box (A11-1163). */
 function asleepRefusal(chosen: string, names: string[]): string {
   return `REFUSING ${chosen}: asleep: ${names.join(", ")}. Wake them first: pnpm run fleet:wake -- ${names.join(" ")}`;
 }
@@ -1885,6 +1903,14 @@ function movedWorkers(gate: { moved?: { name: string; movedTo: string; }[]; } | 
   return { moved: gate.moved.map(({ name, movedTo }) => ({ name, movedTo, pin: pinOf(name) })) };
 }
 
+/** The answer of a play that reads no layer-2 gate: A11-1134's refusal of a parked box as a target, or what `linkGate` says of `--allow-offline`. */
+function ungatedAnswer({ chosen, argv, allowOffline, limitFlag, parked }: {
+  chosen: string; argv: string[]; allowOffline: string[]; limitFlag: string | undefined; parked: Map<string, Parked>;
+}): { refusal: string | null; notice: string | null } {
+  const target = argv.includes("--off") ? null : parkedTargetRefusal(limitFlag?.split(",") ?? [], parked);
+  return { ...linkGate({ chosen, gate: null, allowOffline }), ...(target ? { refusal: `REFUSING ${chosen}: ${target}.` } : {}) };
+}
+
 /**
  * #1313, AS THE REVIEW ASKED: THE WHOLE GATE, WITH ITS READS INJECTED, so the enforce path is driven by a test
  * and not only its pure decision. `enforceLinkGate` is this plus the real reads and the exits.
@@ -1905,6 +1931,8 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
         }>;
     }): Promise<{
     refusal: string | null; notice: string | null; lines: string[];
+    /** A11-1163: the named boxes the run is to wake before it writes. */
+    wake?: string[];
     moved?: { name: string; movedTo: string; pin: string; }[];
 }> {
   const allowOffline = allowOfflineNames(argv);
@@ -1922,15 +1950,18 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
     return couldNotAsk(error, "the control plane's inventory could not be read");
   }
   if (fleet.refusal) return { refusal: fleet.refusal, notice: null, lines: [] };
-  if (!gated) {
-    const target = argv.includes("--off") ? null : parkedTargetRefusal(limitFlag?.split(",") ?? [], parkedOf(fleet.workers));
-    return { ...linkGate({ chosen, gate: null, allowOffline }), ...(target ? { refusal: `REFUSING ${chosen}: ${target}.` } : {}), lines: [] };
-  }
+  const parked = parkedOf(fleet.workers);
+  const named = bookedBoxes(chosen, limitFlag) ?? [];
+  const ungated = gated ? null : ungatedAnswer({ chosen, argv, allowOffline, limitFlag, parked });
+  if (ungated && (ungated.refusal || !named.length)) return { ...ungated, lines: [] };
   try {
     const { linkLayer } = await status({ workers: () => fleet.workers, asleepRead });
-    const { leftAlone, lines } = parkedOutside(chosen, limitFlag, parkedOf(fleet.workers));
-    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag, leftAlone }), lines: [...linkLayer.lines, ...lines],
-      ...movedWorkers(linkLayer.gate, fleet.workers) };
+    const wake = boxesToWake(linkLayer.gate, named, parked);
+    // own-nvda.yml gets no network hold of its own: the read is only for which of its boxes to wake.
+    if (!gated) return { refusal: null, notice: null, lines: wakeLines(wake), ...wakeField(wake) };
+    const { leftAlone, lines } = parkedOutside(chosen, limitFlag, parked);
+    return { ...linkGate({ chosen, gate: linkLayer.gate, allowOffline, limitFlag, leftAlone: [...leftAlone, ...wake] }),
+      lines: [...linkLayer.lines, ...lines, ...wakeLines(wake)], ...wakeField(wake), ...movedWorkers(linkLayer.gate, fleet.workers) };
   } catch (error) {
     return couldNotAsk(error, "the layer-2 gate could not be read");
   }
@@ -1956,8 +1987,8 @@ function readControlPlaneInventories(paths: string[]): { path: string; text: str
   }
 }
 
-async function enforceLinkGate(chosen: string, limitFlag: string | undefined): Promise<{ moved: { name: string; movedTo: string; pin: string; }[]; }> {
-  const { refusal, notice, lines, moved } = await linkGateFor({
+async function enforceLinkGate(chosen: string, limitFlag: string | undefined): Promise<{ moved: { name: string; movedTo: string; pin: string; }[]; wake: string[] }> {
+  const { refusal, notice, lines, moved, wake } = await linkGateFor({
     chosen,
     limitFlag,
     argv: process.argv.slice(2),
@@ -1971,7 +2002,7 @@ async function enforceLinkGate(chosen: string, limitFlag: string | undefined): P
     process.stderr.write(`${refusal}\n`);
     process.exit(2);
   }
-  return { moved: moved ?? [] };
+  return { moved: moved ?? [], wake: wake ?? [] };
 }
 
 // #2832: THE WRITE-IDENTITY STEP, AFTER THE GATES THAT ASK THE LEAST OF THE CONTROL PLANE AND BEFORE ANYTHING
@@ -2639,13 +2670,16 @@ async function main() {
   const { chosen, serialFlag, ref, allowEdgeDowngrade, apply, preflight, displayMode } = parsed;
   const staged = parsed.trial ? await stageTrialOrExit(parsed.trial, parsed.limitFlag) : null;
   const { limitFlag, layerCommits, publishedWorkerDir } = effectiveTarget(parsed, staged);
-  await guardProtocolChange(chosen, { readLocal: () => readLocalProtocol({ publishedDir: publishedWorkerDir }) });
-  const { moved } = await enforceLinkGate(chosen, limitFlag);
+  const { moved, wake } = await enforceLinkGate(chosen, limitFlag);
+  // A11-1163: a box that is off cannot say what protocol it serves, so with boxes to wake it is asked after the wake, under the lease.
+  const protocolCheck = () => guardProtocolChange(chosen, { readLocal: () => readLocalProtocol({ publishedDir: publishedWorkerDir }) });
+  if (!wake.length) await protocolCheck();
   await enforceSequenceHold(chosen, { limitFlag });
   // #4446: AFTER the gates that ask least of the control plane, BEFORE anything is written to it. A dry run ends HERE.
   const patchGate = await enforcePatchGate({ chosen, limitFlag, apply, preflight });
   if (patchGate.dryRun) return;
   const run: GatedRun = { chosen, ref, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, moved,
+    wake, allowOffline: allowOfflineNames(process.argv.slice(2)), protocolCheck,
     waitMinutes: parsed.waitMinutes, lease: parsed.lease, ownNvda: parsed.ownNvda, ownNvdaFollows: parsed.ownNvdaFollows,
     followBudgetMs: patchGate.followBudgetMs, trial: staged ? { staged: staged.trial, owner: parsed.trial!.owner } : null };
   if (preflight) return preflightBehindGates(run);
@@ -2670,7 +2704,7 @@ export async function preflightBehindGates(run: GatedRun, {
   await buildPin(run.chosen);
   const boxes = bookedBoxes(run.chosen, run.limitFlag)!;
   const putOn = run.ownNvda?.present ?? false;
-  const refusal = await ownNvdaGates({ chosen: run.chosen, boxes, putOn, change: recordChange(run, boxes, new Date().toISOString()) }, { ssh: remote, readFleet, probe });
+  const refusal = await ownNvdaGates({ chosen: run.chosen, boxes, putOn, waking: run.wake ?? [], change: recordChange(run, boxes, new Date().toISOString()) }, { ssh: remote, readFleet, probe });
   if (refusal) {
     process.stderr.write(`REFUSING ${run.chosen}: ${refusal}. Nothing was changed.\n`);
     return exit(2);
@@ -2685,6 +2719,8 @@ export interface GatedRun {
   followBudgetMs: number; trial: { staged: DeployedTrial; owner: string } | null;
   /** A11-1094: how long to wait for what is in the way, the caller's own lease, and what `own-nvda.yml` is to do. */
   waitMinutes?: number | null; lease?: string; ownNvda?: OwnNvdaRun | null; ownNvdaFollows?: boolean;
+  /** A11-1163: the named boxes to wake before anything is written, the boxes a part is allowed without, and the protocol check that waits for the wake. */
+  wake?: string[]; allowOffline?: string[]; protocolCheck?: () => Promise<void>;
 }
 
 /** What `runBehindTheGates` reaches outside the process for, so a test can run it. The defaults are the real ones. */
@@ -2699,6 +2735,7 @@ export interface GatedRunDeps {
   startUnit: typeof startPlaybookUnit;
   claim: (ask: ClaimAsk) => { refusal: string | null; notice: string | null };
   endLock: (chosen: string, remote?: Transport, graceMs?: number) => void;
+  wakeDeps: WakeDeps;
 }
 
 /** How this run changes the trial records, or null when it writes none. It throws for a box another ticket holds. */
@@ -2724,23 +2761,66 @@ function bookRunRecords(run: GatedRun, boxes: string[] | null, remote: Transport
  */
 export async function runBehindTheGates(run: GatedRun, {
   ssh: remote = ssh, exit = process.exit, wait = sleep, now = Date.now, writeIdentity = enforceWriteIdentity, putPlaneOnRef: ship = putPlaneOnRef,
-  startUnit = startPlaybookUnit, claim, endLock = endFleetLock,
+  startUnit = startPlaybookUnit, claim, endLock = endFleetLock, wakeDeps,
 }: Partial<GatedRunDeps> = {}): Promise<void> {
   const { chosen, limitFlag } = run;
   // A11-901: a fleet run that is already running refuses here, with only this read made. A run of named boxes has a unit of its own.
   if (!bookedBoxes(chosen, limitFlag) && !run.waitMinutes) refuseRunningPlay(chosen, { ssh: remote, exit });
-  const held = await holdRun(run, { remote, now, sleep: wait, claim: claim ?? claimOver(remote), endLock });
-  if (isBlocked(held)) return refuseBlocked(run, held, exit);
-  const taken = takenBy(held);
-  const refuse = (blocked: Blocked): never => {
+  // A11-1163: installed before the lease is asked for, so that a signal at any point gives it back.
+  const stop = stopHandler(exit);
+  try {
+    const held = await holdRun(run, { remote, now, sleep: wait, claim: claim ?? claimOver(remote), endLock, onStop: stop.onStop });
+    if (isBlocked(held)) return refuseBlocked(run, held, exit);
+    const taken = takenBy(held);
+    stop.onStop(() => taken.undo());
+    const refuse = refusalUnderHold(run, held, taken, exit);
+    const prepared = await undoOnThrow(taken, async () => {
+      await wakeFirst(run, held, { wakeDeps, refuse });
+      return prepareAndBook(run, held, taken, { remote, exit, writeIdentity, ship, now, sleep: wait, refuse });
+    });
+    taken.disarm();
+    if (!prepared) return held.release(); // the play ran from here
+    const { unit, startedAt } = await startRun(run, held, { ...prepared, records: taken.records, startUnit, now, sleep: wait, refuse,
+      started: (running) => stop.onStop(() => leavePlayRunning(run, held, { unit: running, remote })) });
+    await followRun(run, held, { unit, startedAt, remote, exit, wait, endLock, released: () => stop.onStop(() => {}) });
+  } finally {
+    stop.dispose();
+  }
+}
+
+/** A refusal once something is held: give it back, then say what was in the way. */
+function refusalUnderHold(run: GatedRun, held: Hold, taken: ReturnType<typeof takenBy>, exit: (status: number) => never): (blocked: Blocked) => never {
+  return (blocked) => {
     taken.undo(held.deadline === null ? undefined : 0);
     return refuseBlocked(run, blocked, exit);
   };
-  const prepared = await undoOnThrow(taken, () => prepareAndBook(run, held, taken, { remote, exit, writeIdentity, ship, now, sleep: wait, refuse }));
-  taken.disarm();
-  if (!prepared) return held.release(); // the play ran from here
-  const { unit, startedAt } = await startRun(run, held, { ...prepared, records: taken.records, startUnit, now, sleep: wait, refuse });
-  await followRun(run, held, { unit, startedAt, remote, exit, wait, endLock });
+}
+
+/** A11-1163: the named boxes that are off, woken under the lease and the claim, which keep auto-off from them; then the check that needed them awake. */
+async function wakeFirst(run: GatedRun, held: Hold, { wakeDeps, refuse }: { wakeDeps: WakeDeps | undefined; refuse: (blocked: Blocked) => never }): Promise<void> {
+  await hearSignals();
+  if (!run.wake?.length) return;
+  const down = await wakeNamed({ boxes: run.wake, allowOffline: run.allowOffline ?? [] }, wakeDeps);
+  const gone = down ?? held.renew();
+  if (gone) refuse(gone);
+  await run.protocolCheck?.();
+}
+
+/** A11-1163: stopped after the play started. The play goes on, and so does the lease until it ends. */
+function leavePlayRunning(run: GatedRun, held: Hold, { unit, remote }: { unit: string; remote: Transport }): void {
+  const say = (line: string) => process.stderr.write(line);
+  say(`  the play goes on: ${unit} on the control plane. Stopping this command does not stop it.\n`);
+  if (run.lease !== undefined) say(`  your lease ${run.lease} is kept.\n`);
+  else if (held.boxes && held.lease) {
+    handOverRelease({ id: held.lease.id, chosenUnit: playUnitName(run.chosen), boxes: held.boxes, ttlMs: deployLeaseTtlMs(run.followBudgetMs) }, remote, say);
+  }
+  say(putBackAdvice(run, held.boxes));
+}
+
+/** What a deploy without --trial is told to run once its play has ended, when this command did not see it end. */
+function putBackAdvice({ chosen, trial }: GatedRun, boxes: string[] | null): string {
+  if (chosen !== "deploy.yml" || trial) return "";
+  return `  Once it has ended, record the put-back: ${RECORD_PUT_BACK_COMMAND}${boxes ? ` --limit=${boxes.join(",")}` : ""}\n`;
 }
 
 /** The writes before the unit: the host keys, the control plane's checkout, the records, and the lease renewed to its whole length. */
@@ -2751,8 +2831,10 @@ async function prepareAndBook(run: GatedRun, held: Hold, taken: ReturnType<typeo
   // #2832: AFTER every gate that can refuse cheaply, BEFORE the control plane moves: a moved worker is aimed
   // at its new address only once its host key, recorded under its NAME, has been verified strictly.
   const aim = await io.writeIdentity(chosen, { moved, limitFlag });
+  await hearSignals();
   const prepared = await prepare(run, held, { ...io, aim });
   if (!prepared) return null;
+  await hearSignals();
   taken.records = bookRunRecords(run, held.boxes, io.remote, io.exit);
   const gone = held.lease?.renew(deployLeaseTtlMs(run.followBudgetMs));
   if (gone) io.refuse({ blocked: `the lease on the boxes is gone: ${gone}` });
@@ -2781,31 +2863,38 @@ async function prepare(run: GatedRun, held: Hold, { ship, now, sleep: pause, ref
 }
 
 /** The unit, started. With a deadline, a start refused for a play that still runs on a box is asked again. */
-async function startRun(run: GatedRun, held: Hold, { aim, records, startUnit, now, sleep: pause, refuse }: Clockwork & {
+async function startRun(run: GatedRun, held: Hold, { aim, records, startUnit, now, sleep: pause, refuse, started: nowRunning }: Clockwork & {
   aim: Awaited<ReturnType<typeof enforceWriteIdentity>>; records: { restore: () => void } | null; startUnit: GatedRunDeps["startUnit"]; refuse: (blocked: Blocked) => never;
+  /** Called the moment the unit is up, with no turn of the event loop between: from here on a signal leaves the play running. */
+  started: (unit: string) => void;
 }): Promise<{ unit: string; startedAt: string }> {
   const { chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, displayMode, layerCommits, trial, ownNvda = null, ownNvdaFollows = false } = run;
   const booked = held.boxes ? { restore: () => { records?.restore(); held.lease?.release(); } } : null;
-  const started = await untilClear(() => {
+  const started = await untilClear(async () => {
+    await hearSignals();
     const startedAt = new Date(now()).toISOString();
     const unit = startUnit({ chosen, limitFlag, serialFlag, allowEdgeDowngrade, apply, trial: trial?.staged ?? null, ownNvda, unit: held.unit, boxes: held.boxes, booked,
       displayMode, layerCommits, aim, startedAt, ownNvdaFollows, unlessRunning: held.deadline !== null });
-    if (unit !== null) return { unit, startedAt };
+    if (unit !== null) {
+      nowRunning(unit);
+      return { unit, startedAt };
+    }
     return held.renew() ?? { blocked: `a play is still running on ${held.boxes?.join(", ") ?? "the fleet"}` };
   }, held.deadline, { now, sleep: pause });
   return isBlocked(started) ? refuse(started) : started;
 }
 
 /** Follow the unit, give the hold back once it has ended, and finish. */
-async function followRun(run: GatedRun, held: Hold, { unit, startedAt, remote, exit, wait, endLock }: {
+async function followRun(run: GatedRun, held: Hold, { unit, startedAt, remote, exit, wait, endLock, released }: {
   unit: string; startedAt: string; remote: Transport; exit: (status: number) => never; wait: GatedRunDeps["wait"]; endLock: GatedRunDeps["endLock"];
+  /** The play has ended and the hold is given back: a signal has nothing left to do. */
+  released: () => void;
 }): Promise<void> {
   const { chosen, limitFlag, followBudgetMs, trial, ownNvda } = run;
   const { boxes, lease } = held;
   process.stdout.write(startedMessage({ unit, host: CONTROL_PLANE }));
   if (chosen === "deploy.yml" && lease) process.stdout.write(givenAndStartedLine(lease.takenAt, unitStartedAt(unit, remote, Date.parse(startedAt))));
-  const putBack = chosen === "deploy.yml" && !trial;
-  const advice = putBack ? `  Once it has ended, record the put-back: ${RECORD_PUT_BACK_COMMAND}${boxes ? ` --limit=${boxes.join(",")}` : ""}\n` : "";
+  const advice = putBackAdvice(run, boxes);
   const outcome = await followUnit(unit, followBudgetMs, { ssh: remote, wait, exit, advice });
   // #5014: the unit is done whatever it said, so the claim is shortened BEFORE any exit below; a failed run is the case it is for.
   // Not when another run holds the unit (A11-901): that play walks the boxes under this claim.
@@ -2813,6 +2902,7 @@ async function followRun(run: GatedRun, held: Hold, { unit, startedAt, remote, e
     endLock(chosen, remote);
     lease?.release(); // A11-983: the records keep other jobs off from here
   }
+  released();
   // A build being taken off stays named until the play has taken it off.
   const tookOff = boxes?.every((box) => new RegExp(`^${box}\\s*:`, "m").test(outcome.log));
   if (ownNvda && !ownNvda.present && outcome.status === 0 && boxes && tookOff) {

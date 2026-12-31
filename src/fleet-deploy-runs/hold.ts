@@ -2,7 +2,7 @@
  * WHAT ONE RUN HOLDS, AND HOW IT GIVES IT BACK (A11-1094): the lease on its boxes and its claim in the fleet lock, taken in that order, renewed while
  * something else is waited for, and returned by whatever refuses or throws before the unit starts. `fleet-playbook.ts` decides what is written between.
  */
-import { deployLeaseTtlMs } from "../fleet-leases/deploy-lease.ts";
+import { deployLeaseId, deployLeaseTtlMs, releaseDeployLease } from "../fleet-leases/deploy-lease.ts";
 import { LEASE_GRACE_MS } from "../fleet-leases/types.ts";
 import { playUnitName } from "../fleet-play-unit.ts";
 import type { GatedRun, GatedRunDeps } from "../fleet-playbook.ts";
@@ -22,7 +22,9 @@ export type Hold = {
   release: (graceMs?: number) => void;
 };
 
-export type HoldIo = Clockwork & { remote: Remote; claim: GatedRunDeps["claim"]; endLock: GatedRunDeps["endLock"] };
+export type HoldIo = Clockwork & { remote: Remote; claim: GatedRunDeps["claim"]; endLock: GatedRunDeps["endLock"];
+  /** A11-1163: told how to give back what is taken, or queued for, while this still waits: a signal would otherwise leave it. */
+  onStop: (undo: () => void) => void };
 
 /** Who the boxes are booked for: the trial's owner, the own-NVDA run's, or the put-back. */
 const bookingOwner = ({ trial, ownNvda }: GatedRun): string => trial?.owner ?? ownNvda?.owner ?? "put-back";
@@ -44,7 +46,13 @@ export async function holdRun(run: GatedRun, io: HoldIo): Promise<Hold | Blocked
   const boxes = bookedBoxes(run.chosen, run.limitFlag);
   const unit = boxes ? runUnit() : playUnitName(run.chosen);
   const deadline = run.waitMinutes ? io.now() + run.waitMinutes * 60_000 : null;
-  const taken = boxes ? await leaseBoxes({ boxes, owner: bookingOwner(run), lease: run.lease, deadline, ttlMs: deployLeaseTtlMs(run.followBudgetMs) }, io.remote, io) : null;
+  const id = run.lease ?? deployLeaseId(bookingOwner(run));
+  io.onStop(() => {
+    // Also a place in the lease queue. A caller's own lease is the caller's.
+    if (boxes && run.lease === undefined) releaseDeployLease(id, io.remote);
+    if (!boxes && deadline !== null) io.endLock(run.chosen, io.remote, 0);
+  });
+  const taken = boxes ? await leaseBoxes({ boxes, id, owner: bookingOwner(run), lease: run.lease, deadline, ttlMs: deployLeaseTtlMs(run.followBudgetMs) }, io.remote, io) : null;
   if (isBlocked(taken)) return taken;
   const at = { boxes, unit, deadline };
   const lost = (why: string): Blocked => ({ blocked: `the lease on the boxes is gone: ${why}` });

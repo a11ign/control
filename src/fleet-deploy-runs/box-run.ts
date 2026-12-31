@@ -5,7 +5,7 @@
  */
 import { boxDeployUnit } from "../fleet-play-unit.ts";
 import { LEASE_GRACE_MS } from "../fleet-leases/types.ts";
-import { deployLeaseId, holdOverSsh, releaseDeployLease, takeOverSsh, waitOverSsh, type LeaseAnswer } from "../fleet-leases/deploy-lease.ts";
+import { holdOverSsh, releaseDeployLease, takeOverSsh, waitOverSsh, type LeaseAnswer } from "../fleet-leases/deploy-lease.ts";
 
 /** The plays that book the boxes `--limit` names. Every other run that claims is a fleet run, with `--limit` or without. */
 export const BOX_PLAYBOOKS = ["deploy.yml", "own-nvda.yml"];
@@ -52,6 +52,7 @@ export async function untilClear<T>(attempt: () => T | Blocked | Promise<T | Blo
 type Remote = (command: string, options?: { capture?: boolean; timeoutMs?: number }) => unknown;
 
 export type BoxLease = {
+  id: string;
   takenAt: number;
   /** Push it out for `ttlMs` from now; a lease that is gone, or can not be renewed, is the reason why. */
   renew: (ttlMs: number) => string | null;
@@ -61,6 +62,8 @@ export type BoxLease = {
 
 export type LeaseAsk = {
   boxes: string[];
+  /** The id a new lease is taken under, named by the caller so that it can give the lease back before this answers. */
+  id: string;
   /** The ticket the boxes are booked for, or `put-back`. */
   owner: string;
   /** `--lease=<id>`: the caller's lease, which covers the boxes. */
@@ -70,11 +73,11 @@ export type LeaseAsk = {
 };
 
 /** The lease on every box, waited for in the lease queue when a box is held and there is a deadline; or who holds them. */
-export async function leaseBoxes({ boxes, owner, lease, deadline, ttlMs }: LeaseAsk, remote: Remote, clock: Clockwork): Promise<BoxLease | Blocked> {
-  const id = lease ?? deployLeaseId(owner);
+export async function leaseBoxes({ boxes, id, owner, lease, deadline, ttlMs }: LeaseAsk, remote: Remote, clock: Clockwork): Promise<BoxLease | Blocked> {
   const answer = lease === undefined ? await takeOrWait({ id, owner, boxes, ttlMs, deadline }, remote, clock) : holdOverSsh({ id, boxes, ttlMs }, remote);
   if (!answer.ok) return { blocked: `the boxes could not all be leased: ${answer.reason}` };
   return {
+    id,
     takenAt: answer.takenAt,
     renew: (renewFor) => {
       const held = holdOverSsh({ id, boxes, ttlMs: renewFor }, remote);

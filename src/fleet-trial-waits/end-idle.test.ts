@@ -127,29 +127,25 @@ test("other boxes off the network are named to the deploy, and the box is not wo
   assert.deepEqual(s.calls[1], ["trial-end-done", "a11y-worker-10", "ok"]);
 });
 
-test("the box itself off the network is woken first and never named as offline", async () => {
-  const s = inTurn(hold(["a11y-worker-10", "a11y-worker-2"]), { status: 0, output: "up" }, OK);
+test("A11-1163: the box itself is woken by the deploy, so it is neither woken here nor named as offline", async () => {
+  const s = inTurn(hold(["a11y-worker-10", "a11y-worker-2"]), OK);
   assert.equal(await endIdle(s.deps), 0);
-  assert.deepEqual(s.deploys[1], ["run", "fleet:wake", "--", "a11y-worker-10"]);
-  assert.deepEqual(s.deploys[2]!.slice(6), ["--allow-offline=a11y-worker-2"]);
+  assert.deepEqual(s.deploys.map((args) => args[1]), ["fleet:deploy", "fleet:deploy"]);
+  assert.deepEqual(s.deploys[1]!.slice(6), ["--allow-offline=a11y-worker-2"]);
 });
 
-test("a box that does not wake is not deployed to, and is tried again later", async () => {
-  const s = inTurn(hold(["a11y-worker-10"]), { status: 1, output: "no answer" });
+test("A11-1163: a deploy that could not wake its box is reported as not started, and nothing is asked twice", async () => {
+  const s = inTurn({ status: 2, output: "REFUSING deploy.yml: did not come up: a11y-worker-10. Nothing was started." });
   assert.equal(await endIdle(s.deps), 0);
-  assert.equal(s.deploys.length, 2);
-  assert.deepEqual(s.calls[1]!.slice(2), ["not-started", "fleet:deploy exit 2: REFUSING: a11y-worker-10 is off the network and fleet:wake did not bring it back"]);
+  assert.equal(s.deploys.length, 1);
+  assert.equal(s.calls[1]![2], "not-started");
 });
 
-test("A11-1108: a box our power-off switched off is woken too, from the asleep refusal alone and beside a hold", async () => {
-  const asleep = (gate: { hold: boolean; off: string[] }): Ran => ({ status: 2,
-    output: linkGate({ chosen: "deploy.yml", gate: { ...gate, unknown: [], asleep: ["a11y-worker-10"] }, allowOffline: [], limitFlag: "a11y-worker-10" }).refusal! });
-  for (const [refused, others] of [[asleep({ hold: false, off: [] }), []], [asleep({ hold: true, off: ["a11y-worker-2"] }), ["--allow-offline=a11y-worker-2"]]] as const) {
-    const s = inTurn(refused, { status: 0, output: "up" }, OK);
-    assert.equal(await endIdle(s.deps), 0);
-    assert.deepEqual(s.deploys[1], ["run", "fleet:wake", "--", "a11y-worker-10"]);
-    assert.deepEqual(s.deploys[2]!.slice(6), [...others]);
-  }
+test("A11-1108: the asleep refusal names its boxes, alone and beside a hold", () => {
+  const refusal = (hold: boolean, off: string[]) =>
+    linkGate({ chosen: "deploy.yml", gate: { hold, off, unknown: [], asleep: ["a11y-worker-10"] }, allowOffline: [], limitFlag: "a11y-worker-10" }).refusal!;
+  assert.deepEqual(heldBoxes(refusal(false, [])), ["a11y-worker-10"]);
+  assert.deepEqual(heldBoxes(refusal(true, ["a11y-worker-2"])), ["a11y-worker-2", "a11y-worker-10"]);
 });
 
 test("a command that could not be run started nothing, whatever it says; a stopped one may be running", () => {
@@ -181,10 +177,10 @@ test("a command that said nothing still gets a reason, and the journal gets it",
 test("every command of one put-back shares one limit", async () => {
   const limits: number[] = [];
   let now = 1000;
-  const s = inTurn(hold(["a11y-worker-10"]), { status: 0, output: "up" }, OK);
+  const s = inTurn(hold(["a11y-worker-2"]), OK);
   const answer = s.deps.pnpm;
   await endIdle({ ...s.deps, now: () => now, pnpm: async (args: string[], timeoutMs: number) => { limits.push(timeoutMs); now += 60_000; return answer(args); } });
-  assert.deepEqual(limits, [DEPLOY_LIMIT_MS, DEPLOY_LIMIT_MS - 60_000, DEPLOY_LIMIT_MS - 120_000]);
+  assert.deepEqual(limits, [DEPLOY_LIMIT_MS, DEPLOY_LIMIT_MS - 60_000]);
 });
 
 /** The program as the unit runs it, with stand-ins for `ssh` and `pnpm` first on the PATH. 192.0.2.1 is nobody's address (RFC 5737). */
