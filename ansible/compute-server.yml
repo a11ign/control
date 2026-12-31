@@ -15,6 +15,9 @@
     k3s_install_sha256: ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b
     kueue_version: v0.21.2
     kueue_manifest_sha256: ae04f2b736de3dca279bcb34d15ef5109dfd45599f573975ca6d04bb2226e910
+    node_version: v24.21.0
+    node_sha256: fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
+    copy_image: localhost/foresay-copy:3
     kubelet_conf_dir: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
     downloads: /var/lib/a11ign-compute
     kubectl: /usr/local/bin/k3s kubectl
@@ -28,7 +31,7 @@
 
     - name: What the server needs from Ubuntu
       ansible.builtin.apt:
-        name: [ufw, smartmontools, lm-sensors, unattended-upgrades]
+        name: [acl, ufw, smartmontools, lm-sensors, unattended-upgrades, git, podman, build-essential, unzip, zip]      # acl lets Ansible act as foresay; the last three build Foresay
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -207,6 +210,43 @@
           contexts: [{name: compute, context: {cluster: compute, user: driver, namespace: foresay}}]
           current-context: compute
       no_log: true
+
+    # Foresay's loop runs as foresay on the server itself, and its copies in containers. A pass is a scope of the user's own systemd, which is there without a login only where the user lingers.
+    - name: Foresay's passes need no login
+      ansible.builtin.command: {cmd: loginctl enable-linger foresay, creates: /var/lib/systemd/linger/foresay}
+
+    - name: Node, at the pinned version
+      ansible.builtin.get_url:
+        url: "https://nodejs.org/dist/{{ node_version }}/node-{{ node_version }}-linux-x64.tar.xz"
+        dest: "{{ downloads }}/node-{{ node_version }}-linux-x64.tar.xz"
+        checksum: "sha256:{{ node_sha256 }}"
+        mode: "0644"
+
+    - name: Node is unpacked
+      ansible.builtin.unarchive: {src: "{{ downloads }}/node-{{ node_version }}-linux-x64.tar.xz", dest: /opt, remote_src: true, creates: "/opt/node-{{ node_version }}-linux-x64/bin/node", owner: root, group: root}
+
+    # corepack takes the version of pnpm that Foresay's package.json names.
+    - name: pnpm, by Node's own corepack
+      ansible.builtin.command: {cmd: "/opt/node-{{ node_version }}-linux-x64/bin/corepack enable pnpm", creates: "/opt/node-{{ node_version }}-linux-x64/bin/pnpm"}
+      environment: {PATH: "/opt/node-{{ node_version }}-linux-x64/bin:/usr/bin:/bin"}
+
+    # Its version is the business of whoever starts a pass, so a checkout that is there is left as it is.
+    - name: Foresay's code
+      ansible.builtin.git: {repo: "https://github.com/a11ign/announcement-emulator.git", dest: /home/foresay/repo, version: main, update: false}
+      become_user: foresay
+
+    - name: The command that starts a pass
+      ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
+
+    - name: Which images the server has
+      ansible.builtin.command: /usr/local/bin/k3s ctr images ls -q
+      register: images
+      changed_when: false
+
+    - name: The image of a copy, from Foresay's own file
+      ansible.builtin.shell: "set -o pipefail; podman build -q -t {{ copy_image }} /home/foresay/repo/middleware/agreement/copy-image && podman save {{ copy_image }} | /usr/local/bin/k3s ctr images import -"
+      args: {executable: /bin/bash}
+      when: copy_image not in images.stdout_lines
 
     # Read back as foresay: that it may start a job here, and reaches neither another namespace nor the cluster's keys.
     - name: What foresay may do in the cluster

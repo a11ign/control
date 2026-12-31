@@ -1,0 +1,12 @@
+#!/bin/sh
+# foresay-loop <dev_loop.sh's arguments>: a pass of Foresay on this server, its copies in containers and the saved pages served from its own address. Run as foresay.
+# The saved pages and the fleet's recordings of them are third parties' pages: they are copied here by hand and are in no repository.
+set -eu
+[ "$(id -un)" = foresay ] || { echo "foresay-loop: run it as foresay: sudo -iu foresay foresay-loop ..." >&2; exit 2; }
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+export PATH="/opt/node-{{ node_version }}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin"
+export KUBECTL="k3s kubectl" KUBECONFIG="$HOME/.kube/config"
+export FORESAY_COPY_IN=pod FORESAY_COPY_IMAGE="{{ copy_image }}" FROZEN_BIND="{{ ansible_facts['default_ipv4']['address'] }}"
+cd "$HOME/repo"
+exec sh middleware/agreement/dev_loop.sh "$@"
