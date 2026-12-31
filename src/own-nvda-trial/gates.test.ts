@@ -141,6 +141,13 @@ test("A11-1134: own-nvda.yml's preflight reads each box: silent and busy refuse 
   assert.equal((await preflight(control, { chosen: "deploy.yml", ownNvda: null }, { health: { reachable: false } })).status, 0);
 }));
 
+test("A11-1163: the preflight does not refuse a silent box the run will wake, and writes nothing", () => onControl(async (control) => {
+  const silent = { health: { reachable: false } };
+  assert.equal((await preflight(control, { wake: ["w3"] }, silent)).status, 0);
+  assert.match((await preflight(control, { wake: ["w4"] }, silent)).said, /w3 does not answer \/health/);
+  assert.deepEqual([control.held(), control.records()], [{}, []]);
+}));
+
 test("A11-1134: --own-nvda-dir takes only the kept folders, and reaches the play beside a named pin or alone", () => {
   const flags = (argv: string[], chosen = "own-nvda.yml") => boxRunFlags({ chosen, limitFlag: "w3", argv: ["--owner=A11-932", ...argv] });
   for (const dir of ["/var/lib/a11y/own-nvda", "/var/lib/a11y/own-nvda-52", "/var/lib/a11y/own-nvda-trials/A11-932/52"]) {

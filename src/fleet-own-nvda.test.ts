@@ -46,7 +46,7 @@ type Given = {
 };
 
 /** A control machine in a directory, the command over it, and everything it asked. */
-function observed(args: string[], given: Given = {}) {
+async function observed(args: string[], given: Given = {}) {
   const root = mkdtempSync(join(tmpdir(), "fleet-own-nvda-"));
   const here = (path: string): string => path.replaceAll("/var/lib/a11y-fleet-trials", `${root}/trials`).replaceAll(`${ROOT}/`, `${root}/lib/`);
   const put = (path: string, text: string) => { mkdirSync(dirname(here(path)), { recursive: true }); writeFileSync(here(path), text); };
@@ -64,7 +64,7 @@ function observed(args: string[], given: Given = {}) {
   /** What the play would be given by its own argument parsing, read while the pin file the command wrote is still there. */
   const extraVars: string[] = [];
   const deps: OwnNvdaDeps = {
-    play: (playArgs) => {
+    play: async (playArgs) => {
       plays.push(playArgs);
       if (playArgs[0] === "--playbook=own-nvda.yml") {
         const parsed = boxRunFlags({ chosen: "own-nvda.yml", limitFlag: "a11y-worker-7", argv: playArgs });
@@ -73,9 +73,10 @@ function observed(args: string[], given: Given = {}) {
       return given.statuses?.[plays.length - 1] ?? 0;
     },
     remote: (command) => {
-      const lease = /deploy-lease\.ts (\S+)/.exec(command);
+      // A11-1163: a release handed to the control machine is noted, and never run by this host's own systemd-run.
+      const lease = /^(systemd-run) |deploy-lease\.ts (\S+)/.exec(command);
       if (lease) {
-        asked.push(lease[1]!);
+        asked.push(lease[1] ? "release-after-play" : lease[2]!);
         return JSON.stringify(given.lease ?? { taken: true, takenAt: 1 });
       }
       const ran = spawnSync("sh", ["-c", here(command)], { encoding: "utf8" });
@@ -108,7 +109,7 @@ function observed(args: string[], given: Given = {}) {
     say: (line) => said.push(line),
   };
   try {
-    const status = ownNvdaCommand(args, deps);
+    const status = await ownNvdaCommand(args, deps);
     const there = (path: string) => existsSync(here(path));
     const read = (path: string) => readFileSync(here(path), "utf8");
     const state = { ticket: there(TICKET), copied: there(`${TICKET}/52/${ARCHIVE}`), vars: there(`${TICKET}/52/vars.json`) ? JSON.parse(read(`${TICKET}/52/vars.json`)) as unknown : null };
@@ -123,10 +124,10 @@ const pinFileOf = (play: string[]): string => play.find((arg) => arg.startsWith(
 
 const KEPT = { [`${ROOT}/own-nvda-52`]: pinOf("52") };
 
-test("A11-1134: a trial with a kept build runs both plays' gates, then both plays, with exactly these arguments, under one lease", () => {
+test("A11-1134: a trial with a kept build runs both plays' gates, then both plays, with exactly these arguments, under one lease", async () => {
   // Boxes 2 to 5 are parked: the command names none of them. An old command line still may, and own-nvda.yml is never given it.
   for (const old of [[], ["--allow-offline=a11y-worker-2"]]) {
-    const run = observed([...TRIAL, "--own-nvda-run=52", ...old], { held: KEPT });
+    const run = await observed([...TRIAL, "--own-nvda-run=52", ...old], { held: KEPT });
     assert.equal(run.status, 0, run.said);
     assert.deepEqual(run.asked, ["take", "release"]);
     const lease = leaseOf(run.plays[0]!);
@@ -140,39 +141,39 @@ test("A11-1134: a trial with a kept build runs both plays' gates, then both play
   }
 });
 
-test("A11-1134: the production pin is found in the default folder, and the play is told nothing of it", () => {
-  const run = observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null } });
+test("A11-1134: the production pin is found in the default folder, and the play is told nothing of it", async () => {
+  const run = await observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null } });
   assert.equal(run.status, 0, run.said);
   assert.deepEqual(run.plays.at(-1), ["--playbook=own-nvda.yml", ...BOXES, leaseOf(run.plays[0]!), "--wait=10"]);
   assert.equal(run.extraVars.at(-1), " -e own_nvda_state=present");
   assert.deepEqual(run.gh, []);
   // Named by its run id it is still the production pin, and one held elsewhere passes only its folder, so the play still refuses what the release refuses.
-  const elsewhere = observed([...BOXES, "--own-nvda-run=51"], { held: { [`${ROOT}/own-nvda-51`]: null } });
+  const elsewhere = await observed([...BOXES, "--own-nvda-run=51"], { held: { [`${ROOT}/own-nvda-51`]: null } });
   assert.equal(elsewhere.extraVars.at(-1), ` -e own_nvda_state=present -e '${JSON.stringify({ own_nvda_archive_dir: `${ROOT}/own-nvda-51` })}'`, elsewhere.said);
   assert.ok(!elsewhere.plays.at(-1)!.some((arg) => arg.startsWith("--wait")), "without a trial there is no first play to wait after");
 });
 
-test("A11-1134: without --trial the build is made ready and one play is asked and run", () => {
-  const run = observed([...BOXES, "--own-nvda-run=52"], { held: KEPT });
+test("A11-1134: without --trial the build is made ready and one play is asked and run", async () => {
+  const run = await observed([...BOXES, "--own-nvda-run=52"], { held: KEPT });
   assert.equal(run.status, 0, run.said);
   assert.deepEqual(run.plays.map((play) => [play[0], play.includes("--preflight")]), [["--playbook=own-nvda.yml", true], ["--playbook=own-nvda.yml", false]]);
   assert.deepEqual(run.checked, [], "the play asks the release on the box");
-  const own = observed([...BOXES, "--own-nvda-run=52", "--lease=mine"], { held: KEPT });
+  const own = await observed([...BOXES, "--own-nvda-run=52", "--lease=mine"], { held: KEPT });
   assert.deepEqual([own.asked, leaseOf(own.plays[1]!)], [[], "--lease=mine"], "the caller's lease is used, and left alone");
 });
 
-test("A11-1134: a build of the ticket's own folder is used as it is", () => {
-  const run = observed([...BOXES, "--own-nvda-run=52"], { held: { [`${TICKET}/52`]: pinOf("52") } });
+test("A11-1134: a build of the ticket's own folder is used as it is", async () => {
+  const run = await observed([...BOXES, "--own-nvda-run=52"], { held: { [`${TICKET}/52`]: pinOf("52") } });
   assert.deepEqual([run.status, run.gh, run.plays[1]!.includes(`--own-nvda-dir=${TICKET}/52`)], [0, [], true], run.said);
   // A folder whose vars.json is of another run, or whose file is not the recorded one, does not count.
   for (const held of [pinOf("53"), pinOf("52", { archiveSha256: sha("other") })]) {
-    const fetched = observed([...BOXES, "--own-nvda-run=52"], { held: { [`${ROOT}/own-nvda-52`]: held } });
+    const fetched = await observed([...BOXES, "--own-nvda-run=52"], { held: { [`${ROOT}/own-nvda-52`]: held } });
     assert.equal(fetched.gh.length, 2, fetched.said);
   }
 });
 
-test("A11-1134: a build that is not held is fetched, copied to the ticket's folder and recorded there", () => {
-  const run = observed([...TRIAL, "--own-nvda-run=52"]);
+test("A11-1134: a build that is not held is fetched, copied to the ticket's folder and recorded there", async () => {
+  const run = await observed([...TRIAL, "--own-nvda-run=52"]);
   assert.equal(run.status, 0, run.said);
   assert.deepEqual(run.gh, ["repos/a11ign/nvda-speech-stream/actions/runs/52/artifacts", "repos/a11ign/nvda-speech-stream/actions/artifacts/0/zip"]);
   assert.equal(run.copied, true);
@@ -181,20 +182,20 @@ test("A11-1134: a build that is not held is fetched, copied to the ticket's fold
   assert.deepEqual(run.checked, [{ version: "0.30.7", lines: [`${"a".repeat(64)}  userConfig/addons/nvdaSpeechStream/x.py`] }]);
 });
 
-test("A11-1134: a pin file is found by its own path or beside the other kept folders, and fetched against its hashes", () => {
+test("A11-1134: a pin file is found by its own path or beside the other kept folders, and fetched against its hashes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "own-nvda-pin-"));
   try {
     const file = join(dir, "pin.json");
     const relative = pinOf("52", { archive: `../own-nvda-52/${ARCHIVE}`, fileList: `../own-nvda-52/${LIST_NAME}` });
     writeFileSync(file, JSON.stringify(relative));
     // Today's `../own-nvda-...` pins, resolved from the default folder, which exists.
-    const run = observed([...BOXES, `--own-nvda-pin=${file}`], { held: { [`${ROOT}/own-nvda-52`]: null, [`${ROOT}/own-nvda`]: pinOf("9", { archive: "x", fileList: "y" }) } });
+    const run = await observed([...BOXES, `--own-nvda-pin=${file}`], { held: { [`${ROOT}/own-nvda-52`]: null, [`${ROOT}/own-nvda`]: pinOf("9", { archive: "x", fileList: "y" }) } });
     assert.deepEqual([run.status, run.plays[1]!.includes(`--own-nvda-pin=${file}`), run.gh], [0, true, []], run.said);
-    const fetched = observed([...BOXES, `--own-nvda-pin=${file}`]);
+    const fetched = await observed([...BOXES, `--own-nvda-pin=${file}`]);
     assert.equal(fetched.status, 0, fetched.said);
     assert.equal(fetched.extraVars.at(-1), ` -e own_nvda_state=present -e '${JSON.stringify({ own_nvda_pin: pinOf("52"), own_nvda_archive_dir: `${TICKET}/52` })}'`);
     writeFileSync(file, JSON.stringify(pinOf("52", { fileListSha256: sha("other") })));
-    const wrong = observed([...BOXES, `--own-nvda-pin=${file}`]);
+    const wrong = await observed([...BOXES, `--own-nvda-pin=${file}`]);
     assert.deepEqual([wrong.status, wrong.plays.length, wrong.ticket], [2, 0, false], wrong.said);
     assert.match(wrong.said, /does not have the pin's hashes/);
   } finally {
@@ -202,7 +203,7 @@ test("A11-1134: a pin file is found by its own path or beside the other kept fol
   }
 });
 
-test("A11-1134: a build that cannot be had runs no play, releases the lease and leaves no folder", () => {
+test("A11-1134: a build that cannot be had runs no play, releases the lease and leaves no folder", async () => {
   const cases: [Given, RegExp][] = [
     [{ artifacts: [] }, /holds 0 unexpired nvda-\*-a11ign artifacts/],
     [{ artifacts: [{ name: "nvda-2026.3.2-a11ign", expired: true }] }, /holds 0 unexpired/],
@@ -212,32 +213,32 @@ test("A11-1134: a build that cannot be had runs no play, releases the lease and 
     [{ damage: (path) => path.endsWith(".zip") }, /does not have the hashes of what was sent/],
   ];
   for (const [given, why] of cases) {
-    const run = observed([...TRIAL, "--own-nvda-run=52"], given);
+    const run = await observed([...TRIAL, "--own-nvda-run=52"], given);
     assert.deepEqual([run.status, run.plays.length, run.ticket], [2, 0, false], run.said);
     assert.match(run.said, why);
     assert.deepEqual(run.asked, ["take", "release"]);
   }
 });
 
-test("A11-1134: a build the trial release refuses stops the production pin before any play; a named one goes on with a warning", () => {
+test("A11-1134: a build the trial release refuses stops the production pin before any play; a named one goes on with a warning", async () => {
   const refused: Verdict = { accepted: false, found: "run 51", needed: "run 99" };
-  const production = observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null }, verdict: refused });
+  const production = await observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null }, verdict: refused });
   assert.deepEqual([production.status, production.plays.length, production.asked], [2, 0, ["take", "release"]]);
   assert.match(production.said, /REFUSING: the build is run 51, and worker release 0\.30\.7 needs run 99\./);
-  const named = observed([...TRIAL, "--own-nvda-run=52"], { verdict: refused });
+  const named = await observed([...TRIAL, "--own-nvda-run=52"], { verdict: refused });
   assert.deepEqual([named.status, named.plays.length], [0, 4], named.said);
   assert.match(named.said, /WARNING: the build is run 51, and worker release 0\.30\.7 needs run 99\. It is installed because it was named\./);
   // A refused production pin that this run fetched leaves nothing behind.
-  const fetched = observed([...TRIAL, "--own-nvda-run=51"], { verdict: refused });
+  const fetched = await observed([...TRIAL, "--own-nvda-run=51"], { verdict: refused });
   assert.deepEqual([fetched.status, fetched.gh.length, fetched.ticket], [2, 2, false], fetched.said);
-  const older = observed([...TRIAL, "--own-nvda-run=52"], { held: KEPT, verdict: null });
+  const older = await observed([...TRIAL, "--own-nvda-run=52"], { held: KEPT, verdict: null });
   assert.equal(older.status, 0);
   assert.match(older.said, /0\.30\.7 does not say which build of our NVDA it needs/);
 });
 
-test("A11-1134: a gate of either play that refuses leaves no play run, the lease released and the fetched folder gone", () => {
+test("A11-1134: a gate of either play that refuses leaves no play run, the lease released and the fetched folder gone", async () => {
   for (const [statuses, ran] of [[[2], 1], [[0, 2], 2], [[3], 1], [[255], 1]] as const) {
-    const run = observed([...TRIAL, "--own-nvda-run=52"], { statuses: [...statuses] });
+    const run = await observed([...TRIAL, "--own-nvda-run=52"], { statuses: [...statuses] });
     assert.equal(run.status, statuses.at(-1));
     assert.equal(run.plays.length, ran);
     assert.ok(run.plays.every((play) => play.includes("--preflight")), "no play changed a box");
@@ -246,22 +247,22 @@ test("A11-1134: a gate of either play that refuses leaves no play run, the lease
   }
 });
 
-test("A11-1134: a folder this run fetched stays while another lease of the ticket may be using it", () => {
-  const run = observed([...TRIAL, "--own-nvda-run=52"], { statuses: [2], leases: [lease({})] });
+test("A11-1134: a folder this run fetched stays while another lease of the ticket may be using it", async () => {
+  const run = await observed([...TRIAL, "--own-nvda-run=52"], { statuses: [2], leases: [lease({})] });
   assert.deepEqual([run.status, run.ticket], [2, true], run.said);
   assert.match(run.said, /is kept: A11-932 has another live lease, other/);
 });
 
-test("A11-1094: a trial worker that did not deploy stops there; the lease is kept only when a play may still be on the boxes", () => {
+test("A11-1094, A11-1163: a trial worker that did not deploy stops there; while a play may still be on the boxes, the control machine releases the lease after it", async () => {
   for (const [exit, released] of [[2, true], [3, true], [6, true], [4, false], [7, false], [255, false]] as const) {
-    const run = observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null }, statuses: [0, 0, exit] });
+    const run = await observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null }, statuses: [0, 0, exit] });
     assert.equal(run.status, exit);
     assert.equal(run.plays.length, 3, "our NVDA is not put on after a failed trial");
     assert.equal(run.asked.includes("release"), released, String(exit));
-    assert.equal(run.said.includes("left to lapse"), !released, String(exit));
+    assert.equal(run.asked.includes("release-after-play"), !released, String(exit));
     assert.match(run.said, /--put-back --owner=A11-932 --limit=a11y-worker-7 --allow-protocol-change/);
   }
-  const second = observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null }, statuses: [0, 0, 0, 2] });
+  const second = await observed(TRIAL, { held: { [`${ROOT}/own-nvda`]: null }, statuses: [0, 0, 0, 2] });
   assert.equal(second.status, 2);
   assert.match(second.said, /our NVDA was NOT put on \(exit 2\)\. Put the boxes back with: pnpm run fleet:own-nvda -- --put-back/);
 });
@@ -269,8 +270,8 @@ test("A11-1094: a trial worker that did not deploy stops there; the lease is kep
 const PUT_BACK = ["--put-back", ...BOXES, "--allow-protocol-change", "--allow-offline=a11y-worker-2"];
 const MINE = { [`${TICKET}/52`]: pinOf("52") };
 
-test("A11-1134: a put-back asks both gates, deploys the manifest's worker, takes our NVDA off and removes the ticket's folder", () => {
-  const run = observed(PUT_BACK, { held: MINE });
+test("A11-1134: a put-back asks both gates, deploys the manifest's worker, takes our NVDA off and removes the ticket's folder", async () => {
+  const run = await observed(PUT_BACK, { held: MINE });
   assert.equal(run.status, 0, run.said);
   const lease = leaseOf(run.plays[0]!);
   const deploy = ["--playbook=deploy.yml", "--limit=a11y-worker-7", "--allow-protocol-change", "--allow-offline=a11y-worker-2", lease, "--own-nvda-follows"];
@@ -280,47 +281,47 @@ test("A11-1134: a put-back asks both gates, deploys the manifest's worker, takes
   assert.equal(run.ticket, false);
 });
 
-test("A11-1134: a put-back that fails part-way keeps the folder and says to run it again", () => {
+test("A11-1134: a put-back that fails part-way keeps the folder and says to run it again", async () => {
   for (const [statuses, ran] of [[[0, 0, 1], 3], [[0, 0, 0, 1], 4]] as const) {
-    const run = observed(PUT_BACK, { held: MINE, statuses: [...statuses] });
+    const run = await observed(PUT_BACK, { held: MINE, statuses: [...statuses] });
     assert.deepEqual([run.status, run.plays.length, run.ticket], [1, ran, true], run.said);
     assert.match(run.said, /the boxes are NOT all back \(exit 1\)\. Run this again: pnpm run fleet:own-nvda -- --put-back/);
   }
-  const refused = observed(PUT_BACK, { held: MINE, statuses: [0, 2] });
+  const refused = await observed(PUT_BACK, { held: MINE, statuses: [0, 2] });
   assert.deepEqual([refused.status, refused.plays.length, refused.ticket], [2, 2, true]);
 });
 
 const record = (owner: string, ownNvda?: string) => ({ box: "a11y-worker-9", owner, release: "manifest", code: "manifest", core: "manifest", startedAt: "2026-12-29T00:00:00Z", ...(ownNvda ? { ownNvda } : {}) });
 const lease = (over: Partial<Lease>): Lease => ({ id: "other", kind: "maintain", label: "A11-932", ...over });
 
-test("A11-1134: after --off or a put-back the folder stays while a box or another lease of the ticket needs it", () => {
+test("A11-1134: after --off or a put-back the folder stays while a box or another lease of the ticket needs it", async () => {
   const off = ["--off", ...BOXES];
-  const removed = observed(off, { held: MINE, records: [record("A11-1", "x"), record("A11-932")], leases: [lease({ label: "A11-1" }), lease({ kind: "read" })] });
+  const removed = await observed(off, { held: MINE, records: [record("A11-1", "x"), record("A11-932")], leases: [lease({ label: "A11-1" }), lease({ kind: "read" })] });
   assert.deepEqual([removed.status, removed.ticket, removed.plays], [0, false, [["--playbook=own-nvda.yml", ...BOXES, "--off"]]], removed.said);
-  const recorded = observed(off, { held: MINE, records: [record("A11-932", "x")] });
+  const recorded = await observed(off, { held: MINE, records: [record("A11-932", "x")] });
   assert.deepEqual([recorded.status, recorded.ticket], [0, true]);
   assert.match(recorded.said, /is kept: a11y-worker-9 still carries our NVDA for A11-932/);
-  const leased = observed(off, { held: MINE, leases: [lease({})] });
+  const leased = await observed(off, { held: MINE, leases: [lease({})] });
   assert.deepEqual([leased.status, leased.ticket], [0, true]);
   assert.match(leased.said, /is kept: A11-932 has another live lease, other/);
-  const mine = observed([...off, "--lease=other"], { held: MINE, leases: [lease({})] });
+  const mine = await observed([...off, "--lease=other"], { held: MINE, leases: [lease({})] });
   assert.equal(mine.ticket, false, "the run's own lease does not keep it");
-  const unread = observed(off, { held: MINE, records: "not json" });
+  const unread = await observed(off, { held: MINE, records: "not json" });
   assert.deepEqual([unread.status, unread.ticket], [1, true]);
   assert.match(unread.said, /the boxes are back, but .* was NOT removed/);
-  const failed = observed(off, { held: MINE, statuses: [2] });
+  const failed = await observed(off, { held: MINE, statuses: [2] });
   assert.deepEqual([failed.status, failed.ticket], [2, true]);
   // No folder of the ticket's: nothing to ask, so a command without one never fails on the records.
-  assert.equal(observed(off, { records: "not json" }).status, 0);
+  assert.equal((await observed(off, { records: "not json" })).status, 0);
 });
 
-test("A11-1134: a folder made by hand is never removed", () => {
-  const run = observed(PUT_BACK, { held: KEPT });
+test("A11-1134: a folder made by hand is never removed", async () => {
+  const run = await observed(PUT_BACK, { held: KEPT });
   assert.equal(run.status, 0, run.said);
   assert.doesNotMatch(run.said, /removed/);
 });
 
-test("A11-1094, A11-1134: what the command line shows to be wrong starts nothing", () => {
+test("A11-1094, A11-1134: what the command line shows to be wrong starts nothing", async () => {
   const cases: [string[], RegExp][] = [
     [[...TRIAL, "--off"], /refusing --off with --trial/],
     [[...TRIAL, "--put-back"], /refusing --put-back with --trial/],
@@ -343,11 +344,11 @@ test("A11-1094, A11-1134: what the command line shows to be wrong starts nothing
     [["--put-back", "--owner=A11-932"], /without --limit/],
   ];
   for (const [args, why] of cases) {
-    const run = observed(args);
+    const run = await observed(args);
     assert.deepEqual([run.status, run.plays.length, run.asked.length], [2, 0, 0], args.join(" "));
     assert.match(run.said, why, args.join(" "));
   }
-  const held = observed(TRIAL, { lease: { taken: false, reason: "a11y-worker-7 is held by fleet-jobs:j" } });
+  const held = await observed(TRIAL, { lease: { taken: false, reason: "a11y-worker-7 is held by fleet-jobs:j" } });
   assert.deepEqual([held.status, held.plays.length], [2, 0]);
   assert.match(held.said, /held by fleet-jobs:j/);
 });

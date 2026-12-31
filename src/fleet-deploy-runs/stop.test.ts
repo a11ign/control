@@ -1,0 +1,105 @@
+// no-token: gh -- `runBehindTheGates` runs with `ssh`, the claim and `exit` injected; nothing reaches the fleet-hold read, which is the only `gh` call.
+/**
+ * A STOPPED DEPLOY GIVES ITS LEASE BACK (A11-1163). Each run here is a real process that is sent a real signal, against a control machine in a directory.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { controlMachine, type ControlMachine } from "./control.fixture.ts";
+import { releaseAfterPlayCommand, STOP_STATUS, type StopSignal } from "./stop.ts";
+
+const RUN = fileURLToPath(new URL("./stop-run.fixture.ts", import.meta.url));
+const OWN_NVDA = fileURLToPath(new URL("./own-nvda-stop.fixture.ts", import.meta.url));
+const SIGNALS = Object.keys(STOP_STATUS) as StopSignal[];
+
+async function until(truth: () => boolean, what: string, ms = 30_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!truth()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+function start(args: string[]) {
+  const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { out += chunk; });
+  const closed = new Promise<number | null>((resolve) => child.on("close", resolve));
+  return { child, closed, out: () => out };
+}
+
+async function onControl(body: (control: ControlMachine) => Promise<void>): Promise<void> {
+  const control = controlMachine();
+  try { await body(control); } finally { control.dispose(); }
+}
+
+const leased = (control: ControlMachine): boolean => Object.keys(control.held()).length > 0;
+
+for (const signal of SIGNALS) {
+  test(`${signal} while the deploy waits for the claim: the lease is gone when it exits`, () => onControl(async (control) => {
+    await control.run({ holder: "fleet", chosen: "patch.yml" });
+    const run = start([RUN, control.root, "waiting"]);
+    await until(() => run.out().includes("at:waiting"), "the wait");
+    assert.equal(leased(control), true);
+    run.child.kill(signal);
+    assert.equal(await run.closed, STOP_STATUS[signal], run.out());
+    assert.equal(leased(control), false, run.out());
+  }));
+
+  test(`${signal} during the wake: the lease and the claim are gone when it exits, and nothing was started`, () => onControl(async (control) => {
+    const run = start([RUN, control.root, "waking"]);
+    await until(() => run.out().includes("at:waking"), "the wake");
+    assert.equal(leased(control), true);
+    run.child.kill(signal);
+    assert.equal(await run.closed, STOP_STATUS[signal], run.out());
+    assert.equal(leased(control), false, run.out());
+    assert.deepEqual(Object.keys(control.units()), []);
+    assert.equal(control.claims().every((claim) => claim.endedAt !== undefined), true, JSON.stringify(control.claims()));
+  }));
+
+  test(`${signal} after the play has started: the play is left, and the lease is held until it ends`, () => onControl(async (control) => {
+    const run = start([RUN, control.root, "playing"]);
+    await until(() => run.out().includes("at:playing"), "the follow");
+    const [unit] = Object.keys(control.units());
+    run.child.kill(signal);
+    assert.equal(await run.closed, STOP_STATUS[signal], run.out());
+    assert.match(run.out(), /the play goes on: a11y-fleet-deploy-\S+/);
+    assert.match(run.out(), /record the put-back: .*--limit=a11y-worker-7/);
+    // Past a poll of the unit that releases it.
+    await new Promise((resolve) => setTimeout(resolve, 6_000));
+    assert.equal(control.units()[unit!]!.sub, "running");
+    assert.equal(leased(control), true, "released while the play runs");
+    control.endPlay(unit!.replace(/\.service$/, ""));
+    await until(() => !leased(control), "the release after the play", 20_000);
+  }));
+
+  test(`fleet:own-nvda, ${signal}: the play is passed the signal, no other starts, and the lease is released`, () => onControl(async (control) => {
+    const standIn = join(control.root, "play.mjs");
+    const log = join(control.root, "plays.log");
+    writeFileSync(standIn, `
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--preflight")) process.exit(0);
+const log = (line) => appendFileSync(${JSON.stringify(log)}, line + "\\n");
+for (const [signal, status] of [["SIGTERM", 143], ["SIGINT", 130]]) process.on(signal, () => { log("got " + signal); process.exit(status); });
+log("play " + args.join(" "));
+setInterval(() => {}, 1000);
+`);
+    const run = start([OWN_NVDA, control.root, standIn, "--put-back", "--owner=A11-932", "--limit=a11y-worker-7", "--allow-protocol-change"]);
+    const logged = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+    await until(() => logged().length > 0, "the play");
+    assert.equal(leased(control), true);
+    run.child.kill(signal);
+    assert.equal(await run.closed, STOP_STATUS[signal], run.out());
+    assert.deepEqual(logged().slice(1), [`got ${signal}`], run.out());
+    await until(() => !leased(control), "the release", 20_000);
+  }));
+}
+
+test("the release handed to the control plane carries nothing systemd would expand, and names a unit no start check counts as a play", () => {
+  const command = releaseAfterPlayCommand({ id: "fleet-deploy:put-back:x1-2", chosenUnit: "a11y-fleet-deploy", boxes: ["a11y-worker-7"], ttlMs: 60_000 });
+  assert.match(command, /^systemd-run --collect --unit=a11y-lease-release-fleet-deploy-put-back-x1-2 \/bin\/sh -c 'echo [A-Za-z0-9+/=]+ \| base64 -d \| sh'$/);
+});

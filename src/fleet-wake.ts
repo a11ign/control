@@ -5,6 +5,8 @@
  *     npm run fleet:wake                  # every worker in the inventory
  *     npm run fleet:wake -- a11y-worker-2 # one
  *
+ * Where there is no inventory it needs the control plane, and runs itself there (A11-1163).
+ *
  * ## Why this exists next to `wake.yml`, which does the same thing
  *
  * It is not duplication of the interesting kind, and the reason is the whole point of ADR 0012.
@@ -23,8 +25,9 @@
  * `node:dgram` and nothing else. The lab has a 100 MB dependency tree, but a run should not be unable to
  * start its own workers because of an install problem in something unrelated.
  */
+import { spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { pathToFileURL } from "node:url";
@@ -39,7 +42,8 @@ import type { Parked } from "./fleet-parked.ts";
 // first, the in-tree checkout second", and defining it here would make fleet-discover.ts (which this
 // file already imports `inventoryHosts` from) import back FROM here, a cycle. `control-plane-fleet.ts`
 // is neither's dependent, so it is the shared home.
-import { inventoryPathFor, sshToControlPlane } from "./control-plane-fleet.ts";
+import { controlPlaneInvocation, inventoryPathFor, onTheControlPlane, sshToControlPlane } from "./control-plane-fleet.ts";
+import { CONTROL_TSX_LOADER } from "./fleet-jobs/paths.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "./control-plane-checkout.ts";
 import { LOCK_GRACE_MS, takeFleetLock } from "./fleet-lock.ts";
 // #3401: where a silent worker is by MAC is asked the way the lab jobs ask it (two reads that agree, then
@@ -52,7 +56,12 @@ import { locateByMac } from "./with-control-plane-fleet.ts";
  *
  * An unrecognised flag is otherwise IGNORED, so it runs the default and reports success.
  */
-refuseAnyFlag({ entry: import.meta.url, command: "npm run fleet:wake" });
+refuseAnyFlag({ entry: import.meta.url, command: "npm run fleet:wake", argv: wakeArguments(process.argv.slice(2)) });
+
+/** What the command line says, without the one leading `--` that `pnpm run` passes on, as the other fleet commands take it. */
+export function wakeArguments(argv: string[]): string[] {
+  return argv[0] === "--" ? argv.slice(1) : argv;
+}
 
 /**
  * `/health` is the only thing this file asks a worker, so it carries its own GET rather than importing
@@ -628,9 +637,51 @@ export function wakeSelection<T extends { name: string; parked?: Parked }>(decla
   return { workers: usable, skipped };
 }
 
+const BOX_WORD = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+/** ssh's own exit for a connection it could not make. */
+const SSH_FAILED = 255;
+
+export type ForwardDeps = {
+  onPlane?: () => boolean;
+  invocation?: typeof controlPlaneInvocation;
+  run?: (file: string, args: string[]) => number | null;
+  say?: (line: string) => void;
+};
+
+/**
+ * A11-1163: a checkout with no inventory has no box to send a packet to, and the control plane does. Run the same command there and answer its exit status;
+ * null on the control plane itself, where there is nowhere else to go.
+ */
+export function wakeOnControlPlane(names: string[], { onPlane = onTheControlPlane, invocation = controlPlaneInvocation,
+  run = (file, args) => spawnSync(file, args, { stdio: "inherit" }).status, say = (line) => process.stderr.write(line) }: ForwardDeps = {}): number | null {
+  const unsafe = names.filter((name) => !BOX_WORD.test(name));
+  if (unsafe.length) {
+    say(`  fleet:wake: not a box name: ${unsafe.join(" ")}\n`);
+    return 2;
+  }
+  const elsewhere = (why: string) => {
+    say(`  fleet:wake needs the control plane, which has the inventory, and it cannot be reached from here (${why}). Run it there, in ${CONTROL_PLANE_CHECKOUT_PATH}.\n`);
+    return 2;
+  };
+  let there;
+  try {
+    if (onPlane()) return null;
+    there = invocation([`cd ${CONTROL_PLANE_CHECKOUT_PATH} && /usr/bin/node --import ${CONTROL_TSX_LOADER} src/fleet-wake.ts`, ...names].join(" "));
+  } catch (error) {
+    return elsewhere((error as Error).message);
+  }
+  say("  no inventory.yml here: fleet:wake needs the control plane, so it runs there.\n");
+  const status = run(there.file, there.args);
+  return status === null || status === SSH_FAILED ? elsewhere(`ssh ended with ${status ?? "a signal"}`) : status;
+}
+
 async function main() {
-  const wanted = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+  const wanted = wakeArguments(process.argv.slice(2));
   const inventory = inventoryPathFor();
+  if (!existsSync(inventory)) {
+    const status = wakeOnControlPlane(wanted);
+    if (status !== null) process.exit(status);
+  }
   // `inventory.yml` is gitignored (real addresses, restored from the secrets store at bring-up) --
   // absence is now a state a fresh clone hits routinely, not an edge case, so it gets a named error
   // rather than an uncaught ENOENT stack. Same message shape as `fleet-status.ts`'s `fleetToProbe()`.

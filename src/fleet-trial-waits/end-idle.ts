@@ -83,24 +83,17 @@ const ran = (args: string[], timeoutMs: number, { pnpm }: EndIdleDeps): Promise<
   pnpm(args, timeoutMs).catch((error: unknown): Ran => ({ status: null, output: (error as Error).message, neverRan: true }));
 
 /**
- * The put-back of one box. Refused for boxes off the network or asleep, it wakes this box if it is one of them and asks once more, naming the others. All of it shares
- * one limit, which the box's lease outlasts.
+ * The put-back of one box. The deploy wakes this box itself (A11-1163). Refused for OTHER boxes off the network or asleep, it asks once more, naming them.
+ * Both asks share one limit, which the box's lease outlasts.
  */
 async function putBack(booked: Booked, deps: EndIdleDeps): Promise<Ran> {
   const { box } = booked;
-  const { log, now = Date.now } = deps;
+  const { now = Date.now } = deps;
   const until = now() + DEPLOY_LIMIT_MS;
   const deploy = (allowOffline: string[]): Promise<Ran> => ran(deployArgs(booked, allowOffline), until - now(), deps);
   const first = await deploy([]);
-  const held = heldBoxes(first.output);
-  if (outcomeOf(first) !== "not-started" || held.length === 0) return first;
-  const others = held.filter((name) => name !== box);
-  if (held.includes(box)) {
-    log(`${box}: it is off the network, so it is woken first`);
-    const woken = await ran(["run", "fleet:wake", "--", box], until - now(), deps);
-    if (woken.status !== 0) return { ...first, output: `REFUSING: ${box} is off the network and fleet:wake did not bring it back` };
-  }
-  return deploy(others);
+  const others = heldBoxes(first.output).filter((name) => name !== box);
+  return outcomeOf(first) !== "not-started" || others.length === 0 ? first : deploy(others);
 }
 
 function report(box: string, outcome: EndOutcome, reason: string, { call, log }: EndIdleDeps): boolean {

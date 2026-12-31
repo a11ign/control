@@ -20,6 +20,8 @@ export type Gates = {
   chosen: string; boxes: string[];
   /** own-nvda.yml putting on, which needs every box to answer; taking off lets a silent one through to the deploy. */
   putOn: boolean;
+  /** A11-1163: the boxes the real run wakes first, so their silence now refuses nothing. */
+  waking: string[];
   /** How the real run would change the trial records. It throws what refuses. */
   change: ((standing: TrialRecord[]) => TrialRecord[]) | null;
 };
@@ -55,11 +57,11 @@ async function boxRefusal(box: string, worker: Worker | undefined, putOn: boolea
   return health?.busy === false ? null : `${box} is busy with a capture`;
 }
 
-async function boxesRefusal({ boxes, putOn }: Gates, { readFleet, probe }: GateDeps): Promise<string | null> {
+async function boxesRefusal({ boxes, putOn, waking }: Gates, { readFleet, probe }: GateDeps): Promise<string | null> {
   const fleet = readFleet();
   if (fleet.refusal) return fleet.refusal;
   if (boxes.length >= fleet.workers.length) return "own-nvda.yml must leave at least one worker out";
-  const refusals = await Promise.all(boxes.map((box) => boxRefusal(box, fleet.workers.find((worker) => inventoryName(worker.name) === box), putOn, probe)));
+  const refusals = await Promise.all(boxes.map((box) => boxRefusal(box, fleet.workers.find((worker) => inventoryName(worker.name) === box), putOn && !waking.includes(box), probe)));
   return refusals.filter(Boolean).join("; ") || null;
 }
 
