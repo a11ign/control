@@ -31,7 +31,7 @@ function known(at = Date.now()) {
   ledger.tryTake({ id: "m", holder: "fleet-freeze:x", kind: "maintain", boxes: ["freeze"], label: "freeze" });
   ledger.tryTake({ id: "r", holder: "fleet-drift:x", kind: "read", boxes: ["shared"], label: "drift" });
   const ran = (box: string, status: "done" | "failed", endedAgo: number, seconds: number) => ({ box, status, startedAt: iso(endedAgo + seconds * 1000), finishedAt: iso(endedAgo) });
-  // Running: a capture on `cap`, guidepup captures on both sides of the hour.
+  // Running: a capture on `cap`, captures that name no reader (so our own NVDA read them) on both sides of the hour.
   const running = f.job(1, { captures: [
     { box: "cap", status: "dispatched", startedAt: iso(MINUTE) },
     ran("cap", "done", 5 * MINUTE, 10), ran("cap", "done", 6 * MINUTE, 20), ran("cap", "done", 7 * MINUTE, 90), ran("cap", "done", 61 * MINUTE, 500),
@@ -42,7 +42,7 @@ function known(at = Date.now()) {
   f.job(2, {}); // waiting
   f.job(3, {}); f.store.markCancelled(jobId(3), iso(0)); // cancelled while queued
   f.job(4, { request: { kind: "facts", version: 3 }, state: { version: 3 }, captures: [{ ...ran("idle", "done", MINUTE, 5) }, { box: "idle", status: "dispatched" }] });
-  f.job(5, { request: { body: { screenReaderBackend: "own" } }, state: { state: "done", finishedAt: iso(2 * MINUTE) }, captures: [ran("idle", "done", 2 * MINUTE, 40)] });
+  f.job(5, { request: { body: { screenReaderBackend: "guidepup" } }, state: { state: "done", finishedAt: iso(2 * MINUTE) }, captures: [ran("idle", "done", 2 * MINUTE, 40)] });
   f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: { off: now - MINUTE } });
   f.runs("fleet-box-watch.json", { version: 1, at: now, boxes: {
     cap: quiet(now, 1000), held: quiet(now, 2000), freeze: quiet(now, 1000), shared: quiet(now, 1000), parked: quiet(now, 60 * MINUTE),
@@ -86,8 +86,8 @@ test("silence is told only for a box that should be on: never a parked one or on
 test("jobs running and waiting, and the last hour's captures by reader: a facts job, a cancelled job and a skipped capture are none", () => {
   const samples = figures(known());
   assert.deepEqual(lines(samples, "jobs"), ["running=1", "waiting=1"]);
-  assert.deepEqual(lines(samples, "captures_last_hour"), ["guidepup done=3", "guidepup failed=1", "own done=1", "own failed=0"]);
-  assert.deepEqual(lines(samples, "capture_seconds_last_hour"), ["guidepup median=20", "guidepup p90=90", "own median=40", "own p90=40"]);
+  assert.deepEqual(lines(samples, "captures_last_hour"), ["guidepup done=1", "guidepup failed=0", "own done=3", "own failed=1"]);
+  assert.deepEqual(lines(samples, "capture_seconds_last_hour"), ["guidepup median=40", "guidepup p90=40", "own median=20", "own p90=90"]);
 });
 
 test("boxes idle while a job waits are counted, and 0 when none waits", () => {
@@ -167,7 +167,7 @@ test("each kind of error once, from a known record, with its box, job and reader
     "capture-timed-out idle 6 own",
     "foreign-window idle 6 own",
     "memory-low shared none none",
-    "own-nvda-no-document cap 1 guidepup",
+    "own-nvda-no-document cap 1 own",
     "reader-restarted shared none none",
     "update-failed cap none none",
     "update-failed held none none",
@@ -284,13 +284,13 @@ function memoryLine(captures: Parameters<ReturnType<typeof known>["job"]>[1]["ca
 
 test("A11-1095: a low-memory line takes the job and reader of the capture under way on its box, else of one ended up to 60 s before", () => {
   const f = fleet(NOW);
-  const own = { request: { body: { screenReaderBackend: "own" } } };
+  const guidepup = { request: { body: { screenReaderBackend: "guidepup" } } };
   const running = [{ box: "idle", status: "dispatched" as const, startedAt: f.iso(6 * MINUTE) }];
   const ended = (before: number) => [{ box: "idle", status: "done" as const, startedAt: f.iso(10 * MINUTE), finishedAt: f.iso(5 * MINUTE + before) }];
-  assert.equal(memoryLine(running, { job: own }), "8 own");
-  assert.equal(memoryLine(running), "8 guidepup");
-  assert.equal(memoryLine([{ box: "idle", status: "done", startedAt: f.iso(6 * MINUTE), finishedAt: f.iso(4 * MINUTE) }]), "8 guidepup", "ended after the line");
-  assert.equal(memoryLine(ended(59_000)), "8 guidepup", "in the gap between two captures");
+  assert.equal(memoryLine(running, { job: guidepup }), "8 guidepup");
+  assert.equal(memoryLine(running), "8 own");
+  assert.equal(memoryLine([{ box: "idle", status: "done", startedAt: f.iso(6 * MINUTE), finishedAt: f.iso(4 * MINUTE) }]), "8 own", "ended after the line");
+  assert.equal(memoryLine(ended(59_000)), "8 own", "in the gap between two captures");
   assert.equal(memoryLine(ended(61_000)), "none none", "ended too long before");
   assert.equal(memoryLine([]), "none none");
   assert.equal(memoryLine([{ ...running[0]!, box: "cap" }]), "none none", "the capture is on another box");
@@ -302,8 +302,8 @@ test("A11-1095: a low-memory line takes the job and reader of the capture under 
 test("A11-1095: a capture that was handed back within a minute of the line is still its job's, and a refused one never is", () => {
   const f = fleet(NOW);
   const bounced = (ago: number, reason = "timed out before the deadline", box = "idle") => [{ box: "cap", status: "pending" as const, bounces: [{ box, at: f.iso(ago), reason }] }];
-  assert.equal(memoryLine(bounced(5 * MINUTE + 30_000)), "8 guidepup", "ended just before");
-  assert.equal(memoryLine(bounced(5 * MINUTE - 60_000)), "8 guidepup", "was under way");
+  assert.equal(memoryLine(bounced(5 * MINUTE + 30_000)), "8 own", "ended just before");
+  assert.equal(memoryLine(bounced(5 * MINUTE - 60_000)), "8 own", "was under way");
   assert.equal(memoryLine(bounced(5 * MINUTE - 61_000)), "none none", "too long after to be told");
   assert.equal(memoryLine(bounced(5 * MINUTE + 61_000)), "none none", "ended too long before");
   assert.equal(memoryLine(bounced(5 * MINUTE, "refused: busy")), "none none");
@@ -316,8 +316,8 @@ test("A11-1095: of two captures the one under way is the line's, not the one tha
     { box: "idle", status: "dispatched" as const, case: "b", startedAt: f.iso(5 * MINUTE + 10_000) },
     { box: "idle", status: "done" as const, case: "a", startedAt: f.iso(8 * MINUTE), finishedAt: f.iso(5 * MINUTE + 20_000) },
   ];
-  const request = { cases: [{ id: "a", body: {} }, { id: "b", body: { screenReaderBackend: "own" } }] };
-  for (const order of [captures, [...captures].reverse()]) assert.equal(memoryLine(order, { job: { request } }), "8 own");
+  const request = { cases: [{ id: "a", body: {} }, { id: "b", body: { screenReaderBackend: "guidepup" } }] };
+  for (const order of [captures, [...captures].reverse()]) assert.equal(memoryLine(order, { job: { request } }), "8 guidepup");
 });
 
 test("A11-1095: the program goes with a low-memory line, and other errors get no job from a running capture", () => {
@@ -351,17 +351,17 @@ const SECOND = 1000;
 
 test("A11-1151: a crashed browser's line names the job and reader of the one capture that could have held it", () => {
   const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
-  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { during: "capture", here }), "8 guidepup");
-  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { here }), "8 guidepup", "a worker too old to say when");
-  assert.equal(crashLine({ 8: [ran(3 * MINUTE + 4 * SECOND)] }, { during: "capture", here }), "8 guidepup", "started inside the window");
-  assert.equal(crashLine({ 8: [ran(3 * MINUTE)] }, { during: "capture", here }), "8 guidepup", "started at its end");
-  assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 8 * SECOND)] }, { during: "capture", here }), "8 guidepup", "ended at its start");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { during: "capture", here }), "8 own");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { here }), "8 own", "a worker too old to say when");
+  assert.equal(crashLine({ 8: [ran(3 * MINUTE + 4 * SECOND)] }, { during: "capture", here }), "8 own", "started inside the window");
+  assert.equal(crashLine({ 8: [ran(3 * MINUTE)] }, { during: "capture", here }), "8 own", "started at its end");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 8 * SECOND)] }, { during: "capture", here }), "8 own", "ended at its start");
   assert.equal(crashLine({ 8: [ran(6 * MINUTE, undefined, "cap")] }, { during: "capture", here }), "none none", "on another box");
 });
 
 test("A11-1161: a frozen browser's line names the job and reader of the one capture that could have held it, or no job where two could", () => {
   const here = between(3 * MINUTE + 8 * SECOND, 3 * MINUTE);
-  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { kind: "edge-frozen", here }), "8 guidepup");
+  assert.equal(crashLine({ 8: [ran(6 * MINUTE)] }, { kind: "edge-frozen", here }), "8 own");
   assert.equal(crashLine({ 8: [ran(6 * MINUTE, 3 * MINUTE + 4 * SECOND)], 9: [ran(3 * MINUTE + 2 * SECOND)] }, { kind: "edge-frozen", here, reader: "own" }), "none own");
 });
 
@@ -378,14 +378,14 @@ test("A11-1151: a box 13 s ahead at a capture boundary is not given the next cap
   // Job 8 ended 3 min 10 s ago and job 9 started 3 min ago. The box's clock puts a crash of job 8 inside job 9.
   const jobs = { 8: [ran(6 * MINUTE, 3 * MINUTE + 10 * SECOND)], 9: [ran(3 * MINUTE)] };
   const crashedAt = 3 * MINUTE + 11 * SECOND;
-  assert.equal(crashLine(jobs, { during: "capture", here: between(crashedAt + 6 * SECOND, crashedAt - 2 * SECOND) }), "8 guidepup", "job 9 had not started");
+  assert.equal(crashLine(jobs, { during: "capture", here: between(crashedAt + 6 * SECOND, crashedAt - 2 * SECOND) }), "8 own", "job 9 had not started");
   assert.equal(crashLine(jobs, { during: "capture", here: between(3 * MINUTE + 12 * SECOND, 3 * MINUTE - 2 * SECOND) }), "none none", "either could be it");
   assert.equal(crashLine(jobs, { during: "capture", here: between(3 * MINUTE + 12 * SECOND, 3 * MINUTE - 2 * SECOND), reader: "own" }), "none own", "the box's own reader is kept");
 });
 
 test("A11-1151: two captures of one job across the window still name it", () => {
   const passes = [ran(6 * MINUTE, 3 * MINUTE + 2 * SECOND), ran(3 * MINUTE)];
-  assert.equal(crashLine({ 8: passes }, { during: "capture", here: between(3 * MINUTE + 6 * SECOND, 3 * MINUTE - 2 * SECOND) }), "8 guidepup");
+  assert.equal(crashLine({ 8: passes }, { during: "capture", here: between(3 * MINUTE + 6 * SECOND, 3 * MINUTE - 2 * SECOND) }), "8 own");
 });
 
 test("A11-1151: no job is named without the box's clock or for a browser no capture had, and only a closing one may have outlasted its capture", () => {
@@ -394,7 +394,7 @@ test("A11-1151: no job is named without the box's clock or for a browser no capt
   assert.equal(crashLine(running, { during: "capture" }), "none none", "the box's clock is unknown");
   assert.equal(crashLine(running, { during: "waiting", here }), "none none");
   const ended = (before: number) => ({ 8: [ran(9 * MINUTE, 3 * MINUTE + 8 * SECOND + before)] });
-  assert.equal(crashLine(ended(60 * SECOND), { during: "closing", here }), "8 guidepup");
+  assert.equal(crashLine(ended(60 * SECOND), { during: "closing", here }), "8 own");
   assert.equal(crashLine(ended(61 * SECOND), { during: "closing", here }), "none none");
   assert.equal(crashLine(ended(SECOND), { during: "capture", here }), "none none", "that capture was over");
   assert.equal(crashLine(ended(SECOND), { here }), "none none");
@@ -430,17 +430,17 @@ test("A11-1095: the line's capture at its limits: started at the line's time, en
   const at = 5 * MINUTE;
   const done = (startedAgo: number, endedAgo: number) => [{ box: "idle", status: "done" as const, startedAt: f.iso(startedAgo), finishedAt: f.iso(endedAgo) }];
   const bounced = (ago: number) => [{ box: "cap", status: "pending" as const, bounces: [{ box: "idle", at: f.iso(ago), reason: "timed out" }] }];
-  assert.equal(memoryLine([{ box: "idle", status: "dispatched", startedAt: f.iso(at) }]), "8 guidepup");
-  assert.equal(memoryLine(done(10 * MINUTE, at + 60_000)), "8 guidepup");
+  assert.equal(memoryLine([{ box: "idle", status: "dispatched", startedAt: f.iso(at) }]), "8 own");
+  assert.equal(memoryLine(done(10 * MINUTE, at + 60_000)), "8 own");
   assert.equal(memoryLine(done(10 * MINUTE, at + 60_001)), "none none");
-  assert.equal(memoryLine(bounced(at - 60_000)), "8 guidepup");
+  assert.equal(memoryLine(bounced(at - 60_000)), "8 own");
   assert.equal(memoryLine(bounced(at - 60_001)), "none none");
 });
 
 test("A11-1095: of several captures near a line: under way before ended, then the last to end, then the last to start", () => {
   const f = fleet(NOW);
   const own = { id: "own", body: { screenReaderBackend: "own" } };
-  const request = { cases: [own, { id: "gp", body: {} }] };
+  const request = { cases: [own, { id: "gp", body: { screenReaderBackend: "guidepup" } }] };
   const run = (name: string, startedAgo: number, endedAgo?: number) => ({ box: "idle", case: name, startedAt: f.iso(startedAgo),
     ...(endedAgo === undefined ? { status: "dispatched" as const } : { status: "done" as const, finishedAt: f.iso(endedAgo) }) });
   const handedBack = { box: "cap", case: "own", status: "pending" as const, bounces: [{ box: "idle", at: f.iso(5 * MINUTE - 30_000), reason: "timed out" }] };

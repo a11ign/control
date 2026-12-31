@@ -50,3 +50,5 @@ The chairman decided on 2026-12-17 that the owner (Claude, delegated by the chai
 **Consequence:** until A11-668 produces the self-agreement report, gate 1 cannot be met, so the owner can make no move under this amendment until then.
 
 **2026-12-22 (A11-813).** The chairman approved, on 2026-12-21, moving `nvda.version` to 2026.3.2 with the worker that carries guidepup 0.41.1 (worker 0.26.0). Windows, Edge and Node do not move.
+
+**2026-12-31 (A11-933).** The chairman approved replacing guidepup with our own reader on every box, on the condition that a comparison of all development pages shows no difference our reader causes. It is recorded in a11ign/announcement-emulator's `docs/two-readers-final-a11-933.md`. The pins move to worker 0.46.0 and to the build of our NVDA it reads with. `nvda.version`, Windows, Edge and Node do not move.
