@@ -220,6 +220,11 @@ test("told, used, idle again: a new notice. Told, then a second job in the same 
   const [again] = notices(t);
   assert.notEqual(again!.id, first!.id);
   assert.deepEqual(boxesOf([again!]), [["w2"]]);
+  t.told(again!);
+  t.tick(MIN);
+  idleFor(t, 0, "w2");
+  notices(t);
+  assert.deepEqual(t.record().noticeHistory!.map(({ id }) => id), [first!.id, again!.id], "the history keeps each closed one");
   t.done();
 });
 
