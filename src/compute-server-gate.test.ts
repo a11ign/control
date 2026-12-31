@@ -30,6 +30,9 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
   for (const folder of ["bin", "origin"]) mkdirSync(join(home, folder));
   git("origin", "init", "-q", "-b", "main");
   const commit = (text: string) => { writeFileSync(join(home, "origin/version"), `${text}\n`); git("origin", "add", "."); git("origin", "commit", "-qm", text); return git("origin", "rev-parse", "HEAD"); };
+  mkdirSync(join(home, "origin/set"));
+  writeFileSync(join(home, "origin/set/captures"), "the repository's\n");
+  writeFileSync(join(home, "origin/set/host-records.json"), "{}");
   const main = commit("main");
   execFileSync("git", ["clone", "-q", join(home, "origin"), join(home, "repo")], { env: sandboxGitEnv() });
   git("origin", "checkout", "-qb", "work");
@@ -65,6 +68,17 @@ test("a pass of some pages is read beside an earlier one, and one that fails say
   assert.deepEqual(ask("status").said.trim().split("\n").map((line) => JSON.parse(line).state), ["done", "failed"]);
   mkdirSync(join(home, "runs/three"));
   assert.equal(JSON.parse(ask("status three").said).state, "under way");
+}));
+
+test("a pass is scored against the captures the owner has put on the server, and by the repository's own where there are none", () => onAServer(({ home, ask, main }) => {
+  writeFileSync(join(home, "bin/foresay-loop"), '#!/bin/sh\ncd "$FORESAY_REPO/set" && cat captures && ls\n', { mode: 0o755 });
+  ask(`submit before ${main} --full why`);
+  assert.equal(ask("log before").said, "the repository's\ncaptures\nhost-records.json\n");
+  mkdirSync(join(home, "new/set"), { recursive: true });
+  writeFileSync(join(home, "new/set/captures"), "the owner's\n");
+  execFileSync("tar", ["-czf", join(home, "fleet-records.tar.gz"), "-C", join(home, "new"), "set/captures"]);
+  ask(`submit after ${main} --full why`);
+  assert.equal(ask("log after").said, "the owner's\ncaptures\n");
 }));
 
 test("what is no pass of a commit of the repository is refused, and nothing is started", () => onAServer(({ home, ask, main, fork }) => {
