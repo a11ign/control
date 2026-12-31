@@ -29,6 +29,17 @@ test("A11-1092: fleetStatus says of an idle trial box since when, who waits and 
   assert.equal(asked, 0);
 });
 
+test("A11-1159: the line names the jobs that wait and could use the box, and how the holder's notice stands, never that the trial may be ended", async () => {
+  const lineFor = async (more: Record<string, unknown>) =>
+    (await fleetStatus({ ...idleStatusDeps(1), trialIdle: () => ({ boxes: [{ ...IDLE_BOX, waiting: [], ask: "none", ...more }] }) })).trialLines[0]!;
+  const jobs = [{ id: "fj-1", label: "A11-1158" }];
+  const told = await lineFor({ waitingJobs: jobs, notice: "told 2026-12-28T14:45:10.000Z" });
+  assert.match(told, /; idle 42 min; job fj-1 \(A11-1158\) waits and could use it; A11-1050 told 14:45Z$/);
+  assert.match(await lineFor({ waitingJobs: [...jobs, { id: "fj-2", label: "A11-9" }], notice: "not told yet" }),
+    /; jobs fj-1 \(A11-1158\), fj-2 \(A11-9\) wait and could use it; A11-1050 not told yet$/);
+  assert.match(await lineFor({}), /; idle 42 min$/);
+});
+
 test("A11-1092: when the idle boxes cannot be told, the trial lines stand and one line says why", async () => {
   const status = await fleetStatus({ ...idleStatusDeps(1), trialIdle: () => ({ unread: "usage: remote.ts submit" }) });
   assert.match(status.trialLines[0]!, /^TRIAL a11y-worker-10: r@1\.0\.0 for A11-1050 since \S+$/);

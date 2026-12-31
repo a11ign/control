@@ -1067,6 +1067,55 @@
       }
     },
     {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Jobs waiting, and idle minutes of the trial boxes they could use",
+      "description": "Jobs waiting in the queue, and the idle minutes, added up, of the trial boxes that a queued job with no box could have. Who holds them is in `fleet status`. No data for the minutes: the waits or the fleet could not be read.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "a11y_fleet_jobs{state=\"waiting\"}",
+          "legendFormat": "jobs waiting"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "a11y_fleet_trial_idle_minutes_while_job_waits",
+          "legendFormat": "idle trial minutes"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
       "id": 13,
       "type": "timeseries",
       "title": "Free memory by box",
@@ -1077,7 +1126,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 66,
+        "y": 74,
         "w": 24,
         "h": 8
       },

@@ -441,6 +441,19 @@ test("idle: who waits, since when, and each ask that closed; it writes nothing, 
   t.done();
 });
 
+test("the fleet command: notices in lines and with --json, when there is one, none, or the fleet cannot be read", async () => {
+  const t = rig({ boxes: ["w2"] });
+  assert.equal((await fleet(t, "trial", "notices")).out, "no holder has anything to be told\n");
+  const id = t.job({ kind: "count", count: 1 }, { label: "A11-9" });
+  ledgerClaims(t.ledger).enqueue((t.store.readRequest(id) as { ok: true; value: JobRequest }).value);
+  assert.match((await fleet(t, "trial", "notices")).out, /^notice tn-[0-9a-f]{8}, not told yet, for A11-1050:\n {2}Idle on your trial \(A11-1050\): w2 \(60 min\)\. /);
+  assert.equal((JSON.parse((await fleet(t, "trial", "notices", "--json")).out) as { asks: unknown[] }).asks.length, 1);
+  assert.match((await fleet(t, "trial", "wait", "--label", "A11-9", "--stop")).out, /\nnotice tn-[0-9a-f]{8}, not told yet, for A11-1050:\n/);
+  t.fleet.broken = "no inventory";
+  assert.equal((await fleet(t, "trial", "notices")).out, "nobody is told, because the fleet could not be read: no inventory\n");
+  t.done();
+});
+
 /** The `fleet` command with its route turned back into this process's own `remote`. */
 async function fleet(t: ReturnType<typeof rig>, ...argv: string[]): Promise<{ code: number; out: string; err: string }> {
   const results: ReturnType<typeof remote>[] = [];
@@ -490,7 +503,7 @@ test("a remote half with no waits configured refuses the trial commands", () => 
 
 test("every `fleet trial` subcommand the client names is one the remote half takes", async () => {
   const t = rig();
-  assert.deepEqual([...TRIAL_SUBCOMMANDS].sort(), ["idle", "keep", "told", "wait"]);
+  assert.deepEqual([...TRIAL_SUBCOMMANDS].sort(), ["idle", "keep", "notices", "told", "wait"]);
   for (const sub of TRIAL_SUBCOMMANDS) {
     const { err } = await fleet(t, "trial", sub);
     assert.doesNotMatch(err, /^usage: /, sub);

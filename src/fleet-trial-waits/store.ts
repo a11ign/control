@@ -1,6 +1,6 @@
 /**
- * WHO WAITS FOR A BOX, AND WHAT EACH TRIAL'S HOLDER WAS ASKED (A11-1092). One versioned JSON file beside `trials.json`: the waits, the open asks, the keeps,
- * when each trial box was last seen busy, and the asks that have closed. Every change is one read-decide-write under `waits.lock` (`file-lock.ts`), and the
+ * WHO WAITS FOR A BOX, AND WHAT EACH TRIAL'S HOLDER WAS ASKED (A11-1092) AND TOLD (A11-1159). One versioned JSON file beside `trials.json`: the waits, the open
+ * asks and notices, the keeps, when each trial box was last seen busy, and the asks and notices that have closed. Every change is one read-decide-write under `waits.lock` (`file-lock.ts`), and the
  * file is replaced by rename. Times are epoch milliseconds.
  *
  * A FILE NOBODY CAN READ IS NOT AN EMPTY ONE: nobody is asked, nothing is ended, nothing is written over it, and the reason is returned.
@@ -47,6 +47,14 @@ export type Keep = { box: string; holder: string; until: number; reason: string;
 
 export type ClosedAsk = Omit<Ask, "trialStartedAt" | "failed" | "notStarted"> & { closedAt: number; outcome: string };
 
+/** A box a notice names. `ended` marks one whose idle spell is over (A11-1159). */
+export type NoticeBox = { box: string; trialStartedAt: string; idleSince: number; ended?: true };
+
+/** What one trial holder is told of its idle boxes while jobs wait (A11-1159). It ends nothing, unlike an `Ask`. */
+export type Notice = { id: string; holder: string; boxes: NoticeBox[]; jobs: { id: string; label: string }[]; openedAt: number; toldAt: number | null };
+
+export type ClosedNotice = Notice & { closedAt: number; outcome: string };
+
 export type WaitRecord = {
   version: typeof WAITS_VERSION;
   waits: Wait[];
@@ -54,6 +62,9 @@ export type WaitRecord = {
   keeps: Keep[];
   lastBusy: Record<string, number>;
   history: ClosedAsk[];
+  /** Optional, and the version stays 1: the control machine's checkouts can be one build apart, and an older build keeps keys it does not know. */
+  notices?: Notice[];
+  noticeHistory?: ClosedNotice[];
 };
 
 export const emptyRecord = (): WaitRecord => ({ version: WAITS_VERSION, waits: [], asks: [], keeps: [], lastBusy: {}, history: [] });
@@ -72,7 +83,8 @@ export function closeAsks(record: WaitRecord, gone: ReadonlyMap<string, string>,
 }
 
 const isWhole = (parsed: Partial<WaitRecord> | null): parsed is WaitRecord => parsed?.version === WAITS_VERSION
-  && [parsed.waits, parsed.asks, parsed.keeps, parsed.history].every(Array.isArray) && typeof parsed.lastBusy === "object" && parsed.lastBusy !== null;
+  && [parsed.waits, parsed.asks, parsed.keeps, parsed.history].every(Array.isArray) && typeof parsed.lastBusy === "object" && parsed.lastBusy !== null
+  && [parsed.notices, parsed.noticeHistory].every((list) => list === undefined || Array.isArray(list));
 
 export class WaitStore {
   readonly path: string;

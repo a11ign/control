@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { remote } from "../fleet-jobs/remote.ts";
 import { HEARTBEAT_STALE_MS } from "../fleet-jobs/view.ts";
@@ -245,13 +245,20 @@ test("silence is told as of the watch's last tick, a watch nobody keeps is not r
 test("A11-1092: each idle trial box's seconds, how many idle unkept ones stand while a ticket waits, and how many wait, with no ticket key", () => {
   const boxes = [{ box: "w2", idleSeconds: 900, kept: false }, { box: "w3", idleSeconds: 60, kept: true }, { box: "w4", idleSeconds: null, kept: false }];
   const sent = (waiting: number) => {
-    const samples = figures(known(), { trialIdle: () => ({ boxes, waiting }) });
+    const samples = figures(known(), { trialIdle: () => ({ boxes, waiting, idleMinutesWhileJobWaits: 7 }) });
+    assert.deepEqual(lines(samples, "trial_idle_minutes_while_job_waits"), ["=7"]);
     return ["trial_box_idle_seconds", "trial_boxes_idle_while_ticket_waits", "tickets_waiting_for_box"].map((name) => lines(samples, name));
   };
   assert.deepEqual(sent(2), [["w2=900", "w3=60"], ["=1"], ["=2"]]);
   assert.deepEqual(sent(0)[1], ["=0"]);
   assert.deepEqual(sent(1)[1], ["=1"]);
-  assert.doesNotMatch(JSON.stringify(figures(known(), { trialIdle: () => ({ boxes, waiting: 1 }) })), /A11-/);
+  assert.doesNotMatch(JSON.stringify(figures(known(), { trialIdle: () => ({ boxes, waiting: 1, idleMinutesWhileJobWaits: 0 }) })), /A11-/);
+});
+
+test("A11-1159: The boxes dashboard shows the idle trial minutes beside the jobs that wait", () => {
+  const { panels } = JSON.parse(readFileSync(new URL("../../grafana/the-boxes.json", import.meta.url), "utf8")) as { panels: { targets?: { expr: string }[] }[] };
+  const shown = panels.map((panel) => (panel.targets ?? []).map(({ expr }) => expr));
+  assert.ok(shown.some((exprs) => exprs.includes('a11y_fleet_jobs{state="waiting"}') && exprs.includes("a11y_fleet_trial_idle_minutes_while_job_waits")));
 });
 
 test("A11-1092: trial waits that cannot be read give no figure, never a zero, and say so", () => {

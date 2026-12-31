@@ -165,8 +165,26 @@ export function ownershipOf({ record, jobs, now }: { record: TrialRecord; jobs: 
 /** How long a holder has to answer, from when it was told that another ticket waits for its idle trial box (A11-1092). */
 export const ANSWER_MS = 10 * 60_000;
 
+/**
+ * THE COMMANDS THAT PUT THESE BOXES BACK ON PRODUCTION (A11-1159), in a checkout of control: one for those that carry only the worker's trial, one for those that
+ * also carry our own NVDA.
+ */
+export function putBackCommands(holder: string, boxes: { box: string; ownNvda?: string }[]): string[] {
+  const limit = (own: boolean): string => boxes.filter(({ ownNvda }) => (ownNvda !== undefined) === own).map(({ box }) => box).join(",");
+  const [plain, own] = [limit(false), limit(true)];
+  return [
+    ...(plain ? [`pnpm run fleet:deploy -- --limit=${plain} --allow-protocol-change`] : []),
+    ...(own ? [`pnpm run fleet:own-nvda -- --put-back --owner=${holder} --limit=${own} --allow-protocol-change`] : []),
+  ];
+}
+
 /** What is known of a trial box nobody is using (A11-1092), as `fleet trial idle` answers it. `ask` is `none`, `not told yet`, `told <time>`, `ending` or `could not be ended`. */
-export type TrialIdle = { idleSince: string | null; waiting: string[]; ask: string; askReason: string | null; keptUntil: string | null; keptReason: string | null };
+export type TrialIdle = {
+  idleSince: string | null; waiting: string[]; ask: string; askReason: string | null; keptUntil: string | null; keptReason: string | null;
+  /** The queued jobs that have no box and could use this one, and how its holder's notice stands: `not told yet` or `told <time>` (A11-1159). */
+  waitingJobs?: { id: string; label: string }[];
+  notice?: string;
+};
 
 /** `fleet trial idle` as a status reads it: each trial box, or why they could not be told. */
 export type TrialIdleRead = { boxes: (TrialIdle & { box: string; holder: string })[] } | { unread: string };
@@ -192,8 +210,8 @@ export function trialStatuses({ records, jobsOf, now, idle = null }: { records: 
 function idleOf({ box, owner }: TrialRecord, idle: TrialIdleRead | null): Partial<TrialIdle> {
   const found = idle !== null && "boxes" in idle ? idle.boxes.find((entry) => entry.box === box && entry.holder === owner) : undefined;
   if (!found) return {};
-  const { idleSince, waiting, ask, askReason, keptUntil, keptReason } = found;
-  return { idleSince, waiting, ask, askReason, keptUntil, keptReason };
+  const { idleSince, waiting, ask, askReason, keptUntil, keptReason, waitingJobs, notice } = found;
+  return { idleSince, waiting, ask, askReason, keptUntil, keptReason, ...(waitingJobs ? { waitingJobs } : {}), ...(notice ? { notice } : {}) };
 }
 
 /** What excusing needs: the trial file, and each owner's fleet jobs (null when they could not be read). */
@@ -286,15 +304,27 @@ function askWords(holder: string, ask: string, reason: string | null | undefined
   return `${holder} told ${clock(told)}, its trial here may be ended from ${clock(told + ANSWER_MS)} unless it submits a job or keeps the box${refused}`;
 }
 
+function jobWords(jobs: { id: string; label: string }[]): string | null {
+  if (!jobs.length) return null;
+  const named = jobs.map(({ id, label }) => `${id} (${label})`).join(", ");
+  return jobs.length === 1 ? `job ${named} waits and could use it` : `jobs ${named} wait and could use it`;
+}
+
+/** A notice ends nothing, so its words never say that the trial may be ended. */
+function noticeWords(holder: string, notice: string | undefined): string | null {
+  if (notice === undefined) return null;
+  return notice.startsWith("told ") ? `${holder} told ${clock(Date.parse(notice.slice("told ".length)))}` : `${holder} ${notice}`;
+}
+
 /** How long a trial box has been idle, who waits for one and how the question to its holder stands; empty for a box in use or one nothing is known of. */
-export function idleWords(holder: string, { idleSince, waiting = [], ask = "none", askReason, keptUntil, keptReason }: Partial<TrialIdle>, now: number): string {
+export function idleWords(holder: string, { idleSince, waiting = [], ask = "none", askReason, keptUntil, keptReason, waitingJobs = [], notice }: Partial<TrialIdle>, now: number): string {
   if (!idleSince) return "";
   const waits = waiting.length ? `${waiting.join(", ")} ${waiting.length === 1 ? "waits" : "wait"} for a box` : null;
   const kept = keptUntil ? `kept by ${holder} until ${clock(Date.parse(keptUntil))}: ${keptReason}` : null;
-  return [`idle ${hours(now - Date.parse(idleSince))}`, waits, kept, askWords(holder, ask, askReason)].filter(Boolean).join("; ");
+  const idle = `idle ${hours(now - Date.parse(idleSince))}`;
+  return [idle, jobWords(waitingJobs), noticeWords(holder, notice), waits, kept, askWords(holder, ask, askReason)].filter(Boolean).join("; ");
 }
 
-/** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
 /** The commands that undo what a box's record names: the worker's trial, our own NVDA, or both. */
 function putBackAdvice({ release, ownNvda, owner, box }: TrialStatus): string {
   if (ownNvda === undefined) return "pnpm run fleet:deploy";
@@ -302,6 +332,7 @@ function putBackAdvice({ release, ownNvda, owner, box }: TrialStatus): string {
   return release === NO_WORKER_TRIAL ? `pnpm run fleet:own-nvda -- --off ${own}` : `pnpm run fleet:own-nvda -- --put-back ${own} --allow-protocol-change`;
 }
 
+/** The lines `fleet:status` prints: one `TRIAL` per box, and `TRIAL ORPHANED` instead for an orphaned one. */
 export function trialLines(statuses: TrialStatus[], now: number): string[] {
   return statuses.map((status) => {
     const words = idleWords(status.owner, status, now);

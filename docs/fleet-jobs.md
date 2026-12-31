@@ -134,7 +134,7 @@ pnpm run fleet -- lease list [--json]              # who holds which boxes, and 
 ```
 
 - **`lease list --json` also says of each box whether it can be used** (A11-1088): `boxes` has one row `{ box, out, trial }` for each inventory box, in inventory order. `trial` is the owner in the box's trial record, or null. `out` is null for a box that is working, and otherwise the first of these that applies, in words: parked; unreachable at the last sweep (`unreachableSince` in `/var/lib/a11y-fleet-sweep/since.json`); off the manifest in the drift record, which is left out for a box with a trial record. A box that auto-off switched off is not out, and a leased box is not either: its lease is in `leases`. When the inventory, the drift record, the trial records or the sweep record cannot be read (a sweep that has never run included), `boxes` is null and `boxesUnread` says why; `leases` and `queue` are answered all the same.
-- **A job that cannot get its boxes waits in the queue**, `queued`, and `job status` shows its **place**, its **estimated start** and who it **waits on** (`--json` carries `queue: { place, of, estimatedStart, estimateReason, waitingOn }`). The estimate is worked out from the leases' expected ends and the service's last 20 completed captures (⌈captures ÷ boxes⌉ × the mean capture, where a page job's captures are its pages × passes and a case job's are its cases). Where an input is missing it says `unknown` and why; it never guesses.
+- **A job that cannot get its boxes waits in the queue**, `queued`, and `job status` shows its **place**, its **estimated start** and who it **waits on** (`--json` carries `queue: { place, of, estimatedStart, estimateReason, waitingOn }`). A queued job that has no box also names the idle trial boxes it could use and who holds them (A11-1159, "Keeping a trial box you are not using" below). The estimate is worked out from the leases' expected ends and the service's last 20 completed captures (⌈captures ÷ boxes⌉ × the mean capture, where a page job's captures are its pages × passes and a case job's are its cases). Where an input is missing it says `unknown` and why; it never guesses.
 - **Fair use.** Jobs are served in the order they were submitted: a box goes to the **oldest waiting job that can use it**, and a job holds up only the boxes it can use (A11-1114). A job that names boxes reserves only those boxes against the jobs behind it, and a `--same-box-as` job reserves the boxes it still wants. A job for a number of boxes, or `ready`, reserves every box except those it **cannot use**, held ones included. All-or-nothing jobs (`--all-at-once`, `--each-box`, `--idle-before`, `ready`, cases) do so too, so a large job is never starved by a stream of small ones.
   - **What it cannot use** comes from the records: a parked box, one on the drift record, one on a worker trial (for a `--trial` job: every box no record says carries its release). A flexible job also cannot use a free box its last look did not get (not ready, busy, warming), until that box is next booked, and a running one the boxes it has had. An all-or-nothing job never gives up a box that is only not ready.
   - **It is kept right while the job waits.** `submit` writes it as the job joins the queue, and the service works it out again for every waiting job before it reads any job's turn and again before it takes boxes, so a box that is put back is reserved at once by the oldest job that can use it. Records that cannot be read leave it as it was, and a job that has none reserves every box.
@@ -211,7 +211,7 @@ fleet trial keep a11y-worker-10 --label A11-1050 --for 2h --reason "a second pas
 
 **Installing the timer** (the Owner, on the agents host, once `~/.atomaut/fleet-cli` holds the program): `ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-trial-ends-schedule.yml`; the same with `-e fleet_trial_ends_timer=absent` takes it away. It holds no GitHub login, so `fleet:deploy` reads the fleet holds without a credential.
 
-**The figures** `a11y_fleet_trial_box_idle_seconds{box}`, `a11y_fleet_trial_boxes_idle_while_ticket_waits` and `a11y_fleet_tickets_waiting_for_box` are on The boxes dashboard. They name no ticket: who waits is in `fleet status` and `fleet trial idle`.
+**The figures** `a11y_fleet_trial_box_idle_seconds{box}`, `a11y_fleet_trial_boxes_idle_while_ticket_waits`, `a11y_fleet_tickets_waiting_for_box` and `a11y_fleet_trial_idle_minutes_while_job_waits` are on The boxes dashboard. They name no ticket: who waits is in `fleet status` and `fleet trial idle`.
 
 **What a wait is.** A ticket that needs a box and finds none free says so, and says it again while it waits: a wait that is not refreshed for 5 minutes lapses. The board does this once a minute for a run that waits for boxes (`fleetBoxes`), types each question into the holder's pane, and says `told` only after the pane took it. A holder with no live run is not told, so its 10 minutes do not start and its trial is not ended. `fleet status` and `pnpm run fleet:status` add to each idle trial box's `TRIAL` line how long it has been idle, who waits, and how the question to its holder stands; `--json` carries `idleSince`, `waiting`, `ask` (`none`, `not told yet`, `told <time>`, `ending`, `could not be ended`), `keptUntil` and `keptReason`.
 
@@ -224,6 +224,21 @@ fleet trial idle                                     # read only: the idle trial
 ```
 
 Each takes `--json`. The record is `/var/lib/a11y-fleet-trials/waits.json` on the control plane. When it, or the trials, leases, jobs, inventory, drift or sweep records cannot be read, nobody is asked and nothing is ended, and `fleet trial idle` says which.
+
+**When a queued job has no box, the holder is told, and nothing is ended (A11-1159).** A run that waits for its own queued job registers no wait, so nobody is asked for it. A **notice** covers this. A job has no box when it is queued, is in line, captures pages or cases without `--trial`, names no boxes, and fewer boxes are free for it than it needs to start (one, or its whole count with `--all-at-once`, `--every-box`, `--each-box`, `--idle-before` or cases). When such a job could use a trial box of another ticket that is working, not kept and idle for more than 10 minutes, the box's holder has one notice, which names every such box and every such job:
+
+```
+Idle on your trial (A11-1046): a11y-worker-10 (29 min), a11y-worker-14 (29 min). Job fj-20261230T082416Z-3d00ad (A11-1158) is queued and has no box it can use. If you are done with these boxes, put them back, in a checkout of control: pnpm run fleet:deploy -- --limit=a11y-worker-10,a11y-worker-14 --allow-protocol-change. A box that is asleep is woken first: pnpm run fleet:wake -- a11y-worker-10 a11y-worker-14. Nothing is put back unless you do it. If you still need one: fleet trial keep <box> --label A11-1046 --for 1h --reason "<why>"
+```
+
+- **A notice is not an ask.** It ends nothing, however long it goes unanswered. An ask (above) is only for a ticket that registered a wait, and a box with an open ask is in no notice.
+- **You are told once per idle spell of a box.** The spell ends when the box is used, its trial ends or is replaced, or you keep it. A box that goes idle later gets a notice of its own.
+- **Who hands it out.** `fleet trial notices` answers every notice nobody was told, and `fleet trial wait` hands them out beside its asks. Whoever delivers one says `fleet trial told tn-1a2b3c4d`. A holder with no live run is not told, and the status says `not told yet`.
+- **Where it shows.** `fleet job status` of the queued job says `idle on a trial, so not for this job: a11y-worker-10, a11y-worker-14 (A11-1046, idle 19 min); only A11-1046 puts them back` from the first idle minute (`--json`: `queue.idleTrials`, or `queue.idleTrialsUnread` with why it cannot be told). `fleet status` puts the waiting jobs and `not told yet` or `told <time>` after the box's idle minutes. `fleet trial idle` lists the starved jobs, the notices and their history of 30 days.
+
+```bash
+fleet trial notices                                  # one pass, then every notice nobody was told yet
+```
 
 ### Deploys side by side (A11-1094)
 
@@ -408,6 +423,7 @@ cat ~/.local/state/a11ign/fleet-figures.json                        # the last a
 | `a11y_fleet_error_lines_waiting`, `a11y_fleet_error_lines_lost_total` | error lines kept for a later send, and lines dropped because the kept ones passed 5000 lines or 1 MB |
 | `a11y_fleet_service_up`, `a11y_fleet_source_read{source}` | the job service's heartbeat is under 30 s old; each record the figures were made from was read |
 | `a11y_fleet_trial_box_idle_seconds{box}`, `a11y_fleet_trial_boxes_idle_while_ticket_waits`, `a11y_fleet_tickets_waiting_for_box` | how long each idle trial box has been idle (A11-1092); idle ones not kept while a ticket waits; the waits no free box satisfies. Absent when they cannot be read |
+| `a11y_fleet_trial_idle_minutes_while_job_waits` | the idle minutes, added up, of the trial boxes a queued job with no box could have (A11-1159); 0 when there is none. Absent when the records cannot be read |
 | `a11y_fleet_copy_behind_minutes{copy}` | whole minutes a copy of control (`control`, `fleet-jobs`, `fleet-cli`) has lacked a commit of `main`; 0 on it. Absent when it cannot be told |
 | `a11y_fleet_copy_waits{copy,reason}` | 1 for the reason that holds for the copy now, 0 for the others |
 
