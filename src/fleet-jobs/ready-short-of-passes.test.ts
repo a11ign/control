@@ -177,7 +177,7 @@ test("an all-at-once count of 2 passes with every box on a trial waits past the 
 /** w3 is silent until a count has woken it. */
 function trialFleet(given: Given) {
   const woken = new Set<string>();
-  const t = fleet({ ...given, over: { health: async (box) => box.name === "w3" && !woken.has("w3") ? null : { busy: false, code: "c", environment: {}, policy: {} } } });
+  const t = fleet({ ...given, over: { health: async (box) => box.name === "w3" && !woken.has("w3") ? null : { busy: false, code: "c", environment: {}, policy: {} }, ...given.over } });
   const choose = t.deps.boxes.choose.bind(t.deps.boxes);
   t.deps.boxes.choose = async (request, claimed, everyBox) => {
     const choice = await choose(request, claimed, everyBox);
@@ -202,5 +202,62 @@ test("a trial job whose sleeping box cannot be woken waits up to the limit, and 
   assert.ok(t.waits(id), JSON.stringify(t.store.readState(id)));
   await t.later();
   assert.equal(t.state(id).state, "failed");
+  t.done();
+});
+
+test("a sleeping trial box the drift record holds only its worker code against is woken", async () => {
+  const woken = new Set<string>();
+  const health = async (box: { name: string }) => box.name === "w3" && !woken.has("w3") ? null : { busy: false, code: "c", environment: {}, policy: {} };
+  const drift = () => ({ w3: "off the manifest: Worker code is c" });
+  const t = fleet({ onTrial: ["w2", "w3"], asleep: ["w3"], over: { health, drift, driftFields: () => ({ w3: ["Worker code"] }) } });
+  const choose = t.deps.boxes.choose.bind(t.deps.boxes);
+  t.deps.boxes.choose = async (request, claimed, everyBox) => {
+    if (request.kind === "count") woken.add("w3");
+    return choose(request, claimed, everyBox);
+  };
+  const id = t.submitTwoPasses({ kind: "ready" }, { trial: RELEASE });
+  await t.drain();
+  assert.equal(t.state(id).state, "done", JSON.stringify(t.state(id)));
+  t.done();
+});
+
+test("a silent trial box that another job holds is not asked for", async () => {
+  const t = trialFleet({ onTrial: ["w2", "w3"], asleep: ["w3"] });
+  t.hold("w3");
+  const id = t.submitTwoPasses({ kind: "ready" }, { trial: RELEASE });
+  await t.drain();
+  assert.deepEqual(t.asked, [{ kind: "ready" }]);
+  assert.ok(t.waits(id));
+  t.done();
+});
+
+test("an all-at-once count whose box did not wake is not asked for a second time", async () => {
+  const t = fleet({ dead: ["w3"] });
+  t.submit({ kind: "count", count: 2 }, { allAtOnce: true, passes: 2 });
+  await t.drain();
+  assert.deepEqual(t.asked, [{ kind: "count", count: 2 }]);
+  t.done();
+});
+
+test("a ready job whose count is refused waits, and fails after the limit with the reason", async () => {
+  const t = fleet({ asleep: ["w3"] });
+  const choose = t.deps.boxes.choose.bind(t.deps.boxes);
+  t.deps.boxes.choose = async (request, claimed, everyBox) => request.kind === "count" ? { refusal: "made-up refusal" } : choose(request, claimed, everyBox);
+  const id = t.submitTwoPasses();
+  await t.drain();
+  await t.later();
+  assert.match(t.state(id).reason ?? "", /^no box could be had for /);
+  t.done();
+});
+
+test("a job that starts on any of its boxes is not held back for want of one for each pass", async () => {
+  const t = fleet();
+  t.hold("w3");
+  const id = t.submitTwoPasses({ kind: "count", count: 2 });
+  // One tick and no wait for the end: it goes on waiting for the held box.
+  await t.runner.tick();
+  assert.equal(t.store.readState(id)?.ok, true, "it has started on the free box");
+  t.ledger.releaseAll("other");
+  await t.drain();
   t.done();
 });

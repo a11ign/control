@@ -205,7 +205,8 @@ test("every command of one put-back shares one limit", async () => {
 /** The program as the unit runs it, with stand-ins for `ssh` and `pnpm` first on the PATH. 192.0.2.1 is nobody's address (RFC 5737). */
 function program(ssh: string, pnpm: string) {
   const dir = mkdtempSync(join(tmpdir(), "end-idle-"));
-  for (const [name, body] of [["ssh", ssh], ["pnpm", pnpm]] as const) {
+  // `systemctl` fails: should a run ever take this host for the control machine, no unit of this host is started.
+  for (const [name, body] of [["ssh", ssh], ["pnpm", pnpm], ["systemctl", "exit 1"]] as const) {
     writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(dir, name), 0o755);
   }
@@ -230,6 +231,12 @@ test("the program asks over ssh, runs pnpm in this checkout, passes its output o
   assert.match(run.stdout, /out words\n[\s\S]*w2: not-started: fleet:deploy exit 2: REFUSING: err words/);
   assert.match(run.stdout, /REFUSING: err words\n/);
   assert.match(run.log, /'trial-end-done' 'w2' 'not-started'/);
+});
+
+test("A11-1166: the program reads the box's drift again over ssh, after its report", () => {
+  const run = program(SSH, `echo "${STARTED.trim()}"`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.log, /'trial-end-done' 'w2' 'ok'[\s\S]*systemctl start a11y-fleet-drift\.service/);
 });
 
 test("the program: a control machine that answers with an error is said, and nothing is run", () => {
