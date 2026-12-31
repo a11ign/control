@@ -22,7 +22,8 @@
  *     fleet trial wait --label <ticket key> --boxes <N>|--box <name,name>|--stop [--json]    (A11-1092: who waits for a box; the asks nobody was told)
  *     fleet trial told <ask id> [--json]
  *     fleet trial keep <box> --label <holder> --for <time> --reason "<why>" [--json]
- *     fleet trial idle [--json]    (read-only: the idle trial boxes, who waits, each ask and the history)
+ *     fleet trial idle [--json]    (read-only: the idle trial boxes, who waits, each ask and notice, and their history)
+ *     fleet trial notices [--json]    (A11-1159: what no holder has been told yet of its idle boxes that a queued job could use; ends nothing)
  *     fleet status [--json]    (read-only: the boxes over a threshold in the control plane's box record, as `boxAlerts`; A11-784)
  *
  * This is the thin local side. Every call runs `remote.ts` on the control plane, from the service's own checkout, over the SSH route every control
@@ -50,6 +51,7 @@ import { DEFAULT_BODY, PROBES } from "./request-fields.ts";
 import { parseTrialNvda, parseTrialSpec } from "./trial.ts";
 import { factsCommand } from "../fleet-facts/commands.ts";
 import { trialClient } from "../fleet-trial-waits/client.ts";
+import type { IdleAnswer } from "../fleet-trial-waits/commands.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { statusCommand } from "../fleet-box-status/command.ts";
 import { controlPlaneTransport, controlPlaneTransportFor, loadFleetEnv, parseFleetEnv } from "./route.ts";
@@ -422,12 +424,46 @@ function listJobs(options: JobOptions, deps: Deps): number {
   return EXIT.OK;
 }
 
+type IdleTrials = { idleTrials?: { box: string; holder: string; idleSince: string }[]; idleTrialsUnread?: string };
+
+/**
+ * The idle trial boxes a queued job could have, as `fleet trial idle` works them out (A11-1159). Nothing for a job that is not starved, or from a control plane
+ * that is older than `starved`; a reading that failed is said, never taken as none.
+ */
+function idleTrialsFor(id: string, deps: Deps): IdleTrials {
+  const reply = call(deps.transport, ["trial-idle"]);
+  if (!reply.reached || reply.code !== REMOTE_EXIT.OK) return { idleTrialsUnread: failureOf(reply) };
+  try {
+    const { unread, starved } = JSON.parse(reply.stdout) as Partial<IdleAnswer>;
+    if (unread) return { idleTrialsUnread: unread };
+    const row = starved?.find((job) => job.id === id);
+    return row ? { idleTrials: row.boxes } : {};
+  } catch (error) {
+    return { idleTrialsUnread: `fleet trial idle did not answer JSON (${(error as Error).message})` };
+  }
+}
+
+/** One line for each holder of the boxes, or one that says why they cannot be told. */
+function idleTrialLines({ idleTrials = [], idleTrialsUnread }: IdleTrials, now: number): string[] {
+  if (idleTrialsUnread !== undefined) return [`idle trial boxes cannot be told: ${idleTrialsUnread.trim().split("\n")[0]}`];
+  return [...new Set(idleTrials.map(({ holder }) => holder))].map((holder) => {
+    const held = idleTrials.filter((entry) => entry.holder === holder);
+    const minutes = held.map(({ idleSince }) => Math.max(0, Math.floor((now - Date.parse(idleSince)) / 60_000)));
+    const [low, high] = [Math.min(...minutes), Math.max(...minutes)];
+    const idle = low === high ? `${low}` : `${low} to ${high}`;
+    return `idle on a trial, so not for this job: ${held.map(({ box }) => box).join(", ")} (${holder}, idle ${idle} min); only ${holder} puts ${held.length === 1 ? "it" : "them"} back`;
+  });
+}
+
 function showStatus(id: string, options: JobOptions, deps: Deps): number {
   const status = statusOf(deps, id);
   if ("unknown" in status) { deps.err(`${status.unknown}\n`); return EXIT.USAGE; }
   if ("unreached" in status) { deps.err(`could not reach the fleet job service: ${status.unreached}\n`); return EXIT.USAGE; }
   if ("unreadable" in status) { deps.err(`${status.unreadable}\n`); return EXIT.USAGE; }
-  deps.out(options.json ? `${JSON.stringify(status.view)}\n` : `${renderView(status.view).join("\n")}\n`);
+  const { view } = status;
+  const trials = view.state === "queued" ? idleTrialsFor(id, deps) : {};
+  if (options.json) deps.out(`${JSON.stringify(Object.keys(trials).length ? { ...view, queue: { ...view.queue, ...trials } } : view)}\n`);
+  else deps.out(`${[...renderView(view), ...idleTrialLines(trials, deps.now())].join("\n")}\n`);
   return EXIT.OK;
 }
 
@@ -583,7 +619,7 @@ export async function main(argv: string[], deps: Deps): Promise<number> {
     deps.err(`${(error as Error).message}\n`);
     return EXIT.USAGE;
   }
-  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ... | fleet trial wait|told|keep|idle ... | fleet status [--json]  (see the header of src/fleet-jobs/cli.ts)\n" +
+  deps.err("usage: fleet capture submit ... | fleet job status|diff|wait|cancel|recapture|list|fetch|agreement ... | fleet lease list | fleet facts submit|show ... | fleet trial wait|told|keep|idle|notices ... | fleet status [--json]  (see the header of src/fleet-jobs/cli.ts)\n" +
     "  --same-box-as <job>   to compare two jobs: each page and pass on the box that read it there; no box waits for another\n" +
     "  --all-at-once \"<why>\" only when the proof is about the whole set of boxes: the job starts when every box is free\n");
   return EXIT.USAGE;

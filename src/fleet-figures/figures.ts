@@ -157,6 +157,7 @@ function trialFiguresOf(trials: Inputs["trials"]): Sample[] {
     ...idle.map(({ box, idleSeconds }) => sample("trial_box_idle_seconds", idleSeconds, { box })),
     sample("trial_boxes_idle_while_ticket_waits", trials.waiting > 0 ? idle.filter((entry) => !entry.kept).length : 0),
     sample("tickets_waiting_for_box", trials.waiting),
+    sample("trial_idle_minutes_while_job_waits", trials.idleMinutesWhileJobWaits),
   ];
 }
 

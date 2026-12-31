@@ -209,7 +209,7 @@ test("the figures: seconds idle per box, waits not yet satisfied, and which idle
   assert.equal(trialFigures(deps())!.waiting, 0, "a free box satisfies it");
   t.wait("A11-1047");
   t.answer("trial-keep", "w3", "--label", HOLDER, "--for", "1h", "--reason", "r");
-  assert.deepEqual(trialFigures(deps()), { boxes: [{ box: "w2", idleSeconds: 3600, kept: false }, { box: "w3", idleSeconds: 3600, kept: true }], waiting: 1 });
+  assert.deepEqual(trialFigures(deps()), { boxes: [{ box: "w2", idleSeconds: 3600, kept: false }, { box: "w3", idleSeconds: 3600, kept: true }], waiting: 1, idleMinutesWhileJobWaits: 0 });
   writeFileSync(t.waits.path, "{");
   assert.equal(trialFigures(deps()), null);
   writeFileSync(t.waits.path, `{"version":1,"waits":[],"asks":[],"keeps":[],"lastBusy":{},"history":[]}`);

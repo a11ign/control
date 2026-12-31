@@ -114,9 +114,10 @@ function isBusy(trial: TrialRecord, inputs: Inputs, askedAt: number | null): boo
 const lastCaptureEnd = (jobs: Job[], box: string): number =>
   Math.max(0, ...capturesOn(jobs, box).map((capture) => Date.parse(capture.finishedAt ?? "")).filter((ms) => !Number.isNaN(ms)));
 
-type Seen = { trial: TrialRecord; busy: boolean; lastBusy: number | undefined; idleSince: number };
+export type Seen = { trial: TrialRecord; busy: boolean; lastBusy: number | undefined; idleSince: number };
 
-function seenBoxes(inputs: Inputs, record: WaitRecord, now: number): Seen[] {
+/** Each trial box of the inventory, whether it is in use and since when it has been idle: the one rule for "idle". */
+export function seenBoxes(inputs: Inputs, record: WaitRecord, now: number): Seen[] {
   const inventory = new Set(inputs.fleet.boxes.map((box) => box.name));
   return inputs.fleet.trials.filter((trial) => inventory.has(trial.box)).map((trial) => {
     const ask = record.asks.find((entry) => entry.box === trial.box && entry.holder === trial.owner);

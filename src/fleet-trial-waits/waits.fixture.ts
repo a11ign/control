@@ -18,6 +18,8 @@ import { decide } from "./decide.ts";
 import { readInputs } from "./inputs.ts";
 import { WaitStore } from "./store.ts";
 
+type AsksAnswer = Omit<WaitAnswer, "asks"> & { asks: AskOut[] };
+
 export const T0 = Date.UTC(2026, 9, 25, 10, 0, 0);
 export const MIN = 60_000;
 export const HOLDER = "A11-1050";
@@ -35,13 +37,16 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
   const waits = new WaitStore(join(t.dir, "waits.json"));
   const setTrials = (records: TrialRecord[]): void => writeFileSync(trialsPath, JSON.stringify(records));
   setTrials(onTrial.map((box) => trialOn(box)));
-  const fleet: { drifting: Record<string, string>; parked: string[]; broken: string | null } = { drifting: {}, parked: [], broken: null };
+  const fleet: { drifting: Record<string, string>; parked: string[]; unreachable: string[]; broken: string | null } = { drifting: {}, parked: [], unreachable: [], broken: null };
   const idleFleet = () => {
     if (fleet.broken !== null) throw new Error(fleet.broken);
     const inventory = boxes.map((name) => ({ name, ...(fleet.parked.includes(name) ? { parked: { since: "2026-10-20", reason: "no answer" } } : {}) }));
     return idleFleetOf(inventory, fleet.drifting, readTrialsHere(trialsPath));
   };
-  const sweep = () => ({ record: { version: 1 as const, sweptAt: at(now), boxes: {} } });
+  const sweep = () => {
+    const silent = Object.fromEntries(fleet.unreachable.map((name) => [name, { unreachableSince: at(T0), offBuildSince: null, offBuildFields: [] }]));
+    return { record: { version: 1 as const, sweptAt: at(now), boxes: silent } };
+  };
   let asks = 0;
   const deps: RemoteDeps = { store: t.store, ledger: t.ledger, idleFleet, sweep, waits, trials: () => readTrialsHere(trialsPath), known: () => boxes, now: () => now };
   const run = (...argv: string[]) => remote(argv, deps);
@@ -50,7 +55,8 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
     assert.equal(result.code, 0, result.stderr);
     return JSON.parse(result.stdout) as T;
   };
-  const wait = (ticket: string, ...want: string[]): WaitAnswer => answer<WaitAnswer>("trial-wait", "--label", ticket, ...(want.length ? want : ["--boxes", "1"]));
+  /** Typed as asks: with no queued job there is no notice among them (`notices.test.ts` is where there is). */
+  const wait = (ticket: string, ...want: string[]): AsksAnswer => answer<AsksAnswer>("trial-wait", "--label", ticket, ...(want.length ? want : ["--boxes", "1"]));
   /** The holder, box and waiting tickets of each ask on record. */
   const asked = (): [string, string[]][] => {
     const read = waits.read();
@@ -72,7 +78,7 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
     ...t, waits, fleet, deps, run, answer, wait, asked, record, idle, endable, job, state, setTrials, trialsPath, idleFleet, sweep,
     tick: (ms: number): void => { now += ms; },
     /** `ms` later, with the wait refreshed often enough on the way that it never lapsed. */
-    waitThrough: (ms: number, ticket: string, ...want: string[]): WaitAnswer => {
+    waitThrough: (ms: number, ticket: string, ...want: string[]): AsksAnswer => {
       for (let left = ms; left > 4 * MIN; left -= 4 * MIN) { now += 4 * MIN; wait(ticket, ...want); }
       now += ms % (4 * MIN) || 4 * MIN;
       return wait(ticket, ...want);

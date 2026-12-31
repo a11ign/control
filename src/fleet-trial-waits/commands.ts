@@ -1,7 +1,8 @@
 /**
  * `fleet trial wait|told|keep|idle` ON THE CONTROL PLANE (A11-1092). A ticket that waits for a box registers the wait, and the answer holds the questions that
  * nobody has been told yet; whoever delivers one says so with `told`; the holder answers by submitting a job for the box or with `keep`; `idle` only reads.
- * `trial-end-next` and `trial-end-done` are for the program that puts an overdue box back (`end-idle.ts`): the first books the box, the second says how the
+ * A NOTICE (A11-1159, `notices.ts`) tells a holder that a queued job could use its idle box, and ends nothing: `wait` hands the untold ones out with the asks,
+ * `wait --notices` alone, and `told` takes their IDs. `trial-end-next` and `trial-end-done` are for the program that puts an overdue box back (`end-idle.ts`): the first books the box, the second says how the
  * deploy went. `docs/fleet-jobs.md`, "Keeping a trial box you are not using", says it for the one who is asked.
  */
 import { randomBytes } from "node:crypto";
@@ -11,14 +12,16 @@ import { parseOwner } from "../fleet-jobs/trial.ts";
 import { TRIAL_ENDED, closeLapsed, decide, endHolder, isEndLeaseOn, liveKeeps, liveWaits } from "./decide.ts";
 import type { Inputs, TrialBox } from "./decide.ts";
 import { deployLeaseTtlMs } from "../fleet-leases/deploy-lease.ts";
-import { isOwnNvdaOnly } from "../fleet-trials.ts";
+import { isOwnNvdaOnly, putBackCommands } from "../fleet-trials.ts";
+import { settleNotices, starvedJobs } from "./notices.ts";
+import type { StarvedJob } from "./notices.ts";
 import { readInputs, sourcesHere } from "./inputs.ts";
 import type { Sources } from "./inputs.ts";
 import { ANSWER_MS } from "../fleet-trials.ts";
 import type { TrialIdleRead, TrialsRead } from "../fleet-trials.ts";
 import { closeAsks, WaitStore, waitsPathFromEnv } from "./store.ts";
 import { readTrialsHere } from "../fleet-trials-here.ts";
-import type { Ask, Keep, Wait, WaitRecord, Want } from "./store.ts";
+import type { Ask, ClosedNotice, Keep, Notice, Wait, WaitRecord, Want } from "./store.ts";
 
 /** A wait that is not refreshed for this long lapses, so a run that died takes no box from anybody. */
 export const WAIT_TTL_MS = 5 * 60_000;
@@ -42,7 +45,12 @@ export type TrialDeps = Sources & {
 };
 
 export type AskOut = { id: string; holder: string; box: string; idleSince: string; waiting: string[]; openedAt: string; toldAt: string | null; text: string };
-export type WaitAnswer = { ticket: string; waiting: boolean; free: string[] | null; asks: AskOut[]; unread: string | null };
+/** A notice as it is handed out: `id`, `holder` and `text` are what the board reads of an ask too, so it delivers both alike (A11-1159). */
+export type NoticeOut = {
+  id: string; holder: string; boxes: { box: string; idleSince: string }[]; jobs: { id: string; label: string }[]; openedAt: string; toldAt: string | null; text: string;
+};
+export type NoticesAnswer = { asks: NoticeOut[]; unread: string | null };
+export type WaitAnswer = { ticket: string; waiting: boolean; free: string[] | null; asks: (AskOut | NoticeOut)[]; unread: string | null };
 export type ToldAnswer = { id: string; toldAt: string };
 export type EndNextAnswer = { end: { box: string; holder: string; ask: string } | null; unread: string | null };
 export type EndDoneAnswer = { box: string; outcome: EndOutcome };
@@ -52,6 +60,8 @@ export type KeepAnswer = { box: string; holder: string; until: string; reason: s
 export type IdleBox = {
   box: string; holder: string; idleSince: string | null; waiting: string[];
   ask: string; askId: string | null; askReason: string | null; keptUntil: string | null; keptReason: string | null;
+  waitingJobs?: { id: string; label: string }[];
+  notice?: string;
 };
 export type IdleAnswer = {
   at: string;
@@ -60,12 +70,19 @@ export type IdleAnswer = {
   boxes: IdleBox[] | null;
   waits: { ticket: string; want: Want; since: string }[];
   history: Record<string, unknown>[];
+  /** The open notices and those that have closed (A11-1159). */
+  notices: Record<string, unknown>[];
+  noticeHistory: Record<string, unknown>[];
+  /** Each queued job that has no box, with every idle trial box it could have; absent when the boxes could not be told. */
+  starved?: { id: string; label: string; boxes: { box: string; holder: string; idleSince: string }[] }[];
 };
 
 export type Answer<T> = { value: T } | { refusal: string };
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 const newAskId = (): string => `ta-${randomBytes(4).toString("hex")}`;
+const NOTICE_PREFIX = "tn-";
+const newNoticeId = (): string => `${NOTICE_PREFIX}${randomBytes(4).toString("hex")}`;
 
 /** What the holder is told: all of it, so that whoever delivers it adds nothing. */
 export function askText(ask: Ask, now: number): string {
@@ -75,6 +92,24 @@ export function askText(ask: Ask, now: number): string {
     + `If within ${ANSWER_MS / 60_000} minutes of this message you submit no job for the box and do not keep it, your trial on it may be ended and the box put back to production. `
     + `To keep it: fleet trial keep ${ask.box} --label ${ask.holder} --for 1h --reason "<why you need it>"`;
 }
+
+/** What a holder is told of its idle boxes: one line, and complete (A11-1159). */
+export function noticeText(notice: Notice, trials: Inputs["fleet"]["trials"], now: number): string {
+  const boxes = notice.boxes.map((entry) => `${entry.box} (${Math.floor((now - entry.idleSince) / 60_000)} min)`).join(", ");
+  const jobs = notice.jobs.map(({ id, label }) => `${id} (${label})`).join(", ");
+  const waits = notice.jobs.length === 1 ? `Job ${jobs} is queued and has no box it can use` : `Jobs ${jobs} are queued and have no box they can use`;
+  const [these, them] = notice.boxes.length === 1 ? ["this box", "it"] : ["these boxes", "them"];
+  const carried = notice.boxes.map(({ box }) => ({ box, ownNvda: trials.find((trial) => trial.box === box)?.ownNvda }));
+  return `Idle on your trial (${notice.holder}): ${boxes}. ${waits}. If you are done with ${these}, put ${them} back, in a checkout of control: `
+    + `${putBackCommands(notice.holder, carried).join(" and ")}. Nothing is put back unless you do it. `
+    + `If you still need one: fleet trial keep <box> --label ${notice.holder} --for 1h --reason "<why>"`;
+}
+
+const untoldOut = (record: WaitRecord, trials: Inputs["fleet"]["trials"], now: number): NoticeOut[] =>
+  (record.notices ?? []).filter((notice) => notice.toldAt === null).map((notice) => ({
+    id: notice.id, holder: notice.holder, boxes: notice.boxes.map(({ box, idleSince }) => ({ box, idleSince: iso(idleSince) })), jobs: notice.jobs,
+    openedAt: iso(notice.openedAt), toldAt: null, text: noticeText(notice, trials, now),
+  }));
 
 const askOut = (ask: Ask, now: number): AskOut => ({
   id: ask.id, holder: ask.holder, box: ask.box, idleSince: iso(ask.idleSince), waiting: ask.waiting, openedAt: iso(ask.openedAt),
@@ -129,14 +164,29 @@ function pass(deps: TrialDeps, ticket: string, want: Want | null): WaitAnswer {
     const changed = withWait(closeLapsed(before, now), ticket, want, now);
     const answer = { ticket, waiting: want !== null };
     if ("unread" in read) return { record: changed, answer: { ...answer, free: null, asks: [], unread: read.unread } };
-    const { record, wanted, free } = decide(read.inputs, changed, { now, newId: deps.newId ?? newAskId });
+    const { record: decided, wanted, free } = decide(read.inputs, changed, { now, newId: deps.newId ?? newAskId });
+    const record = settleNotices(read.inputs, decided, { now, newId: newNoticeId });
     const untold = record.asks.filter((ask) => wanted.has(ask.box) && ask.toldAt === null && ask.endingSince === null && ask.failed === null);
-    return { record, answer: { ...answer, free: want === null ? null : free.get(ticket) ?? [], asks: untold.map((ask) => askOut(ask, now)), unread: null } };
+    return { record, answer: { ...answer, free: want === null ? null : free.get(ticket) ?? [], asks: [...untold.map((ask) => askOut(ask, now)), ...untoldOut(record, read.inputs.fleet.trials, now)], unread: null } };
   });
 }
 
-export function trialWait(args: string[], deps: TrialDeps): Answer<WaitAnswer> {
-  const { values } = parseArgs({ args, strict: true, options: { label: { type: "string" }, boxes: { type: "string" }, box: { type: "string" }, stop: { type: "boolean" } } });
+/** One pass that registers no wait, and every notice nobody has been told (A11-1159). */
+function noticesPass(deps: TrialDeps): NoticesAnswer {
+  try { deps.known(); } catch { /* said by the read below */ }
+  return deps.waits.change<NoticesAnswer>((before) => {
+    const read = inputsOrWhy(deps);
+    if ("unread" in read) return { record: null, answer: { asks: [], unread: read.unread } };
+    const now = deps.now();
+    const { record: decided } = decide(read.inputs, closeLapsed(before, now), { now, newId: deps.newId ?? newAskId });
+    const record = settleNotices(read.inputs, decided, { now, newId: newNoticeId });
+    return { record, answer: { asks: untoldOut(record, read.inputs.fleet.trials, now), unread: null } };
+  });
+}
+
+export function trialWait(args: string[], deps: TrialDeps): Answer<WaitAnswer | NoticesAnswer> {
+  const { values } = parseArgs({ args, strict: true, options: { label: { type: "string" }, boxes: { type: "string" }, box: { type: "string" }, stop: { type: "boolean" }, notices: { type: "boolean" } } });
+  if (values.notices) return Object.keys(values).length === 1 ? { value: noticesPass(deps) } : { refusal: "fleet trial wait --notices takes no other option" };
   const ticket = ticketOf(values.label);
   if ("refusal" in ticket) return ticket;
   if ([values.boxes !== undefined, values.box !== undefined, values.stop === true].filter(Boolean).length !== 1) {
@@ -151,11 +201,22 @@ export function trialTold(args: string[], deps: TrialDeps): Answer<ToldAnswer> {
   const { positionals } = parseArgs({ args, strict: true, allowPositionals: true, options: {} });
   if (positionals.length !== 1) return { refusal: "fleet trial told takes one ask id" };
   const [id] = positionals as [string];
+  if (id.startsWith(NOTICE_PREFIX)) return noticeTold(id, deps);
   return deps.waits.change<Answer<ToldAnswer>>((record) => {
     const ask = record.asks.find((entry) => entry.id === id);
     if (!ask) return { record: null, answer: { refusal: `no open ask ${JSON.stringify(id)}: it was answered, or the box is no longer wanted` } };
     const toldAt = ask.toldAt ?? deps.now();
     const told = ask.toldAt === null ? { ...record, asks: record.asks.map((entry) => entry.id === id ? { ...entry, toldAt } : entry) } : null;
+    return { record: told, answer: { value: { id, toldAt: iso(toldAt) } } };
+  });
+}
+
+function noticeTold(id: string, deps: TrialDeps): Answer<ToldAnswer> {
+  return deps.waits.change<Answer<ToldAnswer>>((record) => {
+    const notice = record.notices?.find((entry) => entry.id === id);
+    if (!notice) return { record: null, answer: { refusal: `no open notice ${JSON.stringify(id)}: its boxes are no longer idle, or nothing waits for them` } };
+    const toldAt = notice.toldAt ?? deps.now();
+    const told = notice.toldAt === null ? { ...record, notices: record.notices!.map((entry) => entry.id === id ? { ...entry, toldAt } : entry) } : null;
     return { record: told, answer: { value: { id, toldAt: iso(toldAt) } } };
   });
 }
@@ -245,7 +306,8 @@ function endNext(deps: TrialDeps): EndNextAnswer {
     if ("unread" in read) return { record: null, answer: { end: null, unread: read.unread } };
     const now = deps.now();
     const standing = closeLapsed(cutOff(before, read.inputs.ledger, now), now);
-    const { record, endable } = decide(read.inputs, standing, { now, newId: deps.newId ?? newAskId });
+    const { record: decided, endable } = decide(read.inputs, standing, { now, newId: deps.newId ?? newAskId });
+    const record = settleNotices(read.inputs, decided, { now, newId: newNoticeId });
     if (endable === null) return { record, answer: { end: null, unread: null } };
     const { record: after, booked } = bookEnding(deps, record, endable, now);
     return { record: after, answer: { end: booked && { box: endable, holder: booked.holder, ask: booked.id }, unread: null } };
@@ -300,6 +362,23 @@ function askState(ask: Ask | undefined): string {
   return ask.toldAt === null ? "not told yet" : `told ${iso(ask.toldAt)}`;
 }
 
+/** The queued jobs that could use this box, and how the notice that names it stands. */
+function noticeFields(box: string, starved: StarvedJob[], notices: Notice[]): Pick<IdleBox, "waitingJobs" | "notice"> {
+  const jobs = starved.filter((job) => job.boxes.some((entry) => entry.box === box)).map(({ id, label }) => ({ id, label }));
+  const notice = notices.find((entry) => entry.boxes.some((named) => named.box === box && !named.ended));
+  const stands = notice && (notice.toldAt === null ? "not told yet" : `told ${iso(notice.toldAt)}`);
+  return { ...(jobs.length ? { waitingJobs: jobs } : {}), ...(stands ? { notice: stands } : {}) };
+}
+
+/** A notice with its times in words. */
+const noticeOutWords = (entry: Notice | ClosedNotice): Record<string, unknown> => ({
+  ...entry, boxes: entry.boxes.map((box) => ({ ...box, idleSince: iso(box.idleSince) })), openedAt: iso(entry.openedAt),
+  toldAt: entry.toldAt === null ? null : iso(entry.toldAt), ...("closedAt" in entry ? { closedAt: iso(entry.closedAt) } : {}),
+});
+
+const starvedOut = (starved: StarvedJob[]): NonNullable<IdleAnswer["starved"]> =>
+  starved.map(({ id, label, boxes }) => ({ id, label, boxes: boxes.map(({ box, holder, idleSince }) => ({ box, holder, idleSince: iso(idleSince) })) }));
+
 function idleBox({ box, holder, idleSince, waiting }: TrialBox, asks: Ask[], keeps: Keep[]): IdleBox {
   const ask = idleSince === null ? undefined : asks.find((entry) => entry.box === box && entry.holder === holder);
   const keep = keeps.find((entry) => entry.box === box);
@@ -317,7 +396,17 @@ const historyOut = (record: WaitRecord): IdleAnswer["history"] => record.history
 }));
 
 /** What the fleet's figures say of the trials (`fleet-figures/figures.ts`): no ticket key is in it. */
-export type TrialFigures = { boxes: { box: string; idleSeconds: number | null; kept: boolean }[]; waiting: number };
+export type TrialFigures = {
+  boxes: { box: string; idleSeconds: number | null; kept: boolean }[];
+  waiting: number;
+  /** The idle minutes, added up, of the trial boxes a queued job with no box could have (A11-1159). */
+  idleMinutesWhileJobWaits: number;
+};
+
+function idleMinutesOf(starved: StarvedJob[], now: number): number {
+  const idleSince = new Map(starved.flatMap((job) => job.boxes.map((box) => [box.box, box.idleSince] as const)));
+  return [...idleSince.values()].reduce((sum, since) => sum + Math.max(0, Math.floor((now - since) / 60_000)), 0);
+}
 
 /** Null when the waits or the fleet could not be read, so that no figure reads as zero. */
 export function trialFigures(deps: TrialDeps): TrialFigures | null {
@@ -332,6 +421,7 @@ export function trialFigures(deps: TrialDeps): TrialFigures | null {
   return {
     boxes: boxes.map(({ box, idleSince }) => ({ box, idleSeconds: idleSince === null ? null : Math.max(0, Math.round((now - idleSince) / 1000)), kept: kept.has(box) })),
     waiting: waiting.length,
+    idleMinutesWhileJobWaits: idleMinutesOf(starvedJobs(read.inputs, record, now), now),
   };
 }
 
@@ -339,12 +429,14 @@ export function trialFigures(deps: TrialDeps): TrialFigures | null {
 export function idleAnswer(deps: TrialDeps): IdleAnswer {
   const now = deps.now();
   const stored = deps.waits.read();
-  if (!stored.ok) return { at: iso(now), unread: stored.reason, boxes: null, waits: [], history: [] };
+  if (!stored.ok) return { at: iso(now), unread: stored.reason, boxes: null, waits: [], history: [], notices: [], noticeHistory: [] };
   const record = closeLapsed(stored.record, now);
   const answer = {
     at: iso(now),
     waits: liveWaits(record, now).map(({ ticket, want, since }) => ({ ticket, want, since: iso(since) })),
     history: historyOut(stored.record),
+    notices: (record.notices ?? []).map(noticeOutWords),
+    noticeHistory: (record.noticeHistory ?? []).map(noticeOutWords),
   };
   const read = inputsOrWhy(deps);
   if ("unread" in read) return { ...answer, unread: read.unread, boxes: null };
@@ -353,7 +445,9 @@ export function idleAnswer(deps: TrialDeps): IdleAnswer {
   // Shown are the asks on record that the decision lets stand: not one it would only now open, and not one that waits, unused, for a wait to lack its box again.
   const onRecord = new Set(record.asks.map((ask) => ask.id));
   const shown = decision.record.asks.filter((ask) => onRecord.has(ask.id) && (decision.wanted.has(ask.box) || ask.failed !== null));
-  return { ...answer, unread: null, boxes: decision.boxes.map((box) => idleBox(box, shown, keeps)) };
+  const starved = starvedJobs(read.inputs, record, now);
+  const boxes = decision.boxes.map((box) => ({ ...idleBox(box, shown, keeps), ...(box.idleSince === null ? {} : noticeFields(box.box, starved, record.notices ?? [])) }));
+  return { ...answer, unread: null, boxes, starved: starvedOut(starved) };
 }
 
 export function trialIdle(args: string[], deps: TrialDeps): Answer<IdleAnswer> {
