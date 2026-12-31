@@ -1,0 +1,14 @@
+---
+# Where our NVDA lives on a box: `own_nvda_where` (A11-814).
+- name: Where it goes on the box
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is not set' }
+      $folder = Join-Path $env:LOCALAPPDATA 'a11ign'
+      [ordered]@{
+        folder = $folder; install = Join-Path $folder 'own-nvda'; state = Join-Path $folder 'own-nvda-state'; staging = Join-Path $folder 'own-nvda.new'
+        archive = Join-Path $folder 'own-nvda.zip'; list = Join-Path $folder 'own-nvda.files.sha256'
+      }
+  register: own_nvda_where

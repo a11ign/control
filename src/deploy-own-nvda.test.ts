@@ -60,14 +60,14 @@ function deployRead(boxes: Record<string, object | null>, vars: Record<string, s
   }
 }
 
-test("an older build fails with both names and is not read back; the right one, no NVDA of ours and a release with no checker pass", SKIP, () => {
+test("an older build and no build of ours fail and are not read back; the right one and a release with no checker pass", SKIP, () => {
   const run = deployRead({ older: OLDER_BUILD, right: RIGHT_BUILD, guidepup: NOT_INSTALLED, unchecked: null });
   assert.notEqual(run.status, 0, run.log);
-  assert.deepEqual(run.readBack.sort(), ["guidepup", "right", "unchecked"], run.log);
+  assert.deepEqual(run.readBack.sort(), ["right", "unchecked"], run.log);
   assert.match(run.said, new RegExp(`older: our NVDA on this box is run 51221135139 \\(commit 3611bdd2\\), and worker release ${RELEASE} needs run 51856297007 \\(commit 51651825\\)\\.`), run.log);
-  assert.match(run.said, /--limit=older -e own_nvda_state=absent/);
+  assert.match(run.said, /Move the pin in `ansible\/files\/own-nvda\.json`/);
   assert.match(run.said, new RegExp(`right: worker release ${RELEASE} takes our NVDA, run 51856297007`));
-  assert.match(run.said, /WARNING: guidepup: our NVDA is not installed, so this box can only capture with guidepup/);
+  assert.match(run.said, new RegExp(`guidepup: our NVDA is not installed, and worker release ${RELEASE} captures with it\\.`));
   assert.match(run.said, new RegExp(`WARNING: unchecked: worker release ${RELEASE} does not say which build of our NVDA it needs`));
   assert.doesNotMatch(run.said, /WARNING: (right|older)/);
   // The box is asked about its own install, not about a list.
@@ -75,9 +75,19 @@ test("an older build fails with both names and is not read back; the right one, 
 });
 
 test("boxes that pass leave the run a success", SKIP, () => {
-  const run = deployRead({ right: RIGHT_BUILD, guidepup: NOT_INSTALLED });
+  const run = deployRead({ right: RIGHT_BUILD });
   assert.equal(run.status, 0, run.log);
-  assert.deepEqual(run.readBack.sort(), ["guidepup", "right"]);
+  assert.deepEqual(run.readBack, ["right"]);
+});
+
+test("A11-933: a box without our NVDA passes, with a warning, on a trial and where the next play puts a build on", SKIP, () => {
+  const cases: Record<string, string>[] = [{ a11y_trial_version: "0.46.0" }, { own_nvda_follows: "true" }];
+  for (const vars of cases) {
+    const run = deployRead({ guidepup: NOT_INSTALLED }, vars);
+    assert.equal(run.status, 0, run.log);
+    assert.deepEqual(run.readBack, ["guidepup"]);
+    assert.match(run.said, /WARNING: guidepup: our NVDA is not installed, so this box can only capture with guidepup/);
+  }
 });
 
 test("A11-1134: with own_nvda_follows a build the release refuses is warned about, not failed: the next play replaces it", SKIP, () => {

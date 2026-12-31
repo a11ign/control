@@ -46,7 +46,8 @@ export function ownNvdaRun({ owner, off, pinPath, dir }: { owner: string; off: b
 
 export function ownNvdaExtraVars({ present, pin, named, dir }: OwnNvdaRun): string {
   const vars = { ...(named ? { own_nvda_pin: pin } : {}), ...(dir === undefined ? {} : { own_nvda_archive_dir: dir }) };
-  return ` -e own_nvda_state=${present ? "present" : "absent"}${Object.keys(vars).length ? ` -e '${JSON.stringify(vars)}'` : ""}`;
+  // Taking a ticket's build off puts back the pinned one, which every box has (A11-933).
+  return ` -e own_nvda_state=${present ? "present" : "pinned"}${Object.keys(vars).length ? ` -e '${JSON.stringify(vars)}'` : ""}`;
 }
 
 /** How a box's record words the build. */
