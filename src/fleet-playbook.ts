@@ -1610,8 +1610,7 @@ function inventoryTextOrEmpty(): string {
  * @param {string} chosen the playbook this run will execute
  */
 async function enforceBuildPin(chosen: string, leaveOut: string[] = []) {
-  // A11-1180: a box the run leaves out is not judged: it keeps its build until it is provisioned or patched.
-  const inRun = fleetToProbe().filter((worker) => !leaveOut.includes(inventoryName(worker.name)));
+  const inRun = buildPinFleet(leaveOut);
   const gate = buildGate({
     chosen,
     inventoryText: inventoryTextOrEmpty(),
@@ -1622,6 +1621,17 @@ async function enforceBuildPin(chosen: string, leaveOut: string[] = []) {
     process.stderr.write(`${gate.refusal}\n`);
     process.exit(2);
   }
+}
+
+/**
+ * A11-1180: the boxes whose build is judged. A box the run leaves out keeps its build until it is provisioned or patched. With boxes to leave out they
+ * come from the control plane's inventory: an `A11Y_WORKERS` entry is an address, which does not say which box it is.
+ */
+export function buildPinFleet(leaveOut: string[], readFleet: typeof readControlPlaneFleet = readControlPlaneFleet): { name: string; url: string }[] {
+  if (!leaveOut.length) return fleetToProbe({ readFleet });
+  const fleet = readFleet();
+  if (fleet.refusal) throw new Error(`the boxes whose build is judged could not be listed: ${fleet.refusal}`);
+  return fleet.workers.filter((worker) => !leaveOut.includes(inventoryName(worker.name)));
 }
 
 /** #1313: the two playbooks that change what a box runs. Repair paths (`recover.yml`) and `sleep.yml` are not gated. */
@@ -1790,7 +1800,7 @@ export function linkGate({ chosen, gate: read, allowOffline, limitFlag, leftAlon
         } | null;
         allowOffline: string[];
         limitFlag?: string;
-        /** A11-1175: boxes that hold nothing here (not named by `--limit`, or about to be woken), and may still be named with `--allow-offline`. */
+        /** A11-1175: boxes that hold nothing here (not named by `--limit`, parked and left out, or about to be woken), and may still be named with `--allow-offline`. */
         leftAlone?: string[];
         /** The inventory's parked boxes: a refusal tells nobody to wake one. */
         parked?: Map<string, Parked>;
@@ -1857,15 +1867,13 @@ function parkedTargetRefusal(boxes: string[], parked: Map<string, Parked>): stri
   return named.length ? `${named.join(", ")}: a parked box is not put on trial and takes no NVDA of ours` : null;
 }
 
-/**
- * A11-1180: what a run leaves out. The layer-2 gate does not ask a parked box that is left out, and no identity check is made of a left-out box,
- * which the play never reaches.
- */
+/** A11-1180: the layer-2 gate does not ask a parked box that is left out, and may still be told of it by `--allow-offline`. */
 function runWithout<W extends { name: string }>(asked: W[], leftAlone: string[], leftOut: LeftOut[], parked: Map<string, Parked>) {
   const skipped = leftOut.filter(({ box }) => parked.has(box)).map(({ box }) => box);
   return { inRun: asked.filter(({ name }) => !skipped.includes(inventoryName(name))), alone: [...leftAlone, ...skipped] };
 }
 
+/** No identity check is made of a left-out box, which the play never reaches. */
 const movedInRun = <G extends { moved?: { name: string }[] }>(gate: G | null, leftOut: LeftOut[]): G | null =>
   gate?.moved ? { ...gate, moved: gate.moved.filter(({ name }) => !leftOut.some(({ box }) => box === name)) } : gate;
 
@@ -1976,8 +1984,8 @@ export async function linkGateFor({ chosen, argv, ansibleCfgText, groupVarsText,
   if (ungated && (ungated.refusal || !named.length)) return { ...ungated, lines: [] };
   try {
     const { asked, leftAlone } = gateBoxes(chosen, limitFlag, fleet.workers);
-    const silentNamed = gated ? leftOutOf({ workers: fleet.workers, limitFlag, allowOffline: [], waking: [] }) : [];
-    const { inRun, alone } = runWithout(asked, leftAlone, silentNamed, parked);
+    const parkedOut = gated ? leftOutOf({ workers: fleet.workers, limitFlag, allowOffline: [], waking: [] }) : [];
+    const { inRun, alone } = runWithout(asked, leftAlone, parkedOut, parked);
     const { linkLayer } = await status({ workers: () => inRun, asleepRead });
     const wake = boxesToWake(linkLayer.gate, named, parked);
     // own-nvda.yml gets no network hold of its own: the read is only for which of its boxes to wake.

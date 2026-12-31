@@ -28,7 +28,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { driftExitCode, driftLines, driftRecordOf, readFleetDrift, workersToRead } from "./fleet-drift.ts";
 import type { DriftRecord } from "./fleet-drift.ts";
 import { retakeDriftRecordFor } from "./fleet-drift-refresh.ts";
-import { sshToControlPlane } from "./control-plane-fleet.ts";
+import { readControlPlaneFleet, sshToControlPlane } from "./control-plane-fleet.ts";
 import { leaveOutParked } from "./fleet-parked.ts";
 import { inventoryName } from "./fleet-status.ts";
 
@@ -118,10 +118,13 @@ async function readUntilAnswered(boxes: string[] | null, { read, say, sleep }: P
  * The closing read of the boxes the run was on. A run over the whole fleet (`null`) leaves parked boxes out, as its plays did, and names them in the
  * record's `parked` (A11-1180). A box `--limit` names is read, parked or not.
  */
-export async function readAfterUpgrade(boxes: string[] | null, { workers = workersToRead, deps = {} }: {
-  workers?: typeof workersToRead; deps?: Omit<NonNullable<Parameters<typeof readFleetDrift>[0]>, "workers">;
+export async function readAfterUpgrade(boxes: string[] | null, { readFleet = readControlPlaneFleet, deps = {} }: {
+  readFleet?: typeof readControlPlaneFleet; deps?: Omit<NonNullable<Parameters<typeof readFleetDrift>[0]>, "workers">;
 } = {}): Promise<DriftRecord> {
-  const declared = workers();
+  // The inventory and not `A11Y_WORKERS`, whose entries are addresses with no parked mark.
+  const fleet = readFleet();
+  if (fleet.refusal) throw new Error(fleet.refusal);
+  const declared = fleet.workers;
   const inRun = boxes === null ? leaveOutParked(declared).usable : declared.filter((worker) => boxes.includes(inventoryName(worker.name)));
   const record = driftRecordOf({ previous: null, freeze: null, now: new Date(), ...await readFleetDrift({ ...deps, workers: () => inRun }) });
   const parked = boxes === null ? declared.filter((worker) => worker.parked).map(({ name }) => inventoryName(name)) : [];

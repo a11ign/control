@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { linkGateFor, patchPlan, patchRefusal, preflightBehindGates, startPlaybookUnit, type GatedRun } from "../fleet-playbook.ts";
+import { buildPinFleet, linkGateFor, patchPlan, patchRefusal, preflightBehindGates, startPlaybookUnit, type GatedRun } from "../fleet-playbook.ts";
 import { readAfterUpgrade, closingRefusal } from "../fleet-upgrade.ts";
 import { leaveOutExtraVars } from "../fleet-parked.ts";
 import { wakeNamed } from "../fleet-deploy-runs/wake-named.ts";
@@ -176,9 +176,9 @@ test("A11-1180: the patch plan names a left-out box with its reason, and the gat
 });
 
 test("A11-1180: the closing read of a whole-fleet patch does not ask a parked box, and still fails for a silent one that is not", async () => {
-  const workers = () => [{ name: NAME(2), url: "u2", parked: { since: "2026-12-22", reason: "gone" } }, { name: NAME(4), url: "u4" }];
+  const readFleet = () => ({ workers: [{ name: NAME(2), url: "u2", parked: { since: "2026-12-22", reason: "gone" } }, { name: NAME(4), url: "u4" }], refusal: null });
   const asked: string[] = [];
-  const read = (boxes: string[] | null) => readAfterUpgrade(boxes, { workers,
+  const read = (boxes: string[] | null) => readAfterUpgrade(boxes, { readFleet,
     deps: { probe: async ({ name, url }) => { asked.push(name); return { name, url, reachable: false }; } } });
   const whole = await read(null);
   assert.deepEqual(asked, [NAME(4)]);
@@ -188,4 +188,16 @@ test("A11-1180: the closing read of a whole-fleet patch does not ask a parked bo
   asked.length = 0;
   await read([NAME(2)]);
   assert.deepEqual(asked, [NAME(2)], "a parked box --limit names is read");
+});
+
+test("A11-1180: the build pin judges the inventory's boxes that are in the run, whatever A11Y_WORKERS names", () => {
+  const readFleet = () => ({ workers: [{ name: NAME(2), url: "u2" }, { name: NAME(4), url: "u4" }], refusal: null });
+  const before = process.env.A11Y_WORKERS;
+  process.env.A11Y_WORKERS = "http://192.0.2.2:8765";
+  try {
+    assert.deepEqual(buildPinFleet([NAME(2)], readFleet).map(({ name }) => name), [NAME(4)]);
+  } finally {
+    if (before === undefined) delete process.env.A11Y_WORKERS;
+    else process.env.A11Y_WORKERS = before;
+  }
 });
