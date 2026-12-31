@@ -16,6 +16,7 @@
     kueue_version: v0.21.2
     kueue_manifest_sha256: ae04f2b736de3dca279bcb34d15ef5109dfd45599f573975ca6d04bb2226e910
     node_version: v24.21.0
+    node_folder: /home/foresay/.local/opt
     node_sha256: fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
     copy_image: localhost/foresay-copy:3
     foresay_submitters: []      # public keys that may hand in passes of Foresay, and do nothing else: the inventory's to name
@@ -223,13 +224,17 @@
         checksum: "sha256:{{ node_sha256 }}"
         mode: "0644"
 
+    # In foresay's home, which is all that a copy's container sees of this server.
+    - name: Where Node goes
+      ansible.builtin.file: {path: "{{ node_folder }}", state: directory, owner: foresay, group: foresay, mode: "0755"}
+
     - name: Node is unpacked
-      ansible.builtin.unarchive: {src: "{{ downloads }}/node-{{ node_version }}-linux-x64.tar.xz", dest: /opt, remote_src: true, creates: "/opt/node-{{ node_version }}-linux-x64/bin/node", owner: root, group: root}
+      ansible.builtin.unarchive: {src: "{{ downloads }}/node-{{ node_version }}-linux-x64.tar.xz", dest: "{{ node_folder }}", remote_src: true, creates: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/node", owner: root, group: root}
 
     # corepack takes the version of pnpm that Foresay's package.json names.
     - name: pnpm, by Node's own corepack
-      ansible.builtin.command: {cmd: "/opt/node-{{ node_version }}-linux-x64/bin/corepack enable pnpm", creates: "/opt/node-{{ node_version }}-linux-x64/bin/pnpm"}
-      environment: {PATH: "/opt/node-{{ node_version }}-linux-x64/bin:/usr/bin:/bin"}
+      ansible.builtin.command: {cmd: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/corepack enable pnpm", creates: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/pnpm"}
+      environment: {PATH: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin:/usr/bin:/bin"}
 
     # Its version is the business of whoever starts a pass, so a checkout that is there is left as it is.
     - name: Foresay's code

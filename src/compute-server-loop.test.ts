@@ -47,8 +47,14 @@ test("a pass is given its containers, their image, the address of its pages and 
   assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/repo")));
   for (const line of [
     "words=out --full why", "FORESAY_COPY_IN=pod", `FORESAY_COPY_IMAGE=${play.vars["copy_image"]}`, `FROZEN_BIND=${ADDRESS}`, "KUBECTL=k3s kubectl", `KUBECONFIG=${home}/.kube/config`,
-    "XDG_RUNTIME_DIR=/run/user/1500", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1500/bus", `PATH=/opt/node-${play.vars["node_version"]}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin`,
+    "XDG_RUNTIME_DIR=/run/user/1500", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1500/bus", `PATH=${play.vars["node_folder"]}/node-${play.vars["node_version"]}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin`,
   ]) assert.ok(said.includes(line), line);
+});
+
+// A copy's container has foresay's home of the server and nothing else (announcement-emulator, middleware/agreement/copy_pod.py), and starts Node by the pass's PATH.
+test("the Node a pass goes by is in foresay's home, where its copies see it", () => {
+  const { said } = start("foresay", ["out"]);
+  assert.match(said.find((line) => line.startsWith("PATH="))!, /^PATH=\/home\/foresay\/[^:]+\/bin:/);
 });
 
 test("a pass handed in through the gate runs in the checkout that was made for it", () => {
