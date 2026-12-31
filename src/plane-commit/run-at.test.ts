@@ -3,8 +3,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { chooseCommit, ownChanges } from "./choose.ts";
 import { MOVED_ON_LIMIT_MS } from "./run-at.ts";
 import { planeSandbox, type PlaneSandbox } from "./plane.fixture.ts";
@@ -142,9 +142,13 @@ test("A11-1154: the child has the copy's packages when the lockfiles are equal, 
   const installed: string[] = [];
   const install = (_tree: string, _git: unknown, commit: string) => { installed.push(commit); };
   plane.merge("B");
-  assert.deepEqual(await plane.on([...DEPLOY, "--own-nvda-pin=pin.json", "--preflight"], { deps: { install } }), { kind: "ran", status: 1 });
+  // Relative to this process, and outside the worktree the child runs in: only an absolute path reaches it.
+  const pin = join(plane.root, "pin.json");
+  writeFileSync(pin, JSON.stringify({ runId: "51" }));
+  assert.deepEqual(await plane.on([...DEPLOY, `--own-nvda-pin=${relative(process.cwd(), pin)}`], { deps: { install } }), { kind: "ran", status: 0 });
   assert.deepEqual(installed, []);
-  assert.ok(plane.runs().length === 0 || plane.runs()[0]!.args.includes(`--own-nvda-pin=${resolve("pin.json")}`));
+  assert.deepEqual(plane.runs()[0]!.pin, { runId: "51" });
+  assert.ok(plane.runs()[0]!.args.includes(`--own-nvda-pin=${pin}`), plane.runs()[0]!.args.join(" "));
   const merged = plane.merge("C", { "pnpm-lock.yaml": "other\n" });
   assert.deepEqual(await plane.on(DEPLOY, { deps: { install } }), { kind: "ran", status: 0 });
   assert.deepEqual(installed, [merged]);
