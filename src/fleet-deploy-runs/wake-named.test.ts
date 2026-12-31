@@ -25,6 +25,9 @@ test("the boxes woken are exactly the named silent ones: not one that is not nam
   assert.deepEqual(answer.wake, ["a11y-worker-2", "a11y-worker-7"]);
   assert.match(wakeCommand(answer.wake!), /src\/fleet-wake\.ts a11y-worker-2 a11y-worker-7$/);
   assert.match(answer.lines.join("\n"), /a11y-worker-2, a11y-worker-7: not answering; this run wakes them once it holds the lease/);
+  // A named box that answers is not woken beside one that does not.
+  const one = await gate("deploy.yml", "a11y-worker-2,a11y-worker-7", { off: ["a11y-worker-2"] });
+  assert.deepEqual(one.wake, ["a11y-worker-2"]);
   // A named box that is parked keeps the hold it had.
   const parked = await gate("deploy.yml", "a11y-worker-9", { off: ["a11y-worker-9"] });
   assert.deepEqual([parked.wake, /off the network:\s+a11y-worker-9/.test(parked.refusal!)], [undefined, true]);

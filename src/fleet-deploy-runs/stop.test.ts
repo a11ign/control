@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { holdRun } from "./hold.ts";
+import type { GatedRun } from "../fleet-playbook.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { controlMachine, type ControlMachine } from "./control.fixture.ts";
@@ -133,4 +135,29 @@ await runThere("x", () => ({ file: "ssh", args: [] }));
     assert.equal(lines.length, 2, ran.stdout);
     for (const [pid, group, callers] of lines) assert.deepEqual([group === pid, group === callers], [true, false], ran.stdout);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/** What a signal would undo for this run: the commands sent to the control plane, and the fleet claims ended. */
+async function undone(run: Partial<GatedRun>) {
+  const sent: string[] = [];
+  const ended: number[] = [];
+  let undo = () => {};
+  await holdRun({ chosen: "deploy.yml", followBudgetMs: 60_000, ...run } as GatedRun, {
+    now: Date.now, sleep: async () => {}, claim: () => ({ refusal: null, notice: null }), endLock: (_chosen, _remote, graceMs) => { ended.push(graceMs!); },
+    remote: (command) => { sent.push(command); return '{"ok":true,"takenAt":1}'; },
+    onStop: (next) => { undo = next; },
+  });
+  sent.length = 0;
+  undo();
+  return { released: sent.filter((command) => command.includes(" release ")).length, ended };
+}
+
+test("a stopped run releases the lease it took itself, and never the caller's own", async () => {
+  assert.deepEqual(await undone({ limitFlag: "a11y-worker-7" }), { released: 1, ended: [] });
+  assert.deepEqual(await undone({ limitFlag: "a11y-worker-7", lease: "mine" }), { released: 0, ended: [] });
+});
+
+test("a stopped fleet run that was waiting ends its claim, and one that was not waiting has none to end", async () => {
+  assert.deepEqual(await undone({ waitMinutes: 5 }), { released: 0, ended: [0] });
+  assert.deepEqual(await undone({}), { released: 0, ended: [] });
 });
