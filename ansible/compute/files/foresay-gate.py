@@ -5,6 +5,8 @@
     status [<name>]
     log <name>
     fetch <name>        a .tar.gz of what the pass found
+    keep <name> <why>   the pass is left whole, whatever its age (foresay_tidy.py, A11-1239)
+    release <name>      takes that back
     recording <name> <page> [<browser version>] [--large]
                         a .tar.gz of one page's recording and records, of a finished pass; over 256 MiB only with --large
     figures             this server's processor, memory, disk and heat, and how many passes run and wait: numbers only, and nothing changes (A11-1261)
@@ -12,9 +14,11 @@
 The commit is one of a branch of Foresay's own repository. GitHub hands out a commit of anybody's fork by its number alone, so the number is looked for in the branches."""
 import gzip, inspect, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, time, urllib.parse
 
-HOME = os.environ['HOME']
-RUNS, LOOP = os.path.join(HOME, 'runs'), os.path.join(HOME, '.local/share/a11ign/dev-loop')
-OUT, WALK_STARTS = os.path.join(LOOP, 'out'), os.path.join(LOOP, 'cache/earlier-probes')
+sys.dont_write_bytecode = True      # the module beside it is read where it lies
+import foresay_tidy
+from foresay_tidy import HOME, LOOP, OUT, RUNS
+
+WALK_STARTS = os.path.join(LOOP, 'cache/earlier-probes')
 BUILT = ('bundle', 'pack', 'mirror', 'projects', 'cache', 'batches')      # what a pass makes in its home for itself alone; `readings` stays, for a later --before
 NAME, COMMIT, PAGES = re.compile(r'[a-z0-9][a-z0-9-]{0,39}'), re.compile(r'[0-9a-f]{40}'), re.compile(r'\d{5}(,\d{5})*|worst:\d{1,3}')
 WAIT = '14400'      # seconds a pass waits for the one before it
@@ -43,18 +47,32 @@ def of_pass(name):
 def git(*words): return subprocess.run(['git', '-C', os.path.join(HOME, 'repo'), *words], check=True, capture_output=True, text=True).stdout
 
 
+def refuse_removed(name):
+    day = foresay_tidy.removed_on(name)
+    if day: refuse(f'the pass {name}: its readings were removed on {day}')
+
+
 def submit(name, commit, *asked):
     named(name)
     if not COMMIT.fullmatch(commit): refuse('the commit is given in full, 40 characters')
-    if len(asked) == 4 and asked[0] == '--only' and PAGES.fullmatch(asked[1]) and asked[2] == '--before': asked = (*asked[:3], os.path.join(OUT, of_pass(asked[3])))
+    before = None
+    if len(asked) == 4 and asked[0] == '--only' and PAGES.fullmatch(asked[1]) and asked[2] == '--before':
+        before = of_pass(asked[3])
+        refuse_removed(before)
+        asked = (*asked[:3], os.path.join(OUT, before))
     elif len(asked) != 2 or asked[0] != '--full': refuse('say --full <why>, or --only <pages> --before <name>')
     git('fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*')
     try: held = git('branch', '-r', '--contains', commit)
     except subprocess.CalledProcessError: held = ''
     if not held.strip(): refuse(f'{commit} is in no branch of the repository')
     folder = os.path.join(RUNS, name)
-    try: os.makedirs(folder)
-    except FileExistsError: refuse(f'there is a pass {name} already')
+    # With the removal held off: it either sees what this pass is compared with, or has marked it already.
+    with foresay_tidy.locked(foresay_tidy.NAMES):
+        if before: refuse_removed(before)
+        try: os.makedirs(folder)
+        except FileExistsError: refuse(f'there is a pass {name} already')
+        if before:
+            with open(os.path.join(folder, 'before'), 'w', encoding='utf-8') as f: f.write(f'{before}\n')
     git('worktree', 'add', '-q', '--detach', os.path.join(folder, 'repo'), commit)
     # AE_PAGE_CLOCK: a page's own clock is held, so what it says does not hang on how busy this server is. A commit from before A11-1201 does not know it.
     subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit=foresay-pass-{name}', f'--setenv=FORESAY_REPO={folder}/repo', f'--setenv=DEV_LOOP_HOME={LOOP}-{name}', f'--setenv=COPY_LIMIT_MIB={COPY_LIMIT_MIB}', '--setenv=AE_PAGE_CLOCK=1', '--',
@@ -74,6 +92,8 @@ def read(name, *words):
             for each in (WALK_STARTS, os.path.join(home, 'cache')): os.makedirs(each, exist_ok=True)
             os.symlink(WALK_STARTS, os.path.join(home, 'cache/earlier-probes'))
             ended = subprocess.run(['foresay-loop', *words], stdout=told, stderr=told).returncode
+            if ended == foresay_tidy.NOT_BEGUN and (why := foresay_tidy.too_full()):      # foresay-loop began nothing; `status` says why
+                with open(os.path.join(folder, 'why'), 'w', encoding='utf-8') as f: f.write(f'not begun: {why}\n')
             for each in BUILT: shutil.rmtree(os.path.join(home, each), ignore_errors=True)      # a link in it goes, and not what it points to
     with open(os.path.join(folder, 'ended'), 'w', encoding='utf-8') as f: f.write(f'{ended}\n')
 
@@ -87,15 +107,37 @@ def has_ended(name):
         time.sleep(LOOK_EVERY)
 
 
-def state(name):
+def line_of(name, file):
     try:
-        with open(os.path.join(RUNS, name, 'ended'), encoding='utf-8') as f: ended = int(f.read())
-    except FileNotFoundError: return {'pass': name, 'state': 'under way'}
-    return {'pass': name, 'state': 'done' if ended == 0 else 'failed', 'exit': ended}
+        with open(os.path.join(RUNS, name, file), encoding='utf-8') as f: return f.read().strip()
+    except FileNotFoundError: return None
+
+
+def state(name):
+    ended = line_of(name, 'ended')
+    found = {'pass': name, 'state': 'under way'} if ended is None else {'pass': name, 'state': 'done' if ended == '0' else 'failed', 'exit': int(ended)}
+    more = {'why': line_of(name, 'why'), 'keep': foresay_tidy.mark_of(name), 'readingsRemoved': foresay_tidy.removed_on(name)}
+    return {**found, **{key: value for key, value in more.items() if value is not None}}
 
 
 def status(name=None):
     for each in [of_pass(name)] if name else sorted(os.listdir(RUNS)) if os.path.isdir(RUNS) else []: print(json.dumps(state(each)))
+    full = None if name else foresay_tidy.too_full()
+    if full: print(json.dumps({'disk': full}))
+
+
+def keep(name, *why):
+    reason = ' '.join(why)
+    if not reason.strip() or len(reason) > 200 or not reason.isprintable(): refuse('say keep <name> <why>: one line, 200 characters at most')
+    with open(os.path.join(RUNS, of_pass(name), foresay_tidy.KEEP), 'w', encoding='utf-8') as f: f.write(f'{reason}\n')
+    print(json.dumps(state(name)))
+
+
+def release(name):
+    """Takes back what `keep` asked; a `keep` written by hand into another folder of the pass stays."""
+    try: os.remove(os.path.join(RUNS, of_pass(name), foresay_tidy.KEEP))
+    except FileNotFoundError: refuse(f'the pass {name} was not asked to be kept')
+    print(json.dumps(state(name)))
 
 
 def log(name):
@@ -182,6 +224,7 @@ def recording(name, page, *rest):
     if state(of_pass(name))['state'] == 'under way': refuse(f'the pass {name} is under way')
     if not PAGE.fullmatch(page): refuse(f'{page!r} is no page: five digits')
     if len(asked) > 1 or (asked and not VERSION.fullmatch(asked[0])): refuse('say recording <name> <page> [<browser version>] [--large]')
+    refuse_removed(name)
     root = readings_of(name)
     batches = batches_with(root, versions_of(root, name, asked), page, {bind_of(root, name), 'capture-host'} - {None})
     if not any(each.startswith('recording-') for _, _, files in batches for each in files): refuse(f'the recordings of the pass {name} hold no page {page}' + (f' of browser {asked[0]}' if asked else ''))
@@ -297,7 +340,7 @@ def figures():
 
 
 def main(words):
-    asks = {'submit': submit, 'status': status, 'log': log, 'fetch': fetch, 'recording': recording, 'figures': figures}
+    asks = {'submit': submit, 'status': status, 'log': log, 'fetch': fetch, 'recording': recording, 'figures': figures, 'keep': keep, 'release': release}
     if not words or words[0] not in asks: refuse(f'say one of {", ".join(asks)}')
     ask = asks[words[0]]
     try: inspect.signature(ask).bind(*words[1:])

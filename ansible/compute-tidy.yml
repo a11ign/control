@@ -1,0 +1,27 @@
+---
+# WHAT IS REMOVED OF FORESAY'S OLD PASSES ON THE COMPUTE SERVER (A11-1239), seen and made by hand. The rule is at the head of compute/files/foresay_tidy.py.
+#
+#     ansible-playbook -i <the compute server's inventory> ansible/compute-tidy.yml                           # lists, and changes nothing
+#     ansible-playbook -i <the compute server's inventory> ansible/compute-tidy.yml -e foresay_tidy=remove    # removes, and from then on
+#                                                                                                              the runs before each pass and once a day remove too
+- name: Foresay's old passes on the compute server
+  hosts: a11y_compute
+  become: true
+  gather_facts: false
+  vars:
+    foresay_tidy: list
+  tasks:
+    - name: It lists, or it removes
+      ansible.builtin.assert:
+        that: foresay_tidy in ['list', 'remove']
+
+    # The script of this checkout, so that the list needs nothing installed on the server first.
+    - name: What is kept, and what goes
+      ansible.builtin.script: {cmd: "compute/files/foresay_tidy.py {{ foresay_tidy }}", executable: /usr/bin/python3}
+      become_user: foresay
+      environment: {HOME: /home/foresay}
+      register: tidied
+      changed_when: foresay_tidy == 'remove'
+
+    - name: What it said
+      ansible.builtin.debug: {var: tidied.stdout_lines}

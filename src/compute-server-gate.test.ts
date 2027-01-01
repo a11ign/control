@@ -42,7 +42,7 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
   standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; echo "$COPY_LIMIT_MIB MiB a copy"; echo "page clock $AE_PAGE_CLOCK"; ls "$DEV_LOOP_HOME/cache/earlier-probes"; mkdir -p "$DEV_LOOP_HOME/projects" "$DEV_LOOP_HOME/readings" "$1"; echo start > "$DEV_LOOP_HOME/cache/earlier-probes/$(basename "$1")"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
   standIn("systemctl", 'echo "$@" >> "$HOME/looks"\n[ -f "$HOME/at-work" ] || exit 3\n[ "$(wc -l < "$HOME/looks")" -lt 3 ] && exit\nrm "$HOME/at-work"\necho 0 > "$HOME/runs/$(cat "$HOME/ends")/ended"');
   const ask = (asked: string) => {
-    const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked, FORESAY_GATE_LOOK_EVERY: "0.01" } });
+    const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked, FORESAY_GATE_LOOK_EVERY: "0.01", FORESAY_GATE_FREE_BYTES: "100000000000" } });
     return { status, said: stdout.toString(), bytes: stdout, refused: stderr.toString() };
   };
   look({ home, ask, main, branch, fork });
@@ -62,6 +62,7 @@ test("a pass of some pages is read beside an earlier one, and one that fails say
   ask(`submit one ${main} --full why`);
   writeFileSync(join(home, "fails"), "");
   assert.deepEqual(JSON.parse(ask(`submit two ${main} --only 18100,18527 --before one`).said), { pass: "two", state: "failed", exit: 1 });
+  assert.equal(readFileSync(join(home, "runs/two/before"), "utf8"), "one\n");      // what a removal reads, so that it keeps that pass
   assert.match(ask("log two").said, new RegExp(`\\[--only\\] \\[18100,18527\\] \\[--before\\] \\[${home}/${OUT}/one\\] `));
   assert.deepEqual(ask("status").said.trim().split("\n").map((line) => JSON.parse(line).state), ["done", "failed"]);
   mkdirSync(join(home, "runs/three"));
