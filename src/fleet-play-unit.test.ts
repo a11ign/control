@@ -167,7 +167,7 @@ test("A11-901: the refusal at the start survives a second read that fails", asyn
   assert.match(result.out, /already running as a11y-fleet-deploy\. .*taken the fleet lock/);
 });
 
-test("A11-1248: a fleet run refused by a deploy of named boxes does not call its own ended unit running, or offer to stop it", async () => {
+test("A11-1248: a fleet run refused by another play does not call its own ended unit running, or offer to stop it", async () => {
   for (const [state, own] of [[ENDED, false], [GONE, false], [RUNNING, true], ["", true]] as const) {
     const result = await observed(() => startPlaybookUnit({ chosen: "deploy.yml", limitFlag: undefined, serialFlag: undefined, allowEdgeDowngrade: false, apply: false, displayMode: undefined,
       layerCommits: {}, aim: { addresses: {}, workers: [] }, startedAt: "2026-12-28T00:00:00.000Z" },
@@ -178,7 +178,7 @@ test("A11-1248: a fleet run refused by a deploy of named boxes does not call its
     assert.equal(result.status, 2, result.out);
     assert.equal(/it is already running as a11y-fleet-deploy/.test(result.out), own, result.out);
     assert.equal(/fleet:stop -e unit=/.test(result.out), own, result.out);
-    assert.equal(/a deploy of named boxes is running \(named above\)/.test(result.out), !own, result.out);
+    assert.equal(/another play is running \(named above\)/.test(result.out), !own, result.out);
   }
 });
 

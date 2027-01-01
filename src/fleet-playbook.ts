@@ -1420,13 +1420,13 @@ function refuseAtStart({ chosen, boxes, status }: { chosen: string; boxes: strin
 }
 
 /**
- * A fleet run is refused by its own unit, or by a deploy of named boxes that the start check found and printed above. Only its own unit is named as
+ * A fleet run is refused by its own unit, or by another play that the start check found and printed above. Only its own unit is named as
  * running, and offered to `fleet:stop`, when the reading does not show it ended (A11-1248). A failed read leaves the refusal the start already made.
  */
 function fleetRunRefusal({ chosen, unit, atStart }: { chosen: string; unit: string; atStart: { locked: boolean } }, remote: Transport): string {
   const state = stateIfReadable(unit, remote);
   if (state?.active && !isInProgress(state)) {
-    return `REFUSING ${chosen}: a deploy of named boxes is running (named above). This command started no play and stopped none.`;
+    return `REFUSING ${chosen}: another play is running (named above). This command started no play and stopped none.`;
   }
   return runningRefusal({ chosen, unit, since: state?.since ?? "", atStart });
 }
