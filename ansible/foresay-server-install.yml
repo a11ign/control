@@ -1,0 +1,39 @@
+---
+# Put `foresay-server`, the agents host's command for the compute server, where the workers run it, and read it back. A11-1228.
+#
+#     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/foresay-server-install.yml
+#
+# Run it ON the agents host (it targets localhost over a local connection), again after a change to `compute/files/foresay-server.sh` merges. It copies the script and nothing else: the
+# server's address and the key it connects with are on that host already, and this play neither reads nor writes them. What the command may ask is the gate's (compute-server.yml).
+- name: The agents host has foresay-server as this repository holds it (A11-1228)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    foresay_server_path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/foresay-server"
+  tasks:
+    - name: The directory for the command exists
+      ansible.builtin.file:
+        path: "{{ foresay_server_path | dirname }}"
+        state: directory
+        mode: "0755"
+
+    - name: The foresay-server command
+      ansible.builtin.copy:
+        src: compute/files/foresay-server.sh
+        dest: "{{ foresay_server_path }}"
+        mode: "0755"
+
+    - name: Run it with no words
+      ansible.builtin.command:
+        argv: ["{{ foresay_server_path }}"]
+      register: foresay_server_said
+      changed_when: false
+      failed_when: false
+
+    - name: It says what it takes, the recording of a page among it
+      ansible.builtin.assert:
+        that:
+          - foresay_server_said.rc == 2
+          - "'foresay-server recording ' in foresay_server_said.stderr"
+        fail_msg: "`{{ foresay_server_path }}` with no words exited {{ foresay_server_said.rc }} with stderr {{ foresay_server_said.stderr | truncate(200) }}."
