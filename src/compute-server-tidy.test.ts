@@ -104,13 +104,15 @@ test("a list says what would go and why the rest is kept, and changes nothing", 
   assert.deepEqual(files(), before);
 }));
 
-test("the newest three full passes and every pass of the last 48 hours are kept whole", () => onAServer(({ pass, tidy, files }) => {
+test("the newest three full passes and every pass of the last 48 hours are kept whole", () => onAServer(({ put, pass, tidy, files }) => {
   for (const [name, hours] of [["full-1", 500], ["full-2", 400], ["full-3", 300], ["full-4", 200]] as const) pass(name, hours, { full: true });
   pass("some-48", 49);
+  pass("scored-again", 100, { full: true });      // a figure of readings scored again is no full pass
+  put(`${OUT}/scored-again/pass.json`, 100, JSON.stringify({ scoreOnly: true }));
   pass("some-47", 47);
   const before = files();
   tidy("remove");
-  assert.deepEqual(gone(before, files()), [...ofPass("full-1"), ...ofPass("some-48")].sort());
+  assert.deepEqual(gone(before, files()), [...ofPass("full-1"), ...ofPass("scored-again"), ...ofPass("some-48")].sort());
 }));
 
 test("a pass under way or waiting is kept whole, and so is each pass it is compared with", () => onAServer(({ home, put, pass, tidy, files }) => {

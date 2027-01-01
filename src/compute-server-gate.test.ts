@@ -62,6 +62,7 @@ test("a pass of some pages is read beside an earlier one, and one that fails say
   ask(`submit one ${main} --full why`);
   writeFileSync(join(home, "fails"), "");
   assert.deepEqual(JSON.parse(ask(`submit two ${main} --only 18100,18527 --before one`).said), { pass: "two", state: "failed", exit: 1 });
+  assert.equal(readFileSync(join(home, "runs/two/before"), "utf8"), "one\n");      // what a removal reads, so that it keeps that pass
   assert.match(ask("log two").said, new RegExp(`\\[--only\\] \\[18100,18527\\] \\[--before\\] \\[${home}/${OUT}/one\\] `));
   assert.deepEqual(ask("status").said.trim().split("\n").map((line) => JSON.parse(line).state), ["done", "failed"]);
   mkdirSync(join(home, "runs/three"));
