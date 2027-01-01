@@ -244,8 +244,43 @@
     - name: The command that starts a pass
       ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
 
+    # Before the gate, which imports it (A11-1239).
+    - name: What is removed of old passes
+      ansible.builtin.copy: {src: compute/files/foresay_tidy.py, dest: /usr/local/bin/foresay_tidy.py, mode: "0755"}
+
     - name: What another computer may ask of Foresay here
       ansible.builtin.copy: {src: compute/files/foresay-gate.py, dest: /usr/local/bin/foresay-gate, mode: "0755"}
+
+    # The gate runs the removal before each pass; this runs it once a day too. Until a removal was made by hand (compute-tidy.yml), both only say what they would do.
+    - name: The daily removal of old passes
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.unit }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - unit: foresay-tidy.service
+          content: |
+            [Unit]
+            Description=Foresay's old passes: what no comparison reads is removed
+            [Service]
+            Type=oneshot
+            User=foresay
+            ExecStart=/usr/local/bin/foresay_tidy.py auto
+            Nice=19
+            IOSchedulingClass=idle
+        - unit: foresay-tidy.timer
+          content: |
+            [Unit]
+            Description=Once a day, Foresay's old passes
+            [Timer]
+            OnCalendar=daily
+            Persistent=true
+            [Install]
+            WantedBy=timers.target
+      loop_control: {label: "{{ item.unit }}"}
+
+    - name: The daily removal is on
+      ansible.builtin.systemd_service: {name: foresay-tidy.timer, enabled: true, state: started, daemon_reload: true}
 
     # `agents` asks for these every 30 seconds and sends them to Grafana (A11-1261): no collector runs here. Read back as foresay, as the key asks.
     - name: Ask the gate for the server's figures

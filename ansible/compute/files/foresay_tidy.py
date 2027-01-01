@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""What of Foresay's passes on the compute server is kept, and what is removed (A11-1239). Run as foresay.
+
+    foresay_tidy.py list      says what would be removed and how much that frees; nothing changes
+    foresay_tidy.py remove    removes it, and from then on the runs before each pass and once a day remove too
+    foresay_tidy.py auto      what those runs do: `remove` once one `remove` was made by hand, `list` until then
+
+Kept whole: a pass under way or waiting, each pass that one of those names with --before, the newest three full passes, every pass of the last 48 hours, and a pass with a file `keep` in one of its folders.
+Of every other pass the raw readings and the scratch of its scoring go; its tables, misses and logs stay. An unfinished reading older than 24 hours goes, also of a pass that is otherwise kept, unless the
+pass is under way or marked `keep`. Only the names written here are removed, below ~/.local/share/a11ign, and never through a link."""
+import contextlib, fcntl, glob, json, os, re, shutil, subprocess, sys, time
+
+HOME = os.environ['HOME']
+SHARE = os.path.join(HOME, '.local/share/a11ign')
+RUNS, LOOP = os.path.join(HOME, 'runs'), os.path.join(SHARE, 'dev-loop')
+OUT = os.path.join(LOOP, 'out')
+HOUR, GB = 3600, 10 ** 9
+KEPT_AGE, UNFINISHED_AGE = 48 * HOUR, 24 * HOUR
+FULL_KEPT = 3
+FLOOR = 30 * GB      # with less free than this no pass is begun
+# What scoring writes in an out folder and no comparison reads. What they do read stays: pass.json, dev-figure.json, scored/, only/after/scored, and units/ (next_batch.py, miss_groups.py and why.py read the pass before's).
+SCRATCH = ('work', 'scrolled', 'replayed', 'replayed-before', 'replay-work', 'only/*/work', 'only/*/readings')
+UNFINISHED = re.compile(r'pass-(.+)-\d{8}T\d{6}Z-\d+')      # dev_loop.sh's name of a reading until every build of it was read
+READINGS_NAME = re.compile(r'pass-(.+)|spoiled-pass-(.+?)(?:-\d{8}T\d{6}Z-\d+)?')      # and what it keeps of a spoiled reading's recordings
+PROC = os.environ.get('FORESAY_GATE_PROC', '/proc')      # sshd takes no such variable from a caller
+KEEP, REMOVED = 'keep', 'readings-removed'
+ON = os.path.join(LOOP, 'tidy-on')      # there once a removal was made by hand: until then the runs nobody asked for only list
+SAID = os.path.join(LOOP, 'tidy.log')      # what the daily runs said
+ONE_REMOVAL, NAMES = 'tidy.lock', 'tidy-names.lock'
+
+
+def names_in(folder):
+    try: return sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError): return []
+
+
+def own(path):
+    """Whether `path` is a folder of Foresay's data that no link leads to or through: a pass runs the code of a branch, which can make a link to anything."""
+    below = os.path.relpath(path, SHARE)
+    return not below.startswith('..') and os.path.realpath(path) == os.path.join(os.path.realpath(SHARE), below) and os.path.isdir(path)
+
+
+def run_of(name): return os.path.join(RUNS, name)
+
+
+def pass_of_readings(entry):
+    """The pass whose readings the folder `readings/<entry>` holds, or None."""
+    found = READINGS_NAME.fullmatch(entry)
+    return (found[1] or found[2]) if found else None
+
+
+def readings_of(name):
+    """Its readings: in a home of its own, or in the shared one, where those of the passes of before each had theirs are."""
+    return [folder for home in (f'{LOOP}-{name}', LOOP) for entry in names_in(os.path.join(home, 'readings'))
+            if pass_of_readings(entry) == name and own(folder := os.path.join(home, 'readings', entry))]
+
+
+def outs_of(name): return [folder for folder in (os.path.join(OUT, name), os.path.join(OUT, f'{name}.unfinished')) if own(folder)]
+
+
+def all_names():
+    names = set(names_in(RUNS)) | {each.removesuffix('.unfinished') for each in names_in(OUT)}
+    names |= {each.removeprefix('dev-loop-') for each in names_in(SHARE) if each.startswith('dev-loop-') and os.path.isdir(os.path.join(SHARE, each))}
+    names |= {pass_of_readings(each) for each in names_in(os.path.join(LOOP, 'readings'))}
+    return sorted(names - {'', None})
+
+
+def object_in(path):
+    """The JSON object of a file; an empty one where there is none to read."""
+    try:
+        with open(path, encoding='utf-8') as f: said = json.load(f)
+    except (OSError, ValueError): return {}
+    return said if isinstance(said, dict) else {}
+
+
+def told(out):
+    """What the pass.json of an out folder says."""
+    return object_in(os.path.join(out, 'pass.json'))
+
+
+def time_of(path):
+    try: return os.lstat(path).st_mtime
+    except OSError: return None
+
+
+def touched(name):
+    """When the pass last wrote. By its files: a folder's own time moves when something in it is removed."""
+    files = [os.path.join(run_of(name), each) for each in ('ended', 'log')]
+    files += [os.path.join(out, each) for out in outs_of(name) for each in ('pass.json', 'dev-figure.json', 'only-pages.json')]
+    files += [os.path.join(readings, 'recordings.json') for readings in readings_of(name)]
+    for paths in (files, (run_of(name), *outs_of(name), *readings_of(name))):
+        if times := [at for at in map(time_of, paths) if at is not None]: return max(times)
+    return 0
+
+
+def full_since(name):
+    """When the pass's figure was made, where it is a full pass: one that read the whole set."""
+    out = os.path.join(OUT, name)
+    said = told(out)
+    if any(said.get(each) for each in ('only', 'replay', 'scoreOnly')): return None
+    return time_of(os.path.join(out, 'dev-figure.json'))
+
+
+def systemd(*words):
+    return subprocess.run(['systemctl', '--user', *words], capture_output=True, text=True, timeout=30, check=False, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
+
+
+def is_open(name, now):
+    """Under way or waiting. A pass with no end that has not written for two days is only that where its unit is still active."""
+    if not os.path.isdir(run_of(name)) or os.path.exists(os.path.join(run_of(name), 'ended')): return False
+    return touched(name) > now - KEPT_AGE or systemd('is-active', '--quiet', f'foresay-pass-{name}').returncode == 0
+
+
+def written_before(name):
+    """The pass that `submit` wrote down this one is compared with, or None."""
+    try:
+        with open(os.path.join(run_of(name), 'before'), encoding='utf-8') as f: return f.read().strip()
+    except FileNotFoundError: return None
+
+
+def named_by_processes():
+    """The passes that a running command names with --before: a pass of the gate's, also one handed in before it wrote that down, and one started by hand, which has no folder in runs/."""
+    for process in names_in(PROC):
+        if not process.isdigit(): continue
+        try:
+            with open(os.path.join(PROC, process, 'cmdline'), 'rb') as f: words = f.read().decode(errors='replace').split('\0')
+        except OSError: continue      # it has ended, or is another user's
+        for word, value in zip(words, words[1:]):
+            if word == '--before': yield os.path.basename(value.rstrip('/')).removesuffix('.unfinished')
+
+
+def mark_of(name):
+    """The first line of the pass's `keep`, from whichever of its folders has one; None where none has."""
+    for folder in (run_of(name), f'{LOOP}-{name}', *outs_of(name), *readings_of(name)):
+        path = os.path.join(folder, KEEP)
+        if not os.path.lexists(path): continue
+        try:
+            with open(path, encoding='utf-8', errors='replace') as f: return f.readline().strip()
+        except OSError: return ''
+    return None
+
+
+def kept_passes(names, now):
+    """({name: [why it is kept whole]}, the names of which nothing at all goes, being under way or marked)."""
+    why, untouchable = {}, set()
+    def keep(name, reason): why.setdefault(name, []).append(reason)
+    for name in named_by_processes(): keep(name, 'named with --before by a pass that runs')
+    for name in names:
+        marked, under_way = mark_of(name), is_open(name, now)
+        if marked is not None: keep(name, f'marked to keep: {marked}'.removesuffix(': '))
+        if under_way:
+            keep(name, 'under way or waiting')
+            if before := written_before(name): keep(before, f'named with --before by {name}')
+        if marked is not None or under_way: untouchable.add(name)
+        if touched(name) > now - KEPT_AGE: keep(name, 'of the last 48 hours')
+    full = sorted((name for name in names if full_since(name)), key=full_since, reverse=True)
+    for name in full[:FULL_KEPT]: keep(name, f'one of the newest {FULL_KEPT} full passes')
+    return why, untouchable
+
+
+def scratch_of(name):
+    return [folder for out in outs_of(name) for pattern in SCRATCH for folder in sorted(glob.glob(os.path.join(glob.escape(out), pattern))) if own(folder)]
+
+
+def pointed_at():
+    """The readings this server names as the ones to go on from, whatever the age of their pass: those of the last full pass, and recordings/current of the shared home."""
+    last = object_in(os.path.join(SHARE, 'dev-loop-last-full.json')).get('out')
+    named = [os.path.join(LOOP, 'recordings', 'current'), told(last).get('readings') if isinstance(last, str) else None]
+    return {os.path.realpath(each) for each in named if isinstance(each, str)}
+
+
+def holds(folder, needed):
+    """Whether `folder` is, or has in it, readings that are needed."""
+    real = os.path.realpath(folder)
+    return any(each == real or each.startswith(real + os.sep) for each in needed)
+
+
+def last_written(folder):
+    return max(time_of(os.path.join(at, each)) or 0 for at, folders, files in os.walk(folder) for each in ('.', *folders, *files))
+
+
+def old_unfinished(names, untouchable, now):
+    for home in (LOOP, *(f'{LOOP}-{name}' for name in names)):
+        below = os.path.join(home, 'readings', 'unfinished')
+        for each in names_in(below):
+            found, folder = UNFINISHED.fullmatch(each), os.path.join(below, each)
+            if not found or found[1] in untouchable or not own(folder) or os.path.lexists(os.path.join(folder, KEEP)): continue
+            if last_written(folder) < now - UNFINISHED_AGE: yield folder
+
+
+def choose(now):
+    """(what is kept and why, [(the pass whose readings these are, or None, folder to remove)])."""
+    names = all_names()
+    kept, untouchable = kept_passes(names, now)
+    # A replay or a scoring reads another pass's readings: those stay with it.
+    needed = pointed_at() | {os.path.realpath(readings) for name in kept for out in outs_of(name) if isinstance(readings := told(out).get('readings'), str)}
+    gone = []
+    for name in (name for name in names if name not in kept):
+        own_readings = {os.path.realpath(readings) for out in outs_of(name) if isinstance(readings := told(out).get('readings'), str)}
+        gone += [(name, folder) for folder in readings_of(name) if not holds(folder, needed)]
+        # A replay's readings are in its own out folder (replayed/): removed, it is marked like any other.
+        gone += [(name if holds(folder, own_readings) else None, folder) for folder in scratch_of(name) if not holds(folder, needed)]
+    gone += [(None, folder) for folder in old_unfinished(names, untouchable, now) if not holds(folder, needed)]
+    return kept, gone
+
+
+def size(folder, counted):
+    """The bytes the folder holds on the disk; a file with two names counts once."""
+    total = 0
+    for at, folders, files in os.walk(folder):
+        for each in ('.', *folders, *files):
+            try: found = os.lstat(os.path.join(at, each))
+            except FileNotFoundError: continue      # a pass that runs took it away meanwhile
+            if (found.st_dev, found.st_ino) not in counted: total += found.st_blocks * 512
+            counted.add((found.st_dev, found.st_ino))
+    return total
+
+
+@contextlib.contextmanager
+def same_time(folder):
+    """What is written or removed in it leaves the folder as old as it was."""
+    before = os.stat(folder)
+    try: yield
+    finally: os.utime(folder, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def mark_removed(name):
+    """Written before the readings go, so that no --before is let through while they do. False where it could not be written: a full disk must not stop what frees it."""
+    try:
+        for folder in (run_of(name), *outs_of(name)):
+            path = os.path.join(folder, REMOVED)
+            if not os.path.isdir(folder) or removed_in(folder): continue
+            with same_time(folder), open(path, 'w', encoding='utf-8') as f: f.write(time.strftime('%Y-%m-%d\n', time.gmtime()))
+    except OSError: return False
+    return True
+
+
+def removed_in(folder):
+    try:
+        with open(os.path.join(folder, REMOVED), encoding='utf-8') as f: return f.read().strip()
+    except (FileNotFoundError, NotADirectoryError): return ''
+
+
+def removed_on(name):
+    """The day the pass's readings were removed, or None."""
+    return next((day for folder in (run_of(name), os.path.join(OUT, name), os.path.join(OUT, f'{name}.unfinished')) if (day := removed_in(folder))), None)
+
+
+@contextlib.contextmanager
+def locked(name):
+    os.makedirs(LOOP, exist_ok=True)
+    with open(os.path.join(LOOP, name), 'a', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def free_bytes():
+    told_by_test = os.environ.get('FORESAY_GATE_FREE_BYTES')      # sshd takes no such variable from a caller
+    return int(told_by_test) if told_by_test else shutil.disk_usage(HOME).free
+
+
+def gb(count): return f'{count / GB:.1f} GB'
+
+
+def too_full():
+    """Why no pass is begun, or None."""
+    free = free_bytes()
+    return f'{gb(free)} free, and no pass begins with less than {gb(FLOOR)}' if free < FLOOR else None
+
+
+def remove(tell):
+    """Removes what `choose` names, one removal at a time. A line that cannot be written, on a full disk, stops nothing."""
+    def say(line):
+        with contextlib.suppress(OSError): tell(line)
+    with locked(ONE_REMOVAL):
+        with locked(NAMES):      # a `submit` meanwhile either is seen here or sees the marks
+            _, gone = choose(time.time())
+            unmarked = [name for name in {name for name, _folder in gone if name} if not mark_removed(name)]
+        freed, removed, counted = 0, 0, set()
+        for _name, folder in gone:
+            try:
+                held = size(folder, counted)
+                with same_time(os.path.dirname(folder)): shutil.rmtree(folder)      # a link in it goes, and not what it points to
+            except OSError as error:      # the others still go
+                say(f'foresay-tidy: could not remove {os.path.relpath(folder, HOME)}: {error}')
+                continue
+            freed, removed = freed + held, removed + 1
+            say(f'foresay-tidy: removed {gb(held)}: {os.path.relpath(folder, HOME)}')
+        for name in unmarked:      # there is room now
+            if not mark_removed(name): say(f'foresay-tidy: could not write down that the readings of {name} were removed')
+    say(f'foresay-tidy: removed {removed} folders and freed {gb(freed)}; {gb(free_bytes())} free')
+
+
+def listing(say, each=True):
+    """What `remove` would do. With `each`, every pass that is kept and why, and every folder."""
+    kept, gone = choose(time.time())
+    counted = set()
+    if each:
+        for name, reasons in sorted(kept.items()): say(f'foresay-tidy: keeps {name}: {"; ".join(reasons)}')
+    total = 0
+    for _name, folder in gone:
+        held = size(folder, counted)
+        total += held
+        if each: say(f'foresay-tidy: would remove {gb(held)}: {os.path.relpath(folder, HOME)}')
+    say(f'foresay-tidy: would remove {len(gone)} folders and free {gb(total)}; {gb(free_bytes())} free')
+    if each:
+        scratch = sum(size(folder, counted) for name in kept for folder in scratch_of(name))
+        say(f'foresay-tidy: the passes kept whole hold {gb(scratch)} of scoring scratch, which stays')
+
+
+def unasked(say):
+    """The run before a pass and the daily one: they remove only once a removal was made by hand."""
+    if os.path.exists(ON): remove(say)
+    elif choose(time.time())[1]:
+        listing(say, each=False)
+        say('foresay-tidy: nothing was removed: the first removal is made by hand (ansible/compute-tidy.yml)')
+
+
+def main(words):
+    def say(line): print(line, flush=True)
+    if words == ['list']: listing(say)
+    elif words == ['remove']:
+        os.makedirs(LOOP, exist_ok=True)
+        with open(ON, 'a', encoding='utf-8'): pass
+        remove(say)
+    elif words == ['auto']:
+        os.makedirs(LOOP, exist_ok=True)
+        with open(SAID, 'a', encoding='utf-8') as log:
+            def keep_said(line):
+                say(line)
+                print(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), line, file=log, flush=True)
+            unasked(keep_said)
+    else: sys.exit('foresay-tidy: say one of list, remove, auto')
+
+
+if __name__ == '__main__': main(sys.argv[1:])

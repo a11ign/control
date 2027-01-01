@@ -57,6 +57,8 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
     why: "Ends an idle trial (A11-1092), on the agents host: it runs `pnpm run fleet:deploy -- --limit=<one box>`, never `--trial`, the ordinary way back to the manifest, for the one box the control machine booked. After its report it starts the read-only drift check over ssh (`a11y-fleet-drift.service`, A11-1166). It CHANGES that box, to what deploy-pins.json names, and upgrades nothing past it. The test below reads its source." },
   { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
     why: "The install server (A11-827): it serves four files over HTTP to a box that asks, answering GET and HEAD only. It starts nothing on any box." },
+  { command: /^\/usr\/local\/bin\/foresay_tidy\.py auto$/,
+    why: "Foresay's old passes, once a day on the compute server (A11-1239), as its user foresay. Neither read-only nor freeze-only: it DELETES raw readings and scoring scratch below that user's own data folder, by the rule at the head of the script, and only lists until a removal was made by hand. It installs nothing, starts only `systemctl` and reaches no fleet box. The test below reads its source." },
   { command: /^\/usr\/bin\/systemd-run --unit=a11y-job-corpus-snapshot /,
     why: "Dispatches the corpus snapshot as a lab job on the lab host. It touches no fleet box." },
 ];
@@ -114,6 +116,12 @@ test("every unit control ships runs only commands on the read-only or freeze-onl
   for (const unit of ["a11y-fleet-freeze-daily", "a11y-fleet-drift"]) {
     assert.ok(units.some(({ source }) => source === `ansible/files/${unit}.service`), `${unit} is among them`);
   }
+});
+
+test("the daily removal of Foresay's old passes (A11-1239) starts systemctl and no other program", () => {
+  const source = read("ansible/compute/files/foresay_tidy.py");
+  assert.deepEqual(source.match(/subprocess\.\w+\([^,)]*/g), ["subprocess.run(['systemctl'"]);
+  assert.doesNotMatch(source, /os\.(system|popen|exec\w*|spawn\w*)\(/);
 });
 
 test("control: the old patch window's service, and any unit that starts an installing play, is REFUSED", () => {

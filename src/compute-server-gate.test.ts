@@ -42,7 +42,7 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
   standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; echo "$COPY_LIMIT_MIB MiB a copy"; echo "page clock $AE_PAGE_CLOCK"; ls "$DEV_LOOP_HOME/cache/earlier-probes"; mkdir -p "$DEV_LOOP_HOME/projects" "$DEV_LOOP_HOME/readings" "$1"; echo start > "$DEV_LOOP_HOME/cache/earlier-probes/$(basename "$1")"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
   standIn("systemctl", 'echo "$@" >> "$HOME/looks"\n[ -f "$HOME/at-work" ] || exit 3\n[ "$(wc -l < "$HOME/looks")" -lt 3 ] && exit\nrm "$HOME/at-work"\necho 0 > "$HOME/runs/$(cat "$HOME/ends")/ended"');
   const ask = (asked: string) => {
-    const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked, FORESAY_GATE_LOOK_EVERY: "0.01" } });
+    const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked, FORESAY_GATE_LOOK_EVERY: "0.01", FORESAY_GATE_FREE_BYTES: "100000000000" } });
     return { status, said: stdout.toString(), bytes: stdout, refused: stderr.toString() };
   };
   look({ home, ask, main, branch, fork });
