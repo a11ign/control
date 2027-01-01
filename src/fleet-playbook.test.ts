@@ -1647,7 +1647,9 @@ test("#2832: strictness added through common_args LOSES to ansible.cfg's accept-
 
 const sshAvailable = spawnSync("ssh", ["-V"], { encoding: "utf8" }).status === 0;
 test("#2832: the same first-wins reading holds in real ssh (`ssh -G`)", { skip: sshAvailable ? false : "no ssh binary on this machine; the pure reading above still runs" }, () => {
-  const effective = (args: string) => spawnSync("ssh", ["-G", ...args.split(/\s+/), "192.0.2.99"], { encoding: "utf8" }).stdout;
+  // `-F /dev/null`: neither the account's ssh config nor the host's is read. In a sandbox with its own user namespace (atomaut's break-check) the host's files are not
+  // owned by a user ssh knows, and it refuses to start on them (A11-1248).
+  const effective = (args: string) => spawnSync("ssh", ["-F", "/dev/null", "-G", ...args.split(/\s+/), "192.0.2.99"], { encoding: "utf8" }).stdout;
   assert.match(effective(`${CFG_SSH_ARGS} -o StrictHostKeyChecking=yes`), /^stricthostkeychecking accept-new$/m);
   assert.match(effective(renderedSshArgs("a11y-worker-3", "yes")), /^stricthostkeychecking true$/m);
   assert.match(effective(renderedSshArgs("a11y-worker-3", "yes")), /^hostkeyalias a11y-worker-3$/m);
