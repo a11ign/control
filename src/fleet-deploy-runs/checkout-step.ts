@@ -13,10 +13,13 @@
  *
  * A run has passed the step once it is named in `checkout-passed.json`: its play may not have started yet. It counts while its claim is open in the
  * fleet lock, or, for a play that claims nothing, for two minutes.
+ *
+ * The follower (`checkout-follow/follow.ts`) takes the same lock and reads the same records, and takes the checkout back from a branch this step put it on (A11-1246).
  */
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { FLEET_LOCK_PATH } from "../fleet-lock.ts";
 import { PLAYS_THAT_HOLD_THE_CHECKOUT, BOX_DEPLOY_UNITS } from "../checkout-follow/plays.ts";
+import { DEPLOYED_FILE, PASSED_FILE, STEP_LOCK_FILE } from "../checkout-follow/shared-checkout.ts";
 
 /**
  * WHAT A PLAY, OR THIS COMMAND ON THE CONTROL MACHINE, READS FROM THE CHECKOUT: the playbooks, what they are installed from, and every module run there
@@ -51,8 +54,9 @@ export const PLAY_READ_PATHS = [
 /** How long a run without a claim counts after it passed the step: the time it takes to start its unit. */
 const UNCLAIMED_PASS_MS = 120_000;
 
-const PASSED_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/runs/checkout-passed.json`;
-const STEP_LOCK_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/runs/checkout-step.lock`;
+const PASSED_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/${PASSED_FILE}`;
+const DEPLOYED_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/${DEPLOYED_FILE}`;
+const STEP_LOCK_PATH = `${CONTROL_PLANE_CHECKOUT_PATH}/${STEP_LOCK_FILE}`;
 
 const SCRIPT = [
   'const fs = require("fs"); const cp = require("child_process");',
@@ -60,7 +64,7 @@ const SCRIPT = [
   'const out = (answer) => { console.log(JSON.stringify(answer)); process.exit(0); };',
   'const git = (...args) => cp.execFileSync("git", ["-C", ...args], { encoding: "utf8" }).trim();',
   // What the move prints goes to stderr, so that stdout holds the answer alone.
-  'const shell = (command) => { const done = cp.spawnSync("sh", ["-c", command], { stdio: ["ignore", 2, 2] }); if (done.status !== 0) process.exit(done.status || 1); };',
+  'const shell = (command, failed) => { const done = cp.spawnSync("sh", ["-c", command], { stdio: ["ignore", 2, 2] }); if (done.status !== 0) { failed(); process.exit(done.status || 1); } };',
   'const read = (path) => { try { return JSON.parse(fs.readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };',
   'const plays = cp.execFileSync("systemctl", ["list-units", "--no-legend", "--plain", "--state=running,activating,deactivating,reloading", ...want.units], { encoding: "utf8" })',
   '  .split("\\n").map((l) => l.trim().split(" ")[0]).filter(Boolean);',
@@ -84,7 +88,13 @@ const SCRIPT = [
   '  const files = changed(at);',
   '  if (files.length === 0) pass("kept", at);',
   '  out({ action: "moved-on", head: at, files }); }',
-  'if (!busy) { shell(want.command); pass(want.mode === "install" ? "installed" : "moved", git(want.checkout, "rev-parse", "HEAD")); }',
+  // Written before the move, so that a move cut short is recorded too. The follower takes back only what is recorded here (A11-1246).
+  'const write = (record) => { fs.writeFileSync(want.deployedFile + ".tmp", JSON.stringify(record)); fs.renameSync(want.deployedFile + ".tmp", want.deployedFile); };',
+  // A move that fails can leave the checkout on an earlier deploy's commit (`git checkout` of a stale local branch, then no fast-forward): that record is put back.
+  // As for the lock and the passed file, a record that cannot be read stops the step: it may be the only evidence of what a deploy left there.
+  'const record = () => { const before = read(want.deployedFile); write({ commit: want.expected });',
+  '  return () => { const onIt = cp.spawnSync("git", ["-C", want.checkout, "merge-base", "--is-ancestor", "HEAD", want.expected]).status === 0; if (before && !onIt) write(before); }; };',
+  'if (!busy) { shell(want.command, want.mode === "move" ? record() : () => {}); pass(want.mode === "install" ? "installed" : "moved", git(want.checkout, "rev-parse", "HEAD")); }',
   'if (want.mode === "install") out({ action: "differ", plays: plays.concat(others), files: ["node_modules, which lags pnpm-lock.yaml"] });',
   'const head = git(want.checkout, "rev-parse", "HEAD");',
   'if (head === want.expected && layersDiffer().length === 0) pass("same", head);',
@@ -111,7 +121,7 @@ export type CheckoutRequest = {
 };
 
 export function checkoutStepCommand(request: CheckoutRequest, paths: string[] = PLAY_READ_PATHS): string {
-  const full = { ...request, layers: request.layers ?? [], paths, unclaimedMs: UNCLAIMED_PASS_MS, checkout: CONTROL_PLANE_CHECKOUT_PATH, lockFile: FLEET_LOCK_PATH, passedFile: PASSED_PATH,
+  const full = { ...request, layers: request.layers ?? [], paths, unclaimedMs: UNCLAIMED_PASS_MS, checkout: CONTROL_PLANE_CHECKOUT_PATH, lockFile: FLEET_LOCK_PATH, passedFile: PASSED_PATH, deployedFile: DEPLOYED_PATH,
     units: [...PLAYS_THAT_HOLD_THE_CHECKOUT.map((name) => `a11y-fleet-${name}.service`), BOX_DEPLOY_UNITS] };
   const encoded = Buffer.from(JSON.stringify(full)).toString("base64");
   return `mkdir -p '${CONTROL_PLANE_CHECKOUT_PATH}/runs' && flock '${STEP_LOCK_PATH}' node -e '${SCRIPT}' ${encoded}`;

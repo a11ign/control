@@ -6,9 +6,15 @@ Control runs from checkouts on two machines, and each follows `main` by itself (
 |---|---|---|---|
 | `fleet` command, agents host | `~/.atomaut/fleet-cli`, a link | `fleet-cli-agents-install.yml`, every 5 minutes | no |
 | job service, control machine | `/root/fleet-jobs`, a link | `fleet-jobs-install.yml`, every 5 minutes | no |
-| `/root/control`, control machine | a checkout | `follow.ts`, before each unit that reads it | no, only for a running play |
+| `/root/control`, control machine | a checkout | `follow.ts`, before each unit that reads it | no, only for a running play or a run about to start one |
 
 A command that puts a trial on a box or takes it off does not move `/root/control`: it runs from the commit that checkout is on ([which commit](fleet-jobs.md#the-commit-a-trial-command-runs-from-a11-1154)).
+
+## `/root/control`
+
+`follow.ts` leaves the checkout alone while something reads it: a running play, or a run that has passed the checkout step and may not have started its play (`runs/checkout-passed.json`: until its claim in the fleet lock ends, or, for a run with no claim, for two minutes). It moves the tree and the packages under the step's lock (`runs/checkout-step.lock`), so no run passes the step during a move. A run that crashed holds the follower until its claim expires.
+
+A deploy with `--ref=<branch>` puts the checkout on that branch and records the commit (`runs/checkout-deployed.json`). When the run has ended, and no `a11y-pipeline-*` unit runs, the follower returns the checkout to `main` with `main`'s packages. It takes back only the recorded commit or an ancestor of it: any other commit of the checkout's own is left for a person, and a local `main` holding a commit that no branch of origin has is not reset. A checkout or a branch from before A11-1246 has no record or no such follower, and needs a deploy with `--ref=main`.
 
 ## The `fleet` command
 

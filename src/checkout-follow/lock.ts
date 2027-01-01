@@ -9,8 +9,12 @@ export const LOCK_WAIT_SECONDS = 120;
  * One lock for one checkout, held until `release`. `flock(1)` locks the open file this process hands it as descriptor 3, and the lock belongs to that open file: it stays
  * when `flock` exits, and the kernel drops it when this process ends, however it ends. Null when it was not free within the wait.
  */
-export function takeCheckoutLock(gitDir: string, waitSeconds: number = LOCK_WAIT_SECONDS): { release: () => void } | null {
-  const file = openSync(join(gitDir, "a11y-follow.lock"), "a");
+export const takeCheckoutLock = (gitDir: string, waitSeconds: number = LOCK_WAIT_SECONDS): { release: () => void } | null =>
+  takeFileLock(join(gitDir, "a11y-follow.lock"), waitSeconds);
+
+/** The same, on the lock file at `path`. */
+export function takeFileLock(path: string, waitSeconds: number): { release: () => void } | null {
+  const file = openSync(path, "a");
   const locked = spawnSync("flock", ["-w", String(waitSeconds), "3"], { stdio: ["ignore", "ignore", "inherit", file] });
   if (locked.status === 0) return { release: () => closeSync(file) };
   closeSync(file);

@@ -58,7 +58,7 @@ export function makeSandbox() {
   mkdirSync(join(origin, "src"));
   mkdirSync(join(origin, "ansible"));
   cpSync(HERE, join(origin, "src/checkout-follow"), { recursive: true });
-  commit(origin, { ".gitignore": "node_modules/\n", "package.json": `{"type":"module"}\n`, "pnpm-lock.yaml": lockfile(1), "ansible/play.yml": "old\n" });
+  commit(origin, { ".gitignore": "node_modules/\nruns/\n", "package.json": `{"type":"module"}\n`, "pnpm-lock.yaml": lockfile(1), "ansible/play.yml": "old\n" });
   git(root, "clone", "--quiet", origin, checkout);
   /** The checkout as a follow leaves it: its packages, and the mark that says which lockfile they are of. */
   const havePackages = (version: number): void => {
