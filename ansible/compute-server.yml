@@ -200,8 +200,10 @@
       changed_when: false
       no_log: true
 
+    # What is written in foresay's home is written as foresay: as root, a link that foresay put there would take the write, and the change of owner, anywhere on the server (A11-1266).
     - name: Foresay's folder for the key
       ansible.builtin.file: {path: /home/foresay/.kube, state: directory, owner: foresay, group: foresay, mode: "0700"}
+      become_user: foresay
 
     - name: Foresay's key of the cluster
       ansible.builtin.copy:
@@ -217,6 +219,7 @@
           contexts: [{name: compute, context: {cluster: compute, user: driver, namespace: foresay}}]
           current-context: compute
       no_log: true
+      become_user: foresay
 
     # Foresay's loop runs as foresay on the server itself, and its copies in containers. A pass is a scope of the user's own systemd, which is there without a login only where the user lingers.
     - name: Foresay's passes need no login
@@ -232,8 +235,9 @@
     # In foresay's home, which is all that a copy's container sees of this server.
     - name: Where Node goes
       ansible.builtin.file: {path: "{{ node_folder }}", state: directory, owner: foresay, group: foresay, mode: "0755"}
+      become_user: foresay
 
-    # As foresay from here: the folder is foresay's, so root runs nothing in it (A11-1266).
+    # As foresay: the folder is foresay's, so root neither writes nor runs anything in it (A11-1266).
     - name: Node is unpacked
       ansible.builtin.unarchive: {src: "{{ downloads }}/node-{{ node_version }}-linux-x64.tar.xz", dest: "{{ node_folder }}", remote_src: true, creates: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/node"}
       become_user: foresay
@@ -299,6 +303,7 @@
 
     - name: Where foresay's keys are
       ansible.builtin.file: {path: /home/foresay/.ssh, state: directory, owner: foresay, group: foresay, mode: "0700"}
+      become_user: foresay
 
     # `restrict` takes away the terminal and every kind of forwarding; `command` runs the gate whatever the key asks for.
     - name: Who may ask it
@@ -308,6 +313,7 @@
         group: foresay
         mode: "0600"
         content: "# compute-server.yml writes this file\n{% for key in foresay_submitters %}restrict,command=\"/usr/local/bin/foresay-gate\" {{ key }}\n{% endfor %}"
+      become_user: foresay
 
     - name: Which images the server has
       ansible.builtin.command: /usr/local/bin/k3s ctr images ls -q

@@ -178,28 +178,29 @@ test("the play fails where the pin does not read back", { skip }, () => onAServe
   assert.match(said, /the kubelet may remove it/);
 }));
 
-const EXECUTING = ["command", "shell", "script", "raw", "expect"].flatMap((name) => [name, `ansible.builtin.${name}`]);
+/** The one task root runs that names foresay's home: it makes the account, and writes nothing below it that a link of foresay's could move. */
+const NAMES_THE_HOME = ["The user foresay, with a home of its own"];
 
-/** The tasks root runs that name something of foresay's home in what they execute: a program, a folder built from, a settings file that can name a program, or a PATH. */
-function rootRunsFromForesays(tasks: Task[]) {
+/** The tasks root runs that name something of foresay's home, in whatever they build from, execute or write. */
+function rootTasksInForesays(tasks: Task[]) {
   const filled = (text: string) => { let out = text; for (let turn = 0; turn < 3; turn++) out = out.replace(/\{\{ (\w+) \}\}/g, (all, name: string) => play.vars[name] ?? all); return out; };
   return tasks
-    .filter((task) => (task.become_user ?? "root") === "root")
-    .flatMap((task) => EXECUTING.filter((module) => module in task).map((module) => ({ name: task.name, runs: filled(JSON.stringify([task[module], task["args"], task["environment"], task["loop"]])) })))
-    .filter(({ runs }) => /\/home\/foresay|~foresay/.test(runs))
+    .filter((task) => (task.become_user ?? "root") === "root" && !NAMES_THE_HOME.includes(task.name))
+    .filter((task) => /\/home\/foresay|~foresay/.test(filled(JSON.stringify(task))))
     .map(({ name }) => name);
 }
 
-// foresay runs the code of a branch and writes its home, so whatever root builds from or runs there is foresay's to choose (A11-1266).
-test("no task of the play that runs as root builds from or executes a path under foresay's home", () => {
-  assert.deepEqual(rootRunsFromForesays(play.tasks), []);
+// foresay runs the code of a branch and writes its home: what root builds from or runs there is foresay's to choose, and a link there takes what root writes anywhere (A11-1266).
+test("no task of the play that runs as root builds from, executes or writes a path under foresay's home", () => {
+  assert.deepEqual(rootTasksInForesays(play.tasks), []);
   const offends: Task[] = [
     { name: "builds", "ansible.builtin.shell": "podman build /home/foresay/repo" },
     { name: "runs by a variable", "ansible.builtin.command": { cmd: "{{ node_folder }}/bin/corepack" } },
     { name: "searches it", command: "corepack", environment: { PATH: "/home/foresay/bin" } },
+    { name: "writes", "ansible.builtin.copy": { dest: "/home/foresay/.kube/config", content: "" } },
   ];
-  assert.deepEqual(rootRunsFromForesays(offends), ["builds", "runs by a variable", "searches it"]);
-  assert.deepEqual(rootRunsFromForesays(offends.map((task) => ({ ...task, become_user: "foresay" }))), []);
+  assert.deepEqual(rootTasksInForesays(offends), ["builds", "runs by a variable", "searches it", "writes"]);
+  assert.deepEqual(rootTasksInForesays(offends.map((task) => ({ ...task, become_user: "foresay" }))), []);
 });
 
 test("the packages are the ones a pass runs and Foresay is built with", () => {
