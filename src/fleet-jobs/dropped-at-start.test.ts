@@ -174,13 +174,17 @@ test("a wake longer than the ledger's grace: the job still starts, wakes its box
   const drained = t.drain();
   await until("the wake to start", () => calls.length === 1);
   const started = clock;
-  while (clock - started <= 3 * graceMs) {
-    clock += 200;
-    await until(`both places to be renewed ${clock - started} ms into the wake`, () =>
-      ledger.queued().filter((w) => (w.id === id || w.id === behind) && w.expiresAt === clock + graceMs).length === 2, 10_000);
+  try {
+    while (clock - started <= 3 * graceMs) {
+      clock += 200;
+      await until(`both places to be renewed ${clock - started} ms into the wake`, () =>
+        ledger.queued().filter((w) => (w.id === id || w.id === behind) && w.expiresAt === clock + graceMs).length === 2, 10_000);
+    }
+  } finally {
+    // The wake ends however the waits went: a run left in it holds its timer, and the file would never end to say what failed.
+    woken.open();
+    await drained;
   }
-  woken.open();
-  await drained;
   assert.equal(t.state(id).state, "done");
   assert.deepEqual(calls[0], NAMES);
   assert.equal(calls.filter((c) => c.length === 3).length, 1, "the dead box is woken once, not on every retry");
