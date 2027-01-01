@@ -51,6 +51,20 @@ export function asleepSince({ name, answered, parked }: { name: string; answered
   return proofs[name]! <= stamps[name]! ? new Date(stamps[name]!).toISOString() : null;
 }
 
+/** Whether our own power-off explains a box's silence. False when the records could not be read (null). The caller has ruled out a parked box. */
+export const explainedByPowerOff = (name: string, records: AsleepRecords | null): boolean =>
+  records !== null && asleepSince({ name, answered: false, parked: false }, records) !== null;
+
+/**
+ * Whether a sweep's finding that the box is unreachable still stands (A11-1118). The sweep reads the fleet twice, so a box switched off between the two is
+ * recorded unreachable although nobody tried to wake it. The finding does not stand for a box that is asleep, nor for one that has answered since the
+ * sweep: a wake that worked left a newer proof, or the caller knows of a later answer (`answeredAt`). With no records, nothing says it is asleep.
+ */
+export function sweptSilenceStands(name: string, { sweptAt, records, answeredAt = 0 }: { sweptAt: string; records: AsleepRecords | null; answeredAt?: number }): boolean {
+  if (explainedByPowerOff(name, records)) return false;
+  return !(Math.max(answeredAt, records?.proofs[name] ?? 0) > Date.parse(sweptAt));
+}
+
 /** The time as every surface prints it: UTC, to the minute. */
 export const minuteOf = (iso: string): string => `${iso.slice(0, 16)}Z`;
 

@@ -258,6 +258,26 @@ test("a free box satisfies the waiter and no holder is asked; a second waiter la
   t.done();
 });
 
+/** `box` switched off by our power-off after a proven wake, and found silent by the sweep that ran across it. */
+function switchedOffUnderTheSweep(t: ReturnType<typeof rig>, box: string): void {
+  t.fleet.unreachable = [box];
+  t.fleet.asleep = { stamps: { [box]: T0 - 2 * MIN }, proofs: { [box]: T0 - 30 * MIN }, failedWakes: {} };
+}
+
+test("an asleep box that the sweep found silent is free to a waiting ticket", () => {
+  const t = rig({ boxes: ["w2"], onTrial: [] });
+  switchedOffUnderTheSweep(t, "w2");
+  assert.deepEqual(t.wait("A11-1046").free, ["w2"]);
+  t.done();
+});
+
+test("an asleep box on an idle trial that the sweep found silent is asked of its holder", () => {
+  const t = rig({ boxes: ["w2"] });
+  switchedOffUnderTheSweep(t, "w2");
+  assert.deepEqual(boxesOf(t.wait("A11-1046").asks), ["w2"]);
+  t.done();
+});
+
 test("a box that stops being wanted closes its ask: a box comes free, the wait lapses, or the wait is ended", () => {
   const asksAfter = (change: (t: ReturnType<typeof rig>) => void): number => {
     const t = rig({ boxes: ["w2", "w3"] });
@@ -581,7 +601,7 @@ test("a job submitted while the pass is under way is not asked about from what w
 
 test("a trial command is refused when any one record it needs is not configured; without `known` the inventory is the check", () => {
   const t = rig();
-  for (const missing of ["ledger", "idleFleet", "sweep", "waits", "trials"] as const) {
+  for (const missing of ["ledger", "idleFleet", "sweep", "asleep", "waits", "trials"] as const) {
     const result = remote(["trial-idle"], { ...t.deps, [missing]: undefined });
     assert.deepEqual([result.code, result.stderr], [2, "no trial waits are configured\n"], missing);
   }
@@ -618,7 +638,7 @@ test("ties go by number: of two tickets that began together A11-9 is before A11-
 
 test("the job store: a submit still in flight and a damaged job the service has ended are passed over; an unreadable state or a missing store is not", () => {
   const t = rig({ boxes: ["w2"] });
-  const read = (store: JobStore = t.store) => () => readInputs({ store, ledger: t.ledger, idleFleet: t.idleFleet, sweep: t.sweep });
+  const read = (store: JobStore = t.store) => () => readInputs({ store, ledger: t.ledger, idleFleet: t.idleFleet, sweep: t.sweep, asleep: t.asleep });
   mkdirSync(t.store.jobDir("fj-20261025T090000Z-aaaaaa"));
   const ended = t.job(named("w2"));
   t.state(ended, [], { state: "failed" });

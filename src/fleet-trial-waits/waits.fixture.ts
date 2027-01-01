@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AsleepRecords } from "../fleet-asleep/asleep.ts";
 import { idleFleetOf } from "../fleet-jobs/idle-boxes.ts";
 import { remote } from "../fleet-jobs/remote.ts";
 import type { RemoteDeps } from "../fleet-jobs/remote.ts";
@@ -37,7 +38,8 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
   const waits = new WaitStore(join(t.dir, "waits.json"));
   const setTrials = (records: TrialRecord[]): void => writeFileSync(trialsPath, JSON.stringify(records));
   setTrials(onTrial.map((box) => trialOn(box)));
-  const fleet: { drifting: Record<string, string>; parked: string[]; unreachable: string[]; broken: string | null } = { drifting: {}, parked: [], unreachable: [], broken: null };
+  const fleet: { drifting: Record<string, string>; parked: string[]; unreachable: string[]; broken: string | null; asleep: AsleepRecords } =
+    { drifting: {}, parked: [], unreachable: [], broken: null, asleep: { stamps: {}, proofs: {}, failedWakes: {} } };
   const idleFleet = () => {
     if (fleet.broken !== null) throw new Error(fleet.broken);
     const inventory = boxes.map((name) => ({ name, ...(fleet.parked.includes(name) ? { parked: { since: "2026-10-20", reason: "no answer" } } : {}) }));
@@ -47,8 +49,9 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
     const silent = Object.fromEntries(fleet.unreachable.map((name) => [name, { unreachableSince: at(T0), offBuildSince: null, offBuildFields: [] }]));
     return { record: { version: 1 as const, sweptAt: at(now), boxes: silent } };
   };
+  const asleep = () => fleet.asleep;
   let asks = 0;
-  const deps: RemoteDeps = { store: t.store, ledger: t.ledger, idleFleet, sweep, waits, trials: () => readTrialsHere(trialsPath), known: () => boxes, now: () => now };
+  const deps: RemoteDeps = { store: t.store, ledger: t.ledger, idleFleet, sweep, asleep, waits, trials: () => readTrialsHere(trialsPath), known: () => boxes, now: () => now };
   const run = (...argv: string[]) => remote(argv, deps);
   const answer = <T>(...argv: string[]): T => {
     const result = run(...argv);
@@ -69,13 +72,13 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
     return read.record;
   };
   const idle = (): IdleAnswer => answer<IdleAnswer>("trial-idle");
-  const endable = (): string | null => decide(readInputs({ store: t.store, ledger: t.ledger, idleFleet, sweep }), record(), { now, newId: () => `x${asks++}` }).endable;
+  const endable = (): string | null => decide(readInputs({ store: t.store, ledger: t.ledger, idleFleet, sweep, asleep }), record(), { now, newId: () => `x${asks++}` }).endable;
   const job = (want: BoxRequest, over: Partial<JobRequest> = {}): string => t.submit(want, { label: HOLDER, submittedAt: at(now), ...over });
   const state = (id: string, captures: Partial<CaptureEntry>[], over: Partial<JobStateFile> = {}): void => t.store.writeState(id, {
     version: STORE_VERSION, state: "running", boxes: [], readings: {}, dropped: [], notes: [], startedAt: at(now),
     captures: captures.map((capture) => ({ page: "p", pass: 1, file: "f", box: "w2", status: "done", ...capture })), ...over });
   return {
-    ...t, waits, fleet, deps, run, answer, wait, asked, record, idle, endable, job, state, setTrials, trialsPath, idleFleet, sweep,
+    ...t, waits, fleet, deps, run, answer, wait, asked, record, idle, endable, job, state, setTrials, trialsPath, idleFleet, sweep, asleep,
     tick: (ms: number): void => { now += ms; },
     /** `ms` later, with the wait refreshed often enough on the way that it never lapsed. */
     waitThrough: (ms: number, ticket: string, ...want: string[]): AsksAnswer => {

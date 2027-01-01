@@ -8,6 +8,7 @@ import { delimiter, join } from "node:path";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerPathIn } from "../fleet-leases/paths.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
+import { sourcesHere } from "./inputs.ts";
 
 const REMOTE = new URL("../fleet-jobs/remote.ts", import.meta.url).pathname;
 const INVENTORY = ["==> /etc/a11ign/inventory.yml", "all:", "  children:", "    a11y_workers:", "      hosts:", "        w2:", "          ansible_host: 192.0.2.2", ""].join("\n");
@@ -26,7 +27,8 @@ test("the program: a ticket waits, is answered about the idle box, the box is bo
     const waits = join(dir, "waits.json");
     const env = { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "no-key"),
       A11Y_FLEET_JOBS_DIR: join(dir, "jobs"), A11Y_FLEET_LEASES_DIR: join(dir, "leases"), A11Y_FLEET_DRIFT_FILE: file("drift.json", JSON.stringify({ differences: [] })),
-      A11Y_FLEET_TRIALS_FILE: trials, A11Y_FLEET_SINCE_FILE: file("since.json", JSON.stringify({ version: 1, sweptAt: new Date().toISOString(), boxes: {} })), A11Y_FLEET_WAITS_FILE: waits };
+      A11Y_FLEET_TRIALS_FILE: trials, A11Y_FLEET_SINCE_FILE: file("since.json", JSON.stringify({ version: 1, sweptAt: new Date().toISOString(), boxes: {} })), A11Y_FLEET_WAITS_FILE: waits,
+      A11Y_FLEET_ASLEEP_CHECKOUT: dir };
     const run = (...argv: string[]): string => {
       const reply = spawnSync(process.execPath, [REMOTE, ...argv], { encoding: "utf8", env });
       assert.equal(reply.status, 0, reply.stderr);
@@ -61,5 +63,16 @@ test("the program: a ticket waits, is answered about the idle box, the box is bo
     writeFileSync(trials, "[]");
     run("trial-end-done", "w2", "ok");
     assert.equal((JSON.parse(run("trial-idle")) as { history: unknown[] }).history.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A11-1218: the power-off's records are read with the sweep record the environment names, not this host's own", () => {
+  const dir = mkdtempSync(join(tmpdir(), "trial-sources-"));
+  try {
+    const since = join(dir, "since.json");
+    const failedAt = "2026-12-29T08:21:22.000Z";
+    writeFileSync(since, JSON.stringify({ version: 1, sweptAt: failedAt, boxes: { w2: { unreachableSince: failedAt, offBuildSince: null, offBuildFields: [], wakeFailedAt: failedAt } } }));
+    const asleep = sourcesHere({ A11Y_FLEET_ASLEEP_CHECKOUT: dir, A11Y_FLEET_SINCE_FILE: since }).asleep();
+    assert.deepEqual(asleep, { stamps: {}, proofs: {}, failedWakes: { w2: Date.parse(failedAt) } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
