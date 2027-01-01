@@ -171,7 +171,7 @@ def ended_at(name, now):
 
 def readings_named_by_processes():
     """The readings that a running command is given to read: a score or a replay of another pass's, which its pass.json says only once it has ended."""
-    return {os.path.realpath(value) for words in command_lines() for word, value in zip(words, words[1:]) if word in ('--readings', '--recordings', '--score-only')}
+    return {os.path.realpath(value) for words in command_lines() for word, value in zip(words, words[1:]) if word in ('--readings', '--recordings', '--score-only', '--replay')}
 
 
 def unreadable_of(name):

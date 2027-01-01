@@ -205,9 +205,9 @@ test("where it cannot be told which readings are needed, none go, and the scratc
 });
 
 test("readings that a running score or replay is given stay", () => onAServer(({ home, put, pass, tidy, files }) => {
-  for (const name of ["scored", "replayed", "score-only", "old"]) pass(name, 100);
+  for (const name of ["scored", "replayed", "score-only", "replay-of", "old"]) pass(name, 100);
   const readings = (name: string) => join(home, own(name), `pass-${name}`);
-  for (const [process, flag, name] of [["1", "--readings", "scored"], ["2", "--recordings", "replayed"], ["3", "--score-only", "score-only"]]) put(`proc/${process}/cmdline`, 0, ["sh", "x", flag!, readings(name!), ""].join("\0"));
+  for (const [process, flag, name] of [["1", "--readings", "scored"], ["2", "--recordings", "replayed"], ["3", "--score-only", "score-only"], ["4", "--replay", "replay-of"]]) put(`proc/${process}/cmdline`, 0, ["sh", "x", flag!, readings(name!), ""].join("\0"));
   const before = files();
   tidy("remove");
   assert.deepEqual(gone(before, files()).filter((path) => path.includes("/readings/")), readingsOf("old"));
