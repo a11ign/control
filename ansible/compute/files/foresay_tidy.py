@@ -8,7 +8,7 @@
                               what foresay-loop does before every pass, also one started by hand: refuses a --before whose readings were removed, runs `auto`, and ends 75 where the disk is still too full
 
 Kept whole: a pass under way or waiting (also one started by hand), and a pass with a file `keep` in one of its folders.
-Raw readings stay for: each pass that one under way names with --before, the newest three full passes, every full pass of the last 48 hours and every other pass of the last 24. With less than 60 GB free the
+Raw readings stay for: each pass that one under way names with --before, the newest three full passes that ended well, every full pass of the last 48 hours and every other pass of the last 24. With less than 60 GB free the
 run before a pass takes both ages down to one hour, oldest first, until 60 GB are free. The scratch of a pass's scoring, which no comparison reads, goes one hour after the pass ended, whatever its age, also of
 a full pass or one named with --before, unless a pass under way reads that very folder. Tables, misses and logs stay. An unfinished reading older than 24 hours goes, also of a pass whose readings stay,
 unless the pass is under way or marked `keep`. Only the names written here are removed, below ~/.local/share/a11ign, and never through a link."""
@@ -113,6 +113,14 @@ def full_since(name):
     return time_of(os.path.join(out, 'dev-figure.json'))
 
 
+def ended_well(name):
+    """Whether the pass ended with exit 0. One started by hand wrote no exit: dev_loop.sh ends before its pass.json where the figure or the crash check fails."""
+    if not os.path.isdir(run_of(name)): return os.path.isfile(os.path.join(OUT, name, 'pass.json'))
+    try:
+        with open(os.path.join(run_of(name), 'ended'), encoding='utf-8') as f: return f.read().strip() == '0'
+    except FileNotFoundError: return False
+
+
 def unit_is_active(name):
     asked = subprocess.run(['systemctl', '--user', 'is-active', '--quiet', f'foresay-pass-{name}'], timeout=30, check=False, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
     return asked.returncode == 0
@@ -210,7 +218,7 @@ def kept_passes(names, now, short):
         if name in under_way: keep(name, 'under way or waiting')
         if unreadable_of(name): keep(name, 'its pass.json cannot be read')
         if touched(name) > now - (age := age_kept(name, short)): keep(name, f'of the last {age // HOUR} hours')
-    full = sorted((name for name in names if full_since(name)), key=full_since, reverse=True)
+    full = sorted((name for name in names if full_since(name) and ended_well(name)), key=full_since, reverse=True)
     for name in full[:FULL_KEPT]: keep(name, f'one of the newest {FULL_KEPT} full passes')
     return why, under_way, marked
 

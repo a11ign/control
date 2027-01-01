@@ -118,6 +118,21 @@ test("readings stay for the newest three full passes, every other full pass of 4
   assert.deepEqual(removed, ["full-49", "scored-again", "some-25"].flatMap(readingsOf).sort());
 }));
 
+test("a failed full pass takes none of the three places of the good ones, and keeps its own readings 48 hours", () => onAServer(({ home, put, pass, tidy, files }) => {
+  for (const [name, hours] of [["good-1", 100], ["good-2", 200], ["good-3", 300]] as const) pass(name, hours, { full: true });
+  for (const [name, hours] of [["failed", 60], ["failed-lately", 47]] as const) {
+    pass(name, hours, { full: true });
+    put(`runs/${name}/ended`, hours, "1\n");
+  }
+  pass("failed-by-hand", 60, { full: true });      // dev_loop.sh made its figure and ended before its pass.json
+  rmSync(join(home, "runs/failed-by-hand"), { recursive: true });
+  rmSync(join(home, OUT, "failed-by-hand/pass.json"));
+  const before = files();
+  tidy("remove");
+  const removed = gone(before, files()).filter((path) => path.includes("/readings/"));
+  assert.deepEqual(removed, ["failed", "failed-by-hand"].flatMap(readingsOf).sort());
+}));
+
 test("the scratch of a pass goes one hour after its end, also of a full pass or one named with --before", () => onAServer(({ home, put, pass, tidy, files }) => {
   pass("full", 1.5, { full: true });
   pass("base", 1.5);
