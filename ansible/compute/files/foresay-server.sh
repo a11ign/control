@@ -8,10 +8,10 @@
 #       tar -xzf <file>.tar.gz -C ~/.local/share/a11ign/dev-loop/readings
 #       python3 middleware/agreement/compare_replays.py <base> [<other>] --recordings recording-<pass>-<page>:<page>
 #     It holds third parties' pages: it stays under ~/.local/share/a11ign and is never committed (ADR 0047).
+[ $# -gt 0 ] || { sed -n 2,10p "$0" >&2; exit 2; }
 host=$(cat "$HOME/.config/a11ign/compute-server") || exit 2
 ask() { ssh -n -i "$HOME/.ssh/foresay-submit_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 "foresay@$host" "$1"; }
 quoted() { for each in "$@"; do printf "'%s' " "$(printf %s "$each" | sed "s/'/'\\\\''/g")"; done; }
-[ $# -gt 0 ] || { sed -n 2,10p "$0" >&2; exit 2; }
 if [ "$1" != wait ]; then ask "$(quoted "$@")"; exit; fi
 while :; do      # an unreachable server is asked again: the pass goes on there
   state=$(ask "$(quoted status "$2")"); known=$?

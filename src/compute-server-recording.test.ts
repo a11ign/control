@@ -81,7 +81,7 @@ test("what is no page of a finished pass is refused, and nothing is sent", () =>
   put("secret/recordings.json", "{}");
   const refusals: Record<string, RegExp> = {
     "recording ../one 18100": /no name of a pass/, "recording one/.. 18100": /no name of a pass/, "recording nine 18100": /there is no pass nine/,
-    "recording one ../x": /no page/, "recording one 18100/..": /no page/, "recording one $(id)": /no page/,
+    "recording one ../x": /is no page: five/, "recording one 18100/..": /is no page: five/, "recording one $(id)": /is no page: five/,
     "recording one 18100 ..": /say recording/, "recording one 18100 batches": /say recording/, [`recording one 18100 ${NEW} ${OLD}`]: /say recording/,
     "recording one 18100 --whole": /say recording/, [`recording one 18100 --large ${NEW}`]: /say recording/, "recording one": /not asked so/,
     "recording two 18100": /is under way/, "recording bare 18100": /kept no recordings/,
@@ -126,6 +126,12 @@ test("a batch with no report to read is left out, and named", () => onAServer(({
   assert.deepEqual(listed(bytes), OF_ALL);
   assert.match(said, /left out 160\.0\.1\.1\/crashed-000, which has no report/);
   assert.match(said, /left out 160\.0\.1\.1\/crashed-001, which has no report/);
+}));
+
+test("a batch whose report lists the page with no result did not walk it", () => onAServer(({ put, ask }) => {
+  put(`${OWN}/${NEW}/batches/skipped-000/recording-7.jsonl.gz`);
+  put(`${OWN}/${NEW}/batches/skipped-000/report.json`, JSON.stringify({ suites: [{ specs: [{ title: "keyboard walk of http://192.0.2.7:18100/", tests: [{ results: [] }] }] }] }));
+  assert.deepEqual(listed(ask("recording one 18100").bytes), OF_ALL);
 }));
 
 test("a page whose batches keep no recording is refused", () => onAServer(({ home, ask }) => {

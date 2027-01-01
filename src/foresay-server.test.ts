@@ -23,17 +23,17 @@ test("a recording is asked for with its words quoted, and what comes is the comm
   assert.deepEqual([ran.status, ran.stdout], [0, "'recording' 'one' '18100' '160.0.1.1' '--large' "]);
 }));
 
-test("with no words it says how to ask for a recording and replay it", () => {
-  const ran = spawnSync("sh", [SCRIPT], { encoding: "utf8" });
+test("with no words it says how to ask for a recording and replay it, on a host with no server named", () => inAFolder((home) => {
+  const ran = spawnSync("sh", [SCRIPT], { encoding: "utf8", env: { ...process.env, HOME: home } });
   assert.equal(ran.status, 2);
   assert.match(ran.stderr, /foresay-server recording <pass> <page> \[<browser version>\] \[--large\]/);
   assert.match(ran.stderr, /compare_replays\.py .* --recordings recording-<pass>-<page>:<page>/);
   assert.match(ran.stderr, /never committed \(ADR 0047\)/);
-});
+}));
 
 test("the play installs the command and reads it back", { skip }, () => inAFolder((home) => {
   const installed = join(home, "bin/foresay-server");
-  const ran = spawnSync("ansible-playbook", ["-i", "localhost,", join(ANSIBLE, "foresay-server-install.yml"), "-e", `foresay_server_path=${installed}`], { encoding: "utf8", env: { ...process.env, ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
+  const ran = spawnSync("ansible-playbook", ["-i", "localhost,", join(ANSIBLE, "foresay-server-install.yml"), "-e", `foresay_server_path=${installed}`], { encoding: "utf8", env: { ...process.env, HOME: home, ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.equal(readFileSync(installed, "utf8"), readFileSync(SCRIPT, "utf8"));
   assert.equal(statSync(installed).mode & 0o777, 0o755);
