@@ -163,11 +163,14 @@ function doneBeforeStart(locked: boolean): string {
     + `${locked ? " and taken the fleet lock" : ""}.`;
 }
 
+/** The command that ends a hung play (A11-1248, `ansible/fleet-stop.yml`), less the unit: it takes one exact unit name. */
+export const STOP_PLAY_COMMAND = "pnpm run fleet:stop -e unit=";
+
 /** The early refusal (no `atStart`), and the start's own. */
 export function runningRefusal({ chosen, unit, since, atStart }: { chosen: string; unit: string; since: string; atStart?: { locked: boolean } }): string {
   const did = atStart ? doneBeforeStart(atStart.locked) : "This command changed nothing.";
   return `REFUSING ${chosen}: it is already running as ${unit}${since ? `, since ${since}` : ""}. ${did}\n`
-    + `  Watch it on the control plane with: journalctl -fu ${unit}\n  Run this command again once it has ended.`;
+    + `  Watch it on the control plane with: journalctl -fu ${unit}\n  If it is hung, stop it with: ${STOP_PLAY_COMMAND}${unit}\n  Run this command again once it has ended.`;
 }
 
 export function unreadableRefusal({ chosen, unit, why, atStart }: { chosen: string; unit: string; why: string; atStart?: { locked: boolean } }): string {

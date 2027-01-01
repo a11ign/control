@@ -14,6 +14,8 @@
  * cannot be read is `/root/control`'s alert and not a refusal: the board shows an alert at its next read and a refused read only after a day of them. Which boxes are off the
  * build cannot be told then, so the sweep and the drift check list none.
  *
+ * A failed unit of this host that is about no box is listed too (A11-1248, `failed-units/`): the gate heartbeat, which can tell nobody else.
+ *
  * A box off the build only by a trial somebody owns is in `trials` and not in `boxAlerts` (A11-835). The trial file and its owner's jobs are read from this host's disk.
  *
  * Read-only: it wakes no box and never touches the record, which only the sweep's timer writes.
@@ -44,9 +46,11 @@ import type { ControlMachineCopies, CopyJudgement, CopyStatus } from "../checkou
 import { exitWhenFlushed } from "../fleet-jobs/exit.ts";
 import type { AsleepBox, AsleepRead } from "../fleet-asleep/asleep.ts";
 import { readAsleepHere } from "../fleet-asleep/here.ts";
+import { failedUnitAlerts } from "../failed-units/failed-units.ts";
+import type { UnitAlert } from "../failed-units/failed-units.ts";
 
 /** The board reads the first three. `check` is what failed and `reason` is its own words, for a person. */
-export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string; check: "sweep" | "freeze" | "drift" | "copy"; reason: string };
+export type BoxAlert = { box: string; condition: "unreachable" | "off-build"; since: string; check: "sweep" | "freeze" | "drift" | "copy" | "unit"; reason: string };
 export type BoxStatus = {
   readAt: string; sweptAt: string; boxAlerts: BoxAlert[]; parked: ParkedBox[];
   /** The boxes our own idle power-off switched off (A11-1108), and why that could not be told, or null. */
@@ -76,7 +80,7 @@ export type RemoteResult = { code: number; stdout: string; stderr: string };
 const refuse = (why: string): RemoteResult => ({ code: 1, stdout: "", stderr: `${why}\n` });
 
 /** What the two timers of `freeze-schedule.yml` left on this host. Absent: neither has run yet. */
-export type Checks = { freeze: FreezeDay | { unreadable: string } | null; drift: DriftRecord | { unreadable: string } | null };
+export type Checks = { freeze: FreezeDay | { unreadable: string } | null; drift: DriftRecord | { unreadable: string } | null; units?: UnitAlert[] };
 
 /** The boxes the freeze owes. One that was off reads as unreachable; one with a lever that did not hold, or that was never frozen though it is up, as off the build. */
 const freezeAlerts = (day: Checks["freeze"]): BoxAlert[] =>
@@ -123,7 +127,7 @@ export function boxStatusOf(reading: Reading, now: Date, checks: Checks, copies:
   if (age > SWEEP_STALE_MS) return refuse(`the box record is ${Math.floor(age / 3_600_000)} h old (swept ${since.sweptAt}): ${whyNoSweep(judged)}`);
   const stale = checksRefusal(checks, now);
   if (stale !== null) return refuse(stale);
-  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: [...alertsOf(reading, checks), ...alertsIn(judged)], parked, asleep, asleepUnread, trials, trialsUnread, trialIdleUnread,
+  const answer: BoxStatus = { readAt: now.toISOString(), sweptAt: since.sweptAt, boxAlerts: [...alertsOf(reading, checks), ...alertsIn(judged), ...checks.units ?? []], parked, asleep, asleepUnread, trials, trialsUnread, trialIdleUnread,
     copies: judged.map(({ status }) => status) };
   return { code: 0, stdout: `${JSON.stringify(answer)}\n`, stderr: "" };
 }
@@ -157,11 +161,11 @@ export function readChecks({ freezePath = FREEZE_DAY_PATH, driftPath = FLEET_DRI
     drift: drift.previousUnreadable ? { unreadable: `${driftPath} is not a drift record` } : drift.previous };
 }
 
-export type RemoteDeps = { read?: () => Promise<Reading>; now?: () => Date; checks?: () => Checks; copies?: () => ControlMachineCopies };
+export type RemoteDeps = { read?: () => Promise<Reading>; now?: () => Date; checks?: () => Checks; copies?: () => ControlMachineCopies; units?: () => UnitAlert[] };
 
-export async function remote({ read = readLive, now = () => new Date(), checks = readChecks, copies = readControlMachineCopies }: RemoteDeps = {}): Promise<RemoteResult> {
+export async function remote({ read = readLive, now = () => new Date(), checks = readChecks, copies = readControlMachineCopies, units = failedUnitAlerts }: RemoteDeps = {}): Promise<RemoteResult> {
   try {
-    return boxStatusOf(await read(), now(), checks(), copies());
+    return boxStatusOf(await read(), now(), { ...checks(), units: units() }, copies());
   } catch (cause) {
     return refuse(`the fleet could not be read: ${cause instanceof Error ? cause.message : String(cause)}`);
   }

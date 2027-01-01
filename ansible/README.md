@@ -174,13 +174,24 @@ restart: `PcaPatchDbTask` is enabled again within minutes, and `wuauserv` is som
 A `missed` box stays listed over midnight, until it is frozen or parked. `pnpm run fleet:freeze` by hand writes `runs/fleet-freeze-last-run.json` instead, and does not change the day.
 
 **What reaches the board.** The board reads `boxAlerts` of `fleet status --json` and nothing else, so each failure is an entry there, one per box however many checks it fails: a box over the sweep's thresholds
-(`check: "sweep"`), a `missed` box (`"freeze"`), a difference the drift check has seen for 2 h that is still there (`"drift"`), and a checkout of control that is stale or broken (`"copy"`, A11-839, `docs/fleet-jobs.md`). `condition` is `unreachable` for a box the freeze could not reach and `off-build` for
+(`check: "sweep"`), a `missed` box (`"freeze"`), a difference the drift check has seen for 2 h that is still there (`"drift"`), a checkout of control that is stale or broken (`"copy"`, A11-839, `docs/fleet-jobs.md`), and a failed control-plane unit that is about no box (`"unit"`, A11-1248,
+`src/failed-units/`: `a11y-gate-heartbeat.service`, which can tell nobody else when its Telegram token dies; its `box` is `control-machine:<unit>`). `condition` is `unreachable` for a box the freeze could not reach and `off-build` for
 the rest, the two the board knows; `reason` says what happened. If the freeze's day is over 36 h old, `fleet status` refuses and names the timer, as it does for a stale sweep; it also refuses when the day's file or `runs/fleet-drift.json` is damaged.
 
 `fleet:patch` refuses while the freeze unit runs. A box under a long capture keeps a firing waiting 45 minutes of each hour, so start the patch in the gap before the next :11.
 
 `fleet status --json` carries `trials` (`[{ box, owner, release, startedAt, owned, unownedSince, ... }]`) and `trialsUnread` (why the trial file could not be read, or `null`). A box off the build only for its
 trial is not in `boxAlerts`; when the trial lapses it is there at once, with the time it left the build.
+
+## Stopping a hung play (A11-1248)
+
+```bash
+pnpm run fleet:stop -e unit=a11y-fleet-provision-role      # the exact unit the refusal of a second run prints
+```
+
+`fleet-stop.yml` takes one unit of a play (`a11y-fleet-<play>`, or `a11y-fleet-deploy-<run id>`) and nothing else, refuses one that is not in progress, prints its
+description, start time and last journal lines, stops it and reads the state back. It touches no lease, lock or trial record: a command still watching exits 7 and gives its
+hold back, and otherwise the hold lapses. A box may be left mid-reboot, so run the play again.
 
 ## The display stays on (A11-993)
 

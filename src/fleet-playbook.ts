@@ -123,7 +123,7 @@ import { FLEET_LOCK_PLAYBOOKS, LOCK_GRACE_MINUTES, takeFleetLock, expireFleetLoc
 import { WAKE_LOCK_OPERATION } from "./fleet-wake.ts";
 // A11-901: one run of a play at a time, and what counts as a finished one.
 import { INTERRUPTED_EXIT_CODE, MOVED_ON_STATUS, PLAY_RUNNING_EXIT_CODE, PLAY_UNREADABLE_EXIT_CODE, deployDescription, followVerdict, guardedStart, interruptedMessage, isInProgress, journalCommand, journalScope, parseUnitState,
-  playUnitName, runningRefusal, startedMessage, START_LOCK, unitStateCommand, unreadFollowMessage, unreadableRefusal, type FollowVerdict, type UnitState } from "./fleet-play-unit.ts";
+  playUnitName, runningRefusal, startedMessage, START_LOCK, unitStateCommand, unreadFollowMessage, unreadableRefusal, STOP_PLAY_COMMAND, type FollowVerdict, type UnitState } from "./fleet-play-unit.ts";
 // #2832: WHAT PROVES A MOVED WORKER'S IDENTITY BEFORE A WRITE LANDS. A sibling and builtin-only, so ADR 0012's
 // no-`npm install` property is unchanged.
 import { overrideInventory, overridePath, installOverrideCommand, inventoryEnvironment, knownHostsReadScript,
@@ -1413,18 +1413,29 @@ function refuseAtStart({ chosen, boxes, status }: { chosen: string; boxes: strin
   const atStart = { locked: FLEET_LOCK_PLAYBOOKS.includes(chosen) };
   const onBoxes = `REFUSING ${chosen}: a play is running on ${boxes?.join(", ")} or over the whole fleet, or what runs could not be read (named above). This command started no play and stopped none.`;
   const refusal = status === PLAY_RUNNING_EXIT_CODE
-    ? () => runningRefusal({ chosen, unit, since: sinceIfReadable(unit, remote), atStart })
+    ? () => fleetRunRefusal({ chosen, unit, atStart }, remote)
     : () => unreadableRefusal({ chosen, unit, why: "the control plane gave no ActiveState", atStart });
   process.stderr.write(`\n  ${boxes ? onBoxes : refusal()}\n`);
   return exit(2);
 }
 
-/** Since when the unit runs, or empty: the refusal is already decided, so a failed read only drops that part of it. */
-function sinceIfReadable(unit: string, remote: Transport): string {
+/**
+ * A fleet run is refused by its own unit, or by a deploy of named boxes that the start check found and printed above. Only its own unit is named as
+ * running, and offered to `fleet:stop`, when the reading does not show it ended (A11-1248). A failed read leaves the refusal the start already made.
+ */
+function fleetRunRefusal({ chosen, unit, atStart }: { chosen: string; unit: string; atStart: { locked: boolean } }, remote: Transport): string {
+  const state = stateIfReadable(unit, remote);
+  if (state?.active && !isInProgress(state)) {
+    return `REFUSING ${chosen}: a deploy of named boxes is running (named above). This command started no play and stopped none.`;
+  }
+  return runningRefusal({ chosen, unit, since: state?.since ?? "", atStart });
+}
+
+function stateIfReadable(unit: string, remote: Transport): UnitState | null {
   try {
-    return parseUnitState(String(remote(unitStateCommand(unit), { capture: true }) ?? "")).since;
+    return parseUnitState(String(remote(unitStateCommand(unit), { capture: true }) ?? ""));
   } catch {
-    return "";
+    return null;
   }
 }
 
@@ -3251,7 +3262,8 @@ export async function followUnit(unit: string, budgetMs: number,
     if (now() > deadline) {
       process.stderr.write(`\n  ${unit} is STILL RUNNING past its ${Math.round(budgetMs / 60000)} min `
         + `budget. It has NOT been stopped — this command gave up watching, which is not the same thing. `
-        + `Check it with: ssh root@${CONTROL_PLANE} 'systemctl status ${unit}'\n`);
+        + `Check it with: ssh root@${CONTROL_PLANE} 'systemctl status ${unit}'\n`
+        + `  If it is hung, stop it with: ${STOP_PLAY_COMMAND}${unit}\n`);
       return exit(4);
     }
     await wait(FOLLOW_POLL_MS);

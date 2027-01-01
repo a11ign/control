@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gate } from "./fake-fleet.ts";
 import { JOB, cleanUp, cleanups, fleet, fleetCommand, fleetOf, pagesFile, sleep, startServiceProcess, stateOf, statusJson, store, storeDir, until } from "./service-process.fixture.ts";
 
 after(cleanUp);
@@ -174,7 +175,9 @@ test("submit is refused, with exit 2, when the service is not running: no job is
 });
 
 test("a caller that exits, or is killed, while its job runs does not stop the job", async () => {
-  const workers = await fleetOf(2, { durationMs: 1500 });
+  // The captures end when the test says so: however slow the calls below are, the job cannot end by itself before they are made.
+  const captures = gate();
+  const workers = await fleetOf(2, { heldUntil: captures.opened });
   const dir = storeDir();
   await startServiceProcess(dir, workers);
   const submit = fleetCommand(dir, ["capture", "submit", "--pages", pagesFile(dir, ["a", "b", "c", "d"]), "--boxes", "2", "--label", "A11-243"]);
@@ -190,6 +193,7 @@ test("a caller that exits, or is killed, while its job runs does not stop the jo
   waiter.child.kill("SIGKILL");
   await waiter.done;
   assert.ok(!["done", "failed", "cancelled"].includes((await statusJson(dir, id)).state), "the job outlived the caller that was killed");
+  captures.open();
 
   // a third process, which never saw the job's caller, sees it run to done
   const third = await fleet(dir, ["job", "wait", id, "--timeout", "2m"]);

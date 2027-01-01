@@ -18,16 +18,25 @@ export type FakeWorker = Box & {
   close(): Promise<void>;
 };
 
+/** A promise the test resolves when it chooses (`Promise.withResolvers` is past this package's `lib`). */
+export function gate(): { opened: Promise<void>; open: () => void } {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  return { opened, open };
+}
+
 export type FakeWorkerOptions = {
   /** How long a capture takes before its answer is ready. */
   durationMs?: number;
+  /** No answer is ready until this resolves, so a test decides when the captures end (A11-1248). */
+  heldUntil?: Promise<unknown>;
   /** The HTTP status for a page, or undefined for 200. */
   statusOf?: (page: string) => number | undefined;
   /** `/health.environment`, so a test can make two boxes disagree. */
   environment?: Record<string, unknown>;
 };
 
-export async function fakeWorker(name: string, { durationMs = 0, statusOf, environment }: FakeWorkerOptions = {}): Promise<FakeWorker> {
+export async function fakeWorker(name: string, { durationMs = 0, heldUntil, statusOf, environment }: FakeWorkerOptions = {}): Promise<FakeWorker> {
   const results = new Map<string, { status: number; body: unknown }>();
   let running = 0;
   const worker: { asked: string[]; bodies: Record<string, unknown>[]; peak: number } = { asked: [], bodies: [], peak: 0 };
@@ -54,11 +63,12 @@ export async function fakeWorker(name: string, { durationMs = 0, statusOf, envir
         delete asked.async;
         worker.bodies.push(asked);
         results.set(body.captureId, { status: 0, body: null });
-        setTimeout(() => {
+        const answer = () => {
           const status = statusOf?.(body.url) ?? 200;
           results.set(body.captureId, { status, body: status === 200 ? { transcript: [`spoke ${body.url}`], worker: name } : { error: `fault on ${body.url}` } });
           running -= 1;
-        }, durationMs);
+        };
+        void Promise.resolve(heldUntil).then(() => setTimeout(answer, durationMs));
         send(202, { accepted: body.captureId });
       });
       return;

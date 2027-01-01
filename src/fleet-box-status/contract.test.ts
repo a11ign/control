@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { statusCommand } from "./command.ts";
 import { boxStatusOf } from "./remote.ts";
+import { failedUnitAlerts } from "../failed-units/failed-units.ts";
 import { copiesOnMain, copyAt } from "../checkout-follow/copies.fixture.ts";
 import type { Checks, Reading } from "./remote.ts";
 import type { DriftRecord } from "../fleet-drift.ts";
@@ -161,4 +162,10 @@ test("A11-839: the board reads one item for each copy of control that is stale o
     { box: "control-machine:/root/fleet-jobs", condition: "off-build", since: Date.parse(SINCE_LONG_AGO) },
   ] });
   assert.deepEqual(read(reading([]), copiesOnMain(NOW)), NONE);
+});
+
+test("A11-1248: the board reads the entry of a failed control-plane unit", () => {
+  const units = failedUnitAlerts({ now: NOW, ask: () => { throw new Error("no systemd"); } });
+  const printedWith = statusOf(reading([]), NOW, { freeze: null, drift: null, units }).stdout;
+  assert.deepEqual(boxRecordOf(printedWith), { skipped: [], alerts: [{ box: "control-machine:a11y-gate-heartbeat.service", condition: "off-build", since: NOW.getTime() }] });
 });

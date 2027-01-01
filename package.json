@@ -38,6 +38,7 @@
     "fleet:deploy": "exec node src/fleet-playbook.ts --playbook=deploy.yml",
     "fleet:own-nvda": "exec node src/fleet-own-nvda.ts",
     "fleet:sleep": "node src/fleet-playbook.ts --playbook=sleep.yml",
+    "fleet:stop": "ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-stop.yml",
     "fleet:provision": "node src/fleet-playbook.ts --playbook=provision-role.yml",
     "fleet:patch": "node src/fleet-upgrade.ts",
     "fleet:drift": "node src/fleet-drift.ts",
