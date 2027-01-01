@@ -37,6 +37,9 @@ async function setup() {
     req.on("end", () => { posted.push(Buffer.concat(chunks)); if (!store.silent) res.writeHead(store.status).end(); });
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  // A test that fails before it closes the store must end, not hang.
+  server.unref();
+  server.on("connection", (socket) => socket.unref());
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const script = join(dir, "foresay-server");
   const said: string[] = [];
