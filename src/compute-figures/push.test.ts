@@ -71,7 +71,7 @@ test("an Intel processor's heat has the collector's name for it too", () => {
 });
 
 test("nothing but finite numbers of known fields is sent on, and no text of the answer becomes a label", () => {
-  const hostile = { logical_cpus: "many", address: ADDRESS, cpu_seconds: { [ADDRESS]: { user: 1 }, 0: { steal: 4, user: "x" } }, load: { 1: null, 60: 2 }, disk_bytes: { [`/srv/${ADDRESS}`]: disk(1), root: { used: 0, available: 0 } }, temperature_celsius: { [ADDRESS]: 1 }, passes: ADDRESS };
+  const hostile = { logical_cpus: "many", load15: 1, memory_bytes: { total: Infinity }, address: ADDRESS, cpu_seconds: { [ADDRESS]: { user: 1 }, 0: { steal: 4, user: "x" } }, load: { 1: null, 60: 2 }, disk_bytes: { [`/srv/${ADDRESS}`]: disk(1), root: { used: 0, available: 0 } }, temperature_celsius: { [ADDRESS]: 1 }, passes: ADDRESS };
   assert.deepEqual(samplesOf(hostile).map((s) => [s.name, s.value]), [["host_filesystem_used_bytes", 0], ["host_filesystem_free_bytes", 0]]);
   for (const not of [null, 3, "text", []]) assert.deepEqual(samplesOf(not), []);
 });
