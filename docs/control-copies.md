@@ -6,7 +6,7 @@ Control runs from checkouts on two machines, and each follows `main` by itself (
 |---|---|---|---|
 | `fleet` command, agents host | `~/.atomaut/fleet-cli`, a link | `fleet-cli-agents-install.yml`, every 5 minutes | no |
 | job service, control machine | `/root/fleet-jobs`, a link | `fleet-jobs-install.yml`, every 5 minutes | no |
-| `/root/control`, control machine | a checkout | `follow.ts`, before each unit that reads it | no, only for a running play |
+| `/root/control`, control machine | a checkout | `follow.ts`, before each unit that reads it | no, only for a running play or a run about to start one |
 
 A command that puts a trial on a box or takes it off does not move `/root/control`: it runs from the commit that checkout is on ([which commit](fleet-jobs.md#the-commit-a-trial-command-runs-from-a11-1154)).
 
