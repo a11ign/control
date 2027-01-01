@@ -5,6 +5,8 @@ set -eu
 [ "$(id -un)" = foresay ] || { echo "foresay-loop: run it as foresay: sudo -iu foresay foresay-loop ..." >&2; exit 2; }
 XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+# Before every pass, also one started by hand: old passes are removed, and none begins on a full disk or beside a --before whose readings are gone (A11-1239).
+foresay_tidy.py before-pass "$@" || exit
 # No pass begins without the image its copies run in: they would wait for a pull that cannot succeed (A11-1266). Only the playbook brings it back. 69, not 75, which the removal of old passes means by a full disk.
 no_pass() { echo "foresay-loop: $1: play compute-server.yml" >&2; exit 69; }
 images=$(sudo -n /usr/local/bin/k3s crictl images -o json 2>/dev/null) || no_pass "the images of this server cannot be listed"

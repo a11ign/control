@@ -26,16 +26,17 @@ function filledIn() {
   });
 }
 
-/** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. `sudo` is a stand-in that says what it was asked and answers as `server` says. */
-function start(user: string, words: string[], checkout?: string, server: { images?: string; ends?: number } = {}) {
+/** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. The step before a pass and `sudo` are stand-ins that end and answer as `server` says. */
+function start(user: string, words: string[], checkout?: string, server: { images?: string; ends?: number; tidyEnds?: number } = {}) {
   const home = mkdtempSync(join(tmpdir(), "foresay-loop-"));
   try {
     for (const repo of ["repo", ...(checkout ? [checkout] : [])]) {
       mkdirSync(join(home, repo, "middleware/agreement"), { recursive: true });
       writeFileSync(join(home, repo, "middleware/agreement/dev_loop.sh"), 'printf "%s\\n" "in=$PWD" "words=$*" "$(env)"\nexit 7\n');
     }
-    const { images = listing(play.vars["copy_image"]!), ends = 0 } = server;
+    const { images = listing(play.vars["copy_image"]!), ends = 0, tidyEnds = 0 } = server;
     writeFileSync(join(home, "sudo"), `#!/bin/sh\necho "sudo $*" >> "${home}/asked"\n[ ${ends} = 0 ] || echo "sudo: refused" >&2\necho '${images}'\nexit ${ends}\n`, { mode: 0o755 });
+    writeFileSync(join(home, "foresay_tidy.py"), `#!/bin/sh\necho "tidy: $*"\nexit ${tidyEnds}\n`, { mode: 0o755 });
     writeFileSync(join(home, "id"), `#!/bin/sh\n[ "$1" = -un ] && echo ${user} || echo 1500\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay-loop"), filledIn());
     const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }) } });
@@ -67,6 +68,13 @@ test("a pass handed in through the gate runs in the checkout that was made for i
   assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/runs/one/repo")));
 });
 
+test("the removal is asked before a pass with the pass's arguments, and where it ends otherwise than well nothing is read", () => {
+  assert.equal(start("foresay", ["out", "--full", "why"]).said[0], "tidy: before-pass out --full why");
+  const { status, said } = start("foresay", ["out", "--full", "why"], undefined, { tidyEnds: 75 });
+  assert.deepEqual([status, said], [75, ["tidy: before-pass out --full why", ""]]);
+  assert.equal(start("foresay", ["out"], undefined, { tidyEnds: 75 }).asked, "");      // and the image, which the removal makes room for, is not looked for
+});
+
 test("a pass looks for the image of its copies first, by the one command foresay may run as root", () => {
   const { status, asked } = start("foresay", ["out"]);
   assert.equal(status, 7);
@@ -81,7 +89,7 @@ for (const [what, server, reason] of [
   test(`where ${what} no pass begins, and one line says why, with a status that is not the full disk's 75`, () => {
     const { status, said, stderr, asked } = start("foresay", ["out"], undefined, server);
     assert.equal(status, 69);
-    assert.deepEqual(said, [""]);
+    assert.deepEqual(said, ["tidy: before-pass out", ""]);
     assert.equal(stderr, `foresay-loop: ${reason}: play compute-server.yml\n`);
     assert.equal(asked.trim().split("\n").length, 1);
   });
