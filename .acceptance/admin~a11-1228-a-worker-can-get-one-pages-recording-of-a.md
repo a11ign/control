@@ -2,5 +2,5 @@ A worker can get one page's recording of a finished pass from the compute server
 
 Acceptance:
 ```bash
-pnpm exec rstest run --config scripts/rstest/rstest.config.ts src/compute-server-recording.test.ts src/foresay-server.test.ts src/compute-server-gate.test.ts
+node --test src/compute-server-recording.test.ts src/foresay-server.test.ts src/compute-server-gate.test.ts
 ```
