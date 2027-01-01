@@ -10,7 +10,7 @@ import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
 import { JobStore } from "../fleet-jobs/store.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { parseStamps } from "../fleet-asleep/asleep.ts";
-import { AUTO_OFF_STATE_FILE } from "../fleet-asleep/records.ts";
+import { AUTO_OFF_STATE_FILE, SINCE_RECORD } from "../fleet-asleep/records.ts";
 import { readAsleepHere } from "../fleet-asleep/here.ts";
 import { FREEZE_DAY_PATH, parseFreezeDay } from "../fleet-leases/freeze-day.ts";
 import type { SinceRecord } from "../fleet-since.ts";
@@ -19,8 +19,7 @@ import { BOX_WATCH_PATH, parseBoxWatch } from "./box-watch.ts";
 import { SOURCES } from "./inputs.ts";
 import type { Inputs, Job, PlayFailure, Source } from "./inputs.ts";
 
-/** Literals held equal to their owners' by a test: importing those modules would bring a box client or an ssh route with them. */
-export const SINCE_RECORD = "/var/lib/a11y-fleet-sweep/since.json";
+export { SINCE_RECORD };
 /** The plays that change what a box runs. A play's unit is `a11y-fleet-<playbook>.service`, and a deploy of named boxes is `a11y-fleet-deploy-<id>.service` (A11-1094). */
 const UPDATE_UNIT = /^a11y-fleet-(deploy(-.+)?|patch|provision-role)\.service$/;
 /**
@@ -122,11 +121,11 @@ export function readInputs({ storeDir, ledgerPath, now, since, inventory, checko
   const copies = { control: readCheckedState(copyStates.control), jobs: readCheckedState(copyStates.jobs) };
   const keyOf: Record<Exclude<Source, "copies" | "trial_waits">, keyof typeof read> = { inventory: "inventory", ledger: "ledger", jobs: "jobs", sweep: "sweep", freeze: "freeze", plays: "plays", box_watch: "watch", power: "offBoxes", service: "beat" };
   const trials = attempt(trialIdle);
-  const asleep = readAsleepHere(checkout);
+  const asleep = readAsleepHere(checkout, sinceRecord);
   const asleepRecords = read.offBoxes === null || "unreadable" in asleep ? null : asleep;
   const readable = (source: Source): boolean => {
     if (source === "copies") return copies.control !== null && copies.jobs !== null;
-    // The power-off's record is read only when both of its files are.
+    // The power-off's record is read only when it and the other two records of the asleep rule are.
     if (source === "power") return asleepRecords !== null;
     return source === "trial_waits" ? trials !== null : read[keyOf[source]] !== null;
   };

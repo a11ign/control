@@ -5,14 +5,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fleetStatus, LINK, renderHead } from "../fleet-status.ts";
 import type { LinkAnswer } from "../fleet-status.ts";
 import { linkGate, linkGateFor } from "../fleet-playbook.ts";
-import { advanceWakeProof } from "../fleet-wake.ts";
+import { advanceWakeProof, wakeFleet } from "../fleet-wake.ts";
+import { sweep } from "../fleet-sweep.ts";
+import { errorsFrom } from "../fleet-figures/errors.ts";
 import { sinceReportLines } from "../fleet-since.ts";
 import { boxStatusOf, readLive } from "../fleet-box-status/remote.ts";
 import { statusCommand, tableOf } from "../fleet-box-status/command.ts";
@@ -20,7 +22,7 @@ import { copiesOnMain } from "../checkout-follow/copies.fixture.ts";
 import { readInputs } from "../fleet-figures/read.ts";
 import { figuresFrom, IDLE_WHILE_WAITING } from "../fleet-figures/figures.ts";
 import { fleet } from "../fleet-figures/fleet.fixture.ts";
-import { AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE } from "./records.ts";
+import { AUTO_OFF_STATE_FILE, SINCE_RECORD, WAKE_PROOF_FILE } from "./records.ts";
 import { parseProofs, parseStamps } from "./asleep.ts";
 import type { Times } from "./asleep.ts";
 import { readAsleepHere } from "./here.ts";
@@ -33,22 +35,29 @@ const OTHER = "a11y-worker-15";
 const LINE = `${BOX} asleep (switched off by us at 2026-12-28T23:48Z; a job that names it wakes it)`;
 const BLAME = /cable|power|chairman/i;
 
-type Records = { stamps?: Times; proofs?: Times; stateText?: string };
+type Records = { stamps?: Times; proofs?: Times; stateText?: string; failedWakes?: Times; sinceText?: string };
 
 /** A checkout holding the two files; one left out of `records` is not there at all. */
-function checkoutWith({ stamps, proofs, stateText }: Records): string {
+function checkoutWith({ stamps, proofs, stateText, failedWakes, sinceText }: Records): string {
   const dir = mkdtempSync(join(tmpdir(), "fleet-asleep-"));
   mkdirSync(join(dir, "runs"));
   if (stamps) writeFileSync(join(dir, AUTO_OFF_STATE_FILE), JSON.stringify({ idleSince: {}, shutdownRequestedAt: stamps, fetchedAt: null, refusal: null }, null, 2));
   if (stateText !== undefined) writeFileSync(join(dir, AUTO_OFF_STATE_FILE), stateText);
   if (proofs) writeFileSync(join(dir, WAKE_PROOF_FILE), `${JSON.stringify({ provenAt: proofs }, null, 2)}\n`);
+  if (failedWakes) writeFileSync(sinceFileIn(dir), sweepRecordText(failedWakes));
+  if (sinceText !== undefined) writeFileSync(sinceFileIn(dir), sinceText);
   return dir;
 }
+/** The sweep's record lives outside a checkout; here it is put in the temporary one, so no test reads this host's own. */
+const sinceFileIn = (checkout: string): string => join(checkout, "since.json");
+const sweepRecordText = (failedWakes: Times): string => JSON.stringify({ version: 1, sweptAt: new Date(STAMP).toISOString(), boxes: Object.fromEntries(
+  Object.entries(failedWakes).map(([box, at]) => [box, { unreachableSince: new Date(at).toISOString(), offBuildSince: null, offBuildFields: [], wakeFailedAt: new Date(at).toISOString() }])) });
+const hereOn = (checkout: string) => readAsleepHere(checkout, sinceFileIn(checkout));
 const OURS: Records = { stamps: { [BOX]: STAMP }, proofs: { [BOX]: PROVEN } };
 
 /** What `sh` on the control plane answers: the real command of `readAsleepLive`, run here. */
 const sh = (command: string): string => execFileSync("sh", ["-c", command], { encoding: "utf8" });
-const liveOn = (checkout: string) => () => readAsleepLive({ transport: sh, checkout });
+const liveOn = (checkout: string) => () => readAsleepLive({ transport: sh, checkout, sinceRecord: sinceFileIn(checkout) });
 
 const workerOf = (name: string, parked = false) => ({ name: `${name}  192.0.2.${name.split("-")[2]}`, url: `http://192.0.2.${name.split("-")[2]}:8765`,
   ...(parked ? { parked: { since: "2026-12-20", reason: "cable" } } : {}) });
@@ -167,15 +176,15 @@ test("without asleepRead, as the sweep and the drift watch call it, a stamped bo
 
 test("both readers: a missing file is an empty record, and a read that fails is unreadable without the ssh argv", async () => {
   await withCheckout({}, (checkout) => {
-    for (const read of [() => readAsleepHere(checkout), liveOn(checkout)]) assert.deepEqual(read(), { stamps: {}, proofs: {} });
+    for (const read of [() => hereOn(checkout), liveOn(checkout)]) assert.deepEqual(read(), { stamps: {}, proofs: {}, failedWakes: {} });
   });
   await withCheckout(OURS, (checkout) => {
-    for (const read of [() => readAsleepHere(checkout), liveOn(checkout)]) assert.deepEqual(read(), { stamps: OURS.stamps, proofs: OURS.proofs });
+    for (const read of [() => hereOn(checkout), liveOn(checkout)]) assert.deepEqual(read(), { stamps: OURS.stamps, proofs: OURS.proofs, failedWakes: {} });
     writeFileSync(join(checkout, WAKE_PROOF_FILE), "");
-    for (const read of [() => readAsleepHere(checkout), liveOn(checkout)]) assert.deepEqual(read(), { unreadable: `${WAKE_PROOF_FILE} is not a wake-proof ledger` });
+    for (const read of [() => hereOn(checkout), liveOn(checkout)]) assert.deepEqual(read(), { unreadable: `${WAKE_PROOF_FILE} is not a wake-proof ledger` });
     rmSync(join(checkout, WAKE_PROOF_FILE));
     mkdirSync(join(checkout, WAKE_PROOF_FILE));
-    assert.match((readAsleepHere(checkout) as { unreadable: string }).unreadable, /EISDIR/);
+    assert.match((hereOn(checkout) as { unreadable: string }).unreadable, /EISDIR/);
     assert.match((liveOn(checkout)() as { unreadable: string }).unreadable, /could not be read/);
   });
   const failed = (error: object) => (readAsleepLive({ transport: () => { throw Object.assign(new Error("ssh -i /secret/key"), error); } }) as { unreadable: string }).unreadable;
@@ -189,9 +198,10 @@ test("both readers: a missing file is an empty record, and a read that fails is 
 /** `fleet status`: the remote half run in a checkout, then the client's print of its answer. */
 async function boxStatus(checkout: string, parked = false) {
   const sweptAt = new Date().toISOString();
-  const sincePath = join(checkout, "since.json");
-  writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt, boxes: {} }));
-  const reading = await readLive({ sincePath, trialsPath: join(checkout, "none"), workers: () => [workerOf(BOX, parked)], probe: silent, asleepRead: () => readAsleepHere(checkout) });
+  const sincePath = sinceFileIn(checkout);
+  const swept = existsSync(sincePath) ? (JSON.parse(readFileSync(sincePath, "utf8")) as { boxes: object }).boxes : {};
+  writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt, boxes: swept }));
+  const reading = await readLive({ sincePath, trialsPath: join(checkout, "none"), workers: () => [workerOf(BOX, parked)], probe: silent, asleepRead: () => hereOn(checkout) });
   const answer = boxStatusOf(reading, new Date(), { freeze: null, drift: null }, copiesOnMain(new Date()));
   assert.equal(answer.code, 0, answer.stderr);
   const printed = (args: string[]) => {
@@ -328,7 +338,7 @@ test("Wanted 3: a box a hand-run wake.yml did not wake loses its proof, and the 
     const { status, output } = runWakePlay(checkout);
     assert.notEqual(status, 0, output);
     assert.match(output, /did not serve \/health after the magic packet/);
-    assert.deepEqual(readAsleepHere(checkout), { stamps: { [BOX]: STAMP }, proofs: { [OTHER]: PROVEN } }, output);
+    assert.deepEqual(hereOn(checkout), { stamps: { [BOX]: STAMP }, proofs: { [OTHER]: PROVEN }, failedWakes: {} }, output);
   }));
 
 test("the script the play runs leaves the ledger as `advanceWakeProof` would, and leaves what is not a ledger alone", () =>
@@ -353,7 +363,7 @@ function fakeSsh(checkout: string): string {
   writeFileSync(join(bin, "ssh"), `#!/bin/sh
 for last; do :; done
 case "$last" in *a11y-asleep-next*) ;; *) exit 1 ;; esac
-sh -c "$(printf '%s' "$last" | sed 's#/root/control/#${checkout}/#g')"
+sh -c "$(printf '%s' "$last" | sed -e 's#/root/control/#${checkout}/#g' -e 's#${SINCE_RECORD}#${sinceFileIn(checkout)}#g')"
 `);
   chmodSync(join(bin, "ssh"), 0o755);
   return bin;
@@ -377,4 +387,66 @@ test("a record that holds `null` or a list where the times should be is not one"
 
 test("--allow-offline when no box was silent is refused by name, not thrown", () => {
   assert.match(linkGate({ chosen: "deploy.yml", gate: null, allowOffline: [BOX] }).refusal!, /refusing --allow-offline=a11y-worker-12: no box is held/);
+});
+
+// ---- A11-1218: the sweep saw its wake fail, and the ledger still holds the old proof ----
+
+const FAILED_AFTER: Records = { ...OURS, failedWakes: { [BOX]: STAMP + 60_000 } };
+
+test("A11-1218: a failed wake after the stamp is not asleep in fleet:status, the write gate and fleet status, though the proof survived", () =>
+  withCheckout(FAILED_AFTER, async (checkout) => {
+    await assertTodaysWords(checkout);
+    const { json } = await boxStatus(checkout);
+    assert.deepEqual(json.asleep, []);
+  }));
+
+test("A11-1218: a wake that failed at the stamp's own time counts; one before it is over, and the box reads asleep", async () => {
+  const stateWith = (at: number) => withCheckout({ ...OURS, failedWakes: { [BOX]: at } }, async (checkout) => (await statusOver(checkout)).status.rows[0]!.state);
+  assert.equal(await stateWith(STAMP), "unreachable");
+  assert.equal(await stateWith(STAMP - 1), "asleep");
+});
+
+test("A11-1218, both readers: the sweep's record gives the failed wakes; text that is not the record calls no box asleep", async () => {
+  await withCheckout(FAILED_AFTER, (checkout) => {
+    for (const read of [() => hereOn(checkout), liveOn(checkout)]) {
+      assert.deepEqual(read(), { stamps: OURS.stamps, proofs: OURS.proofs, failedWakes: { [BOX]: STAMP + 60_000 } });
+    }
+  });
+  for (const sinceText of ["half a fi", "null", JSON.stringify({ version: 2, boxes: {} }), JSON.stringify({ version: 1 }), JSON.stringify({ version: 1, boxes: [] }),
+    JSON.stringify({ version: 1, boxes: null })]) {
+    await withCheckout({ ...OURS, sinceText }, (checkout) => {
+      for (const read of [() => hereOn(checkout), liveOn(checkout)]) assert.deepEqual(read(), { unreadable: `${SINCE_RECORD} is not the sweep's record` }, sinceText);
+    });
+  }
+  await withCheckout({ ...OURS, sinceText: JSON.stringify({ version: 1, boxes: { [BOX]: null, [OTHER]: { wakeFailedAt: "x" }, n: { wakeFailedAt: 7 } } }) }, (checkout) => {
+    assert.deepEqual((hereOn(checkout) as { failedWakes: Times }).failedWakes, {});
+  });
+  assert.deepEqual(readAsleepLive({ transport: () => "{}\na11y-asleep-next\n{}" }), { unreadable: "the control plane's answer was cut short" });
+  assert.match((readAsleepLive({ sinceRecord: "/tmp/x; reboot" }) as { unreadable: string }).unreadable, /not a plain absolute path: \/tmp\/x; reboot/);
+});
+
+test("A11-1218, fleet status on the control plane: the asleep rule reads the same sweep record as the rest of the answer", () => withCheckout({ sinceText: "half a fi" }, async (checkout) => {
+  const reading = await readLive({ sincePath: sinceFileIn(checkout), trialsPath: join(checkout, "none"), workers: () => [workerOf(BOX)], probe: silent });
+  assert.equal(reading.asleepUnread, `${SINCE_RECORD} is not the sweep's record`);
+}));
+
+test("A11-1218, the whole chain: a wake that cannot write the ledger, through the sweep's record, to the box-unreachable line", async () => {
+  const f = fleet();
+  try {
+    const stamp = f.now - 60_000;
+    f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: { [BOX]: stamp } });
+    f.runs("fleet-wake-proof.json", { provenAt: { [BOX]: stamp - 60_000 } });
+    const inputs = () => readInputs(f.options({ inventory: () => [{ name: BOX }] }));
+    let clock = f.now;
+    const silentReading = { rows: [{ name: `${BOX}  192.0.2.12`, state: "unreachable" }], drift: { unreadable: null, differences: [] } };
+    const code = await sweep({
+      status: async () => silentReading, jobs: () => ({ endedAt: [] }), readPrevious: () => ({ missing: true }), now: () => new Date(f.now), log: () => {},
+      targets: () => [{ name: BOX, host: "192.0.2.12", mac: "02:00:00:00:00:01" }], write: (record) => f.json(f.sinceRecord, record),
+      wake: (targets) => wakeFleet(targets, { send: async () => 3, macRead: () => new Map(), now: () => clock, sleep: async (ms) => { clock += ms; },
+        request: async () => { throw new Error("no answer"); }, proofTransport: () => { throw new Error("No space left on device"); } }),
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(errorsFrom(inputs(), 0).filter((line) => line.kind === "box-unreachable").map((line) => line.id), [`sweep:${BOX}:${f.now}`]);
+    assert.deepEqual(figuresFrom(inputs()).filter((s) => s.name === "a11y_fleet_box_state" && s.value === 1).map((s) => s.labels.state), ["unreachable"]);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });

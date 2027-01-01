@@ -21,7 +21,7 @@ import { fleetStatus } from "./fleet-status.ts";
 import { workersToRead } from "./fleet-drift.ts";
 import { withoutTrialDifferences } from "./fleet-trials.ts";
 import { ownerJobsHere, readTrialsHere } from "./fleet-trials-here.ts";
-import { wakeFleet, wakeReportLine } from "./fleet-wake.ts";
+import { wakeFailed, wakeFleet, wakeReportLine } from "./fleet-wake.ts";
 import type { WakeResult, WakeTarget } from "./fleet-wake.ts";
 import { JobStore } from "./fleet-jobs/store.ts";
 import { storeDirFromEnv } from "./fleet-jobs/paths.ts";
@@ -109,10 +109,11 @@ export async function sweep(deps: SweepDeps, flags: { now?: boolean; dryRun?: bo
   }
   const targets = silentToWake(deps, first);
   const woken = targets.length > 0 ? await deps.wake(targets, { log: deps.log }) : [];
+  const wake = { at: deps.now(), results: woken.map((result) => ({ name: result.name, failed: wakeFailed(result) })) };
   for (const result of woken) deps.log(wakeReportLine(result));
   const second = targets.length > 0 ? await deps.status() : first;
   const now = deps.now();
-  const record = advanceSince(before, second, now);
+  const record = advanceSince(before, second, now, wake);
   deps.write(record);
   for (const line of sinceLines(unparked(deps, overdueOf(record, withoutTrialDifferences(second), now)), record, now)) deps.log(line);
   return 0;

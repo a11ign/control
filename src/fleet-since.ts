@@ -7,6 +7,8 @@
  *
  * - `unreachableSince`: the box did not answer, even after the sweep's wake. Auto-off makes "off" normal, so only a box that does not rise when woken is a
  *   box that needs a person at the power or the cable.
+ * - `wakeFailedAt`: when the sweep's own wake of that unreachable box failed (A11-1218). The asleep rule reads it (`fleet-asleep/asleep.ts`), so a box
+ *   whose wake proof could not be dropped is still not called asleep.
  * - `offBuildSince`: the box is ready and differs from `deploy-pins.json` (Windows, Edge, NVDA or worker code). "The fleet's build" is the manifest, not the
  *   boxes' modal value (CLAUDE.md, docs/adr/0001).
  *
@@ -33,7 +35,7 @@ export const OFF_BUILD_OVERDUE_MS = 2 * HOUR_MS;
 /** A day plus slack: a record older than this means the timer is not running. */
 export const SWEEP_STALE_MS = 26 * HOUR_MS;
 
-export type BoxSince = { unreachableSince: string | null; offBuildSince: string | null; offBuildFields: DriftField[]; };
+export type BoxSince = { unreachableSince: string | null; offBuildSince: string | null; offBuildFields: DriftField[]; wakeFailedAt?: string; };
 export type SinceRecord = { version: 1; sweptAt: string; boxes: Record<string, BoxSince>; };
 export type SinceRead = { record: SinceRecord; } | { missing: true; } | { unreadable: string; };
 
@@ -54,8 +56,18 @@ const isTime = (value: unknown): value is string => typeof value === "string" &&
 const fieldsOf = (differences: SinceReading["drift"]["differences"], box: string): DriftField[] =>
   DRIFT_FIELDS.filter((field) => differences.some((difference) => nameOf(difference.box) === box && difference.field === field));
 
+/** The sweep's own wake: the boxes it woke, whether each failed, and when it ended. */
+export type SweepWake = { at: Date; results: { name: string; failed: boolean; }[]; };
+
+/** A box this sweep woke takes the wake's outcome; one it did not wake keeps what it had. No failure is no field. */
+function wakeFailureOf(box: string, before: BoxSince | undefined, wake: SweepWake | undefined): { wakeFailedAt?: string; } {
+  const woken = wake?.results.find((result) => result.name === box);
+  if (woken !== undefined) return woken.failed ? { wakeFailedAt: wake!.at.toISOString() } : {};
+  return before?.wakeFailedAt === undefined ? {} : { wakeFailedAt: before.wakeFailedAt };
+}
+
 /** The next record. Pure: `reading` is the sweep's second reading, after the wake. A box that left the inventory drops out. */
-export function advanceSince(previous: SinceRecord | null, reading: SinceReading, now: Date): SinceRecord {
+export function advanceSince(previous: SinceRecord | null, reading: SinceReading, now: Date, wake?: SweepWake): SinceRecord {
   const at = now.toISOString();
   const boxes: Record<string, BoxSince> = {};
   for (const row of reading.rows) {
@@ -63,7 +75,7 @@ export function advanceSince(previous: SinceRecord | null, reading: SinceReading
     const before = previous?.boxes[box];
     const carried = { offBuildSince: before?.offBuildSince ?? null, offBuildFields: before?.offBuildFields ?? [] };
     if (row.state === "unreachable") {
-      boxes[box] = { unreachableSince: before?.unreachableSince ?? at, ...carried };
+      boxes[box] = { unreachableSince: before?.unreachableSince ?? at, ...carried, ...wakeFailureOf(box, before, wake) };
     } else if (row.state !== "ready") {
       boxes[box] = { unreachableSince: null, ...carried };
     } else {
@@ -137,12 +149,14 @@ export function sinceLines(overdue: Overdue[], record: { sweptAt: string; }, now
 const isFieldList = (value: unknown): value is DriftField[] =>
   Array.isArray(value) && value.every((field) => DRIFT_FIELDS.some((known) => known === field));
 
-/** One box's entry, or `null` when it is not a pair of times and a list of known fields. */
+/** One box's entry, or `null` when it is not times and a list of known fields. A record without `wakeFailedAt` is one. */
 function boxSinceOf(entry: unknown): BoxSince | null {
   if (!isObject(entry)) return null;
-  const { unreachableSince, offBuildSince, offBuildFields } = entry;
+  const { unreachableSince, offBuildSince, offBuildFields, wakeFailedAt } = entry;
+  if (!(wakeFailedAt === undefined || isTime(wakeFailedAt))) return null;
   if (!(unreachableSince === null || isTime(unreachableSince)) || !(offBuildSince === null || isTime(offBuildSince)) || !isFieldList(offBuildFields)) return null;
-  return { unreachableSince, offBuildSince, offBuildFields: DRIFT_FIELDS.filter((field) => offBuildFields.includes(field)) };
+  return { unreachableSince, offBuildSince, offBuildFields: DRIFT_FIELDS.filter((field) => offBuildFields.includes(field)),
+    ...(wakeFailedAt === undefined ? {} : { wakeFailedAt }) };
 }
 
 /** The record out of its file's text, or why it is not one. Text that is not a version-1 record is never an empty record. */

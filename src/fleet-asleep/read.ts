@@ -1,10 +1,10 @@
 /**
- * THE TWO RECORDS `asleep.ts` reads, from the control plane over its ssh (A11-1108), for a reader anywhere. Never throws. A file that is not there is an
+ * THE THREE RECORDS `asleep.ts` reads, from the control plane over its ssh (A11-1108), for a reader anywhere. Never throws. A file that is not there is an
  * empty record; a read that fails, or text that is not the record, is `unreadable`.
  */
 import { sshToControlPlane } from "../control-plane-fleet.ts";
 import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
-import { AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE, asleepReadOf } from "./records.ts";
+import { AUTO_OFF_STATE_FILE, SINCE_RECORD, WAKE_PROOF_FILE, asleepReadOf } from "./records.ts";
 import type { AsleepRead } from "./asleep.ts";
 
 const ABSENT = "a11y-asleep-absent";
@@ -24,16 +24,19 @@ function whyFailed(error: unknown): string {
 
 type Transport = (command: string, options: { capture: boolean }) => string;
 
-/** One command on the control plane for both files. */
-export function readAsleepLive({ transport = sshToControlPlane, checkout = CONTROL_PLANE_CHECKOUT_PATH }: { transport?: Transport; checkout?: string } = {}): AsleepRead {
-  const paths = [AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE].map((file) => `${checkout}/${file}`);
-  if (!paths.every((path) => PLAIN_PATH.test(path))) return { unreadable: `not a plain absolute path: ${checkout}` };
+type LiveOptions = { transport?: Transport; checkout?: string; sinceRecord?: string };
+
+/** One command on the control plane for all three files. */
+export function readAsleepLive({ transport = sshToControlPlane, checkout = CONTROL_PLANE_CHECKOUT_PATH, sinceRecord = SINCE_RECORD }: LiveOptions = {}): AsleepRead {
+  const paths = [...[AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE].map((file) => `${checkout}/${file}`), sinceRecord];
+  const refused = paths.find((path) => !PLAIN_PATH.test(path));
+  if (refused !== undefined) return { unreadable: `not a plain absolute path: ${refused}` };
   let out: string;
   try {
-    out = transport(`{ ${printFile(paths[0]!)}; } && echo && echo ${BETWEEN} && { ${printFile(paths[1]!)}; }`, { capture: true });
+    out = transport(paths.map((path) => `{ ${printFile(path)}; }`).join(` && echo && echo ${BETWEEN} && `), { capture: true });
   } catch (error) {
     return { unreadable: `the control plane's records could not be read: ${whyFailed(error)}` };
   }
-  const [state, proof] = out.split(`\n${BETWEEN}\n`).map((text) => (text.trim() === ABSENT ? null : text));
-  return proof === undefined ? { unreadable: "the control plane's answer was cut short" } : asleepReadOf(state!, proof);
+  const [state, proof, since] = out.split(`\n${BETWEEN}\n`).map((text) => (text.trim() === ABSENT ? null : text));
+  return since === undefined ? { unreadable: "the control plane's answer was cut short" } : asleepReadOf(state!, proof!, since);
 }

@@ -69,6 +69,6 @@ export function sourcesHere(env: NodeJS.ProcessEnv = process.env, inventory: () 
     ledger: new LeaseLedger(ledgerPathIn(ledgerDirFromEnv(env))),
     idleFleet: () => idleFleetOf(inventory(), driftReader(env.A11Y_FLEET_DRIFT_FILE)(), readTrialsHere(env.A11Y_FLEET_TRIALS_FILE)),
     sweep: () => readSinceFile(env.A11Y_FLEET_SINCE_FILE ?? SINCE_RECORD_PATH),
-    asleep: () => readAsleepHere(asleepCheckoutOf(env)),
+    asleep: () => readAsleepHere(asleepCheckoutOf(env), env.A11Y_FLEET_SINCE_FILE ?? SINCE_RECORD_PATH),
   };
 }

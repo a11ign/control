@@ -133,7 +133,7 @@ const NO_SWITCH: SwitchReport = { lines: [], states: [], table: null, ifIndexIsP
 /** The live reading: the workers' own answers and the sweep's record, and none of the reads this half does not use (link layer, MACs, switch). */
 export type LiveDeps = { sincePath?: string; trialsPath?: string; jobs?: JobStore; expected?: () => ExpectedFleet; workers?: typeof workersToRead; probe?: (worker: { name: string; url: string }) => Promise<WorkerProbe>; trialIdle?: () => TrialIdleRead; asleepRead?: () => AsleepRead };
 
-export function readLive({ sincePath = SINCE_RECORD_PATH, trialsPath, jobs, expected, workers = workersToRead, probe, trialIdle = idleReadHere, asleepRead = readAsleepHere }: LiveDeps = {}): Promise<Reading> {
+export function readLive({ sincePath = SINCE_RECORD_PATH, trialsPath, jobs, expected, workers = workersToRead, probe, trialIdle = idleReadHere, asleepRead = () => readAsleepHere(".", sincePath) }: LiveDeps = {}): Promise<Reading> {
   // This half runs ON the control plane, so the record is read from its file as the sweep reads it, not over ssh back to this host.
   return fleetStatus({
     workers,

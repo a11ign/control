@@ -261,7 +261,7 @@ test("a free box satisfies the waiter and no holder is asked; a second waiter la
 /** `box` switched off by our power-off after a proven wake, and found silent by the sweep that ran across it. */
 function switchedOffUnderTheSweep(t: ReturnType<typeof rig>, box: string): void {
   t.fleet.unreachable = [box];
-  t.fleet.asleep = { stamps: { [box]: T0 - 2 * MIN }, proofs: { [box]: T0 - 30 * MIN } };
+  t.fleet.asleep = { stamps: { [box]: T0 - 2 * MIN }, proofs: { [box]: T0 - 30 * MIN }, failedWakes: {} };
 }
 
 test("an asleep box that the sweep found silent is free to a waiting ticket", () => {

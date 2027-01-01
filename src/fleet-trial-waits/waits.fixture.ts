@@ -39,7 +39,7 @@ export function rig({ boxes = ["w2", "w3", "w4"], onTrial = boxes }: { boxes?: s
   const setTrials = (records: TrialRecord[]): void => writeFileSync(trialsPath, JSON.stringify(records));
   setTrials(onTrial.map((box) => trialOn(box)));
   const fleet: { drifting: Record<string, string>; parked: string[]; unreachable: string[]; broken: string | null; asleep: AsleepRecords } =
-    { drifting: {}, parked: [], unreachable: [], broken: null, asleep: { stamps: {}, proofs: {} } };
+    { drifting: {}, parked: [], unreachable: [], broken: null, asleep: { stamps: {}, proofs: {}, failedWakes: {} } };
   const idleFleet = () => {
     if (fleet.broken !== null) throw new Error(fleet.broken);
     const inventory = boxes.map((name) => ({ name, ...(fleet.parked.includes(name) ? { parked: { since: "2026-10-20", reason: "no answer" } } : {}) }));

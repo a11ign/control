@@ -46,7 +46,7 @@ function rig() {
 }
 
 const fleet = (drifting = DRIFT("drifting", "trial"), trials = [trialOn("trial")]) => (): IdleFleet => idleFleetOf(FLEET, driftFrom(drifting), { records: trials });
-const NOT_ASLEEP: AsleepRecords = { stamps: {}, proofs: {} };
+const NOT_ASLEEP: AsleepRecords = { stamps: {}, proofs: {}, failedWakes: {} };
 const readable = { idleFleet: fleet(), sweep: () => swept(["unreachable"]), asleep: (): AsleepRead => NOT_ASLEEP };
 
 test("`lease list` says of each inventory box whether it is out, and why, and whose trial it is on", () => {
@@ -91,8 +91,9 @@ const SWEPT_SILENT = `unreachable since ${SWEPT}`;
 const OVERLAPPED: SinceRead = { record: { version: 1, sweptAt: SWEPT, boxes: { unreachable: { unreachableSince: SWEPT, offBuildSince: null, offBuildFields: [] } } } };
 
 /** The row of the box the sweep found silent, with the power-off's records as given. */
-function silentRow({ stamp, proof }: { stamp?: number; proof?: number }, drifting = DRIFT()): unknown {
-  const records: AsleepRecords = { stamps: stamp === undefined ? {} : { unreachable: stamp }, proofs: proof === undefined ? {} : { unreachable: proof } };
+function silentRow({ stamp, proof, wakeFailed }: { stamp?: number; proof?: number; wakeFailed?: number }, drifting = DRIFT()): unknown {
+  const records: AsleepRecords = { stamps: stamp === undefined ? {} : { unreachable: stamp }, proofs: proof === undefined ? {} : { unreachable: proof },
+    failedWakes: wakeFailed === undefined ? {} : { unreachable: wakeFailed } };
   const { boxes } = rig().answer({ idleFleet: fleet(drifting, []), sweep: () => OVERLAPPED, asleep: () => records });
   return rowOf(boxes, "unreachable");
 }
@@ -100,6 +101,7 @@ function silentRow({ stamp, proof }: { stamp?: number; proof?: number }, driftin
 const ASLEEP: [string, Parameters<typeof silentRow>[0], string | null][] = [
   ["a box we switched off, proven before that, is not out", { stamp: STAMPED, proof: STAMPED - 60_000 }, null],
   ["a stamped box with no proof has failed a wake, and is out", { stamp: STAMPED }, SWEPT_SILENT],
+  ["a box whose wake failed since the stamp is out, though its old proof survived (A11-1218)", { stamp: STAMPED, proof: STAMPED - 60_000, wakeFailed: STAMPED + 10_000 }, SWEPT_SILENT],
   ["a wake after the power-off and not after the sweep leaves the finding", { stamp: STAMPED, proof: STAMPED + 10_000 }, SWEPT_SILENT],
   ["a box woken since the sweep is not out, though its stamp is still there", { stamp: STAMPED, proof: Date.parse(SWEPT) + 1 }, null],
 ];
@@ -120,7 +122,7 @@ test("with the power-off's records unreadable the sweep's finding stands, and th
 });
 
 test("a parked box that is stamped keeps the parked words", () => {
-  const records: AsleepRecords = { stamps: { parked: STAMPED }, proofs: { parked: STAMPED - 60_000 } };
+  const records: AsleepRecords = { stamps: { parked: STAMPED }, proofs: { parked: STAMPED - 60_000 }, failedWakes: {} };
   const { boxes } = rig().answer({ ...readable, sweep: () => swept(["parked"]), asleep: () => records });
   assert.deepEqual(rowOf(boxes, "parked"), { box: "parked", out: "parked since 2026-12-22: no answer", trial: null });
 });
