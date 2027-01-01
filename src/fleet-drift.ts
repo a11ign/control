@@ -28,21 +28,25 @@
  * marked `trial: "<owner>"`: the job service reads that list to keep ordinary jobs off the box, from its own older checkout, so it must not move elsewhere. A marked
  * difference neither fails the check nor starts `firstSeenAt`. Each difference carries `since`. The unit (`--record`) fails for one that is `OFF_BUILD_OVERDUE_MS` old,
  * because `fleet:deploy --trial` records its trial only after its last box; a person's `fleet:drift` fails at once.
+ *
+ * `--record` runs only where the lease ledger can be kept, which is the control plane (A11-1255): elsewhere a record has no reader, and its boxes were read
+ * with no lease.
  */
 import { leaveOutParked } from "./fleet-parked.ts";
 import type { Parked } from "./fleet-parked.ts";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { configuredWorkers, refuseUnknownFlags } from "./worker-fleet-carried.ts";
 import { inventoryHosts } from "./fleet-discover.ts";
-import { inventoryPathFor } from "./control-plane-fleet.ts";
+import { inventoryPathFor, readControlPlaneFleet } from "./control-plane-fleet.ts";
 import { driftOf, fleetToProbe, inventoryName, probeWorker } from "./fleet-status.ts";
 import type { Difference, Expectation, FleetDrift, WorkerProbe } from "./fleet-status.ts";
 import { DRIFT_FIELDS, readExpectedFleet } from "./fleet-pins.ts";
 import type { ExpectedFleet } from "./fleet-pins.ts";
 import { bookReads, ledgerOnThisHost } from "./fleet-leases/booking.ts";
 import type { LeaseLedger } from "./fleet-leases/ledger.ts";
+import { ledgerDirFromEnv } from "./fleet-leases/paths.ts";
 import { FREEZE_DAY_PATH, isObject, parseFreezeDay, stringLists, strings } from "./fleet-leases/freeze-day.ts";
 import type { FreezeDay } from "./fleet-leases/freeze-day.ts";
 import { OFF_BUILD_OVERDUE_MS } from "./fleet-since.ts";
@@ -240,7 +244,7 @@ export function driftRecordOf({ drift, probes, previous, previousUnreadable = fa
  * answered" is 4, NOT `fleet:status`'s 1: the hourly unit excuses it (the idle-off timer powers workers off, and this read never wakes one), and exit 1 is also
  * what Node returns for a script it cannot load, so a unit that excused 1 would call a missing program a quiet night.
  */
-export const DRIFT_EXIT = Object.freeze({ ON_MANIFEST: 0, DIFFERS: 3, NOTHING_ANSWERED: 4 });
+export const DRIFT_EXIT = Object.freeze({ ON_MANIFEST: 0, REFUSED: 2, DIFFERS: 3, NOTHING_ANSWERED: 4 });
 
 /** The drift that has lasted `minAgeMs` at the reading's own time; 0 is all of it. */
 export const driftAged = (record: DriftRecord, minAgeMs: number): RecordedDifference[] =>
@@ -322,16 +326,53 @@ type ReadDeps = {
   expected?: () => ExpectedFleet | Promise<ExpectedFleet>;
 };
 
-/** The fleet this host can ask: what a run named, else the inventory on this host (the control plane has one), else the control plane's own over ssh. */
-export function workersToRead(): (Worker & { parked?: Parked })[] {
-  const named = configuredWorkers();
-  if (named.length > 0) return named;
-  const inventory = inventoryPathFor();
-  if (existsSync(inventory)) {
-    const declared = inventoryHosts(readFileSync(inventory, "utf8"));
-    if (declared.length > 0) return declared.map(({ name, host, parked }) => ({ name, url: `http://${host}:${WORKER_PORT}`, ...(parked ? { parked } : {}) }));
+type Listed = Worker & { parked?: Parked };
+
+type InventoryDeps = {
+  /** This host's inventory file, which need not exist. */
+  inventory?: string;
+  readFleet?: typeof readControlPlaneFleet;
+  warn?: (line: string) => void;
+};
+
+/** The boxes this host's own inventory declares; none when it has no inventory. */
+function workersHere(inventory: string): Listed[] {
+  if (!existsSync(inventory)) return [];
+  return inventoryHosts(readFileSync(inventory, "utf8")).map(({ name, host, parked }) => ({ name, url: `http://${host}:${WORKER_PORT}`, ...(parked ? { parked } : {}) }));
+}
+
+/** This host's inventory, else the control plane's own; `refusal` says why neither could be read. */
+function inventoryOf({ inventory, readFleet }: Required<Pick<InventoryDeps, "inventory" | "readFleet">>): { workers: Listed[]; refusal: string | null } {
+  try {
+    const here = workersHere(inventory);
+    return here.length > 0 ? { workers: here, refusal: null } : readFleet();
+  } catch (cause) {
+    return { workers: [], refusal: cause instanceof Error ? cause.message : String(cause) };
   }
-  return fleetToProbe();
+}
+
+const addressOf = ({ url }: Worker): string => new URL(url).host;
+
+/**
+ * The named boxes under their inventory names and parked marks (A11-1255): an address alone has neither, so a parked box would be asked, and a lease would
+ * be taken under a name no `maintain` holds. An address the inventory does not list stays as it was named.
+ */
+function asInventoried(named: Worker[], { inventory = inventoryPathFor(), readFleet = readControlPlaneFleet, warn = (line) => process.stderr.write(`${line}\n`) }: InventoryDeps): Listed[] {
+  const { workers, refusal } = inventoryOf({ inventory, readFleet });
+  if (refusal !== null) warn(`fleet-drift: the parked marks of the named boxes could not be checked, so each is read: ${refusal}`);
+  const declared = new Map(workers.map((worker) => [addressOf(worker), worker]));
+  return named.map((worker) => {
+    const match = declared.get(addressOf(worker));
+    return match ? { ...worker, name: match.name, ...(match.parked ? { parked: match.parked } : {}) } : worker;
+  });
+}
+
+/** The fleet this host can ask: what a run named, else the inventory on this host (the control plane has one), else the control plane's own over ssh. */
+export function workersToRead(deps: InventoryDeps = {}): Listed[] {
+  const named = configuredWorkers();
+  if (named.length > 0) return asInventoried(named, deps);
+  const here = workersHere(deps.inventory ?? inventoryPathFor());
+  return here.length > 0 ? here : fleetToProbe({ readFleet: deps.readFleet });
 }
 
 async function expectationOf(read: () => ExpectedFleet | Promise<ExpectedFleet>): Promise<Expectation> {
@@ -391,6 +432,25 @@ export function readPreviousRecord(path: string, read: (path: string, encoding: 
   }
 }
 
+/** Why this user cannot keep the lease ledger in `dir`, or `null` when it can. It creates nothing. */
+export function ledgerDirRefusal(dir: string): string | null {
+  try {
+    if (!statSync(dir).isDirectory()) return "it is not a directory";
+    accessSync(dir, constants.W_OK | constants.X_OK);
+    return null;
+  } catch (cause) {
+    return cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
+/** Why a `--record` run must ask no box, or `null` when it may go on. */
+function recordRefusal(dir: string): string | null {
+  const why = ledgerDirRefusal(dir);
+  return why === null ? null : `--record refused: the lease ledger cannot be kept in ${dir} (${why}). No box was asked and no record was written. `
+    + "The record and the ledger live on the control plane. For a reading here, run `pnpm run fleet:drift` without --record; "
+    + "for the record, run a11y-fleet-drift.service on the control plane.";
+}
+
 /** A probe for a box that was not asked because a lease held it: unreachable to the record, with the reason in `error`. */
 const heldProbe = (worker: Worker, why: string): WorkerProbe => ({ ...worker, reachable: false, error: why });
 
@@ -423,6 +483,12 @@ export async function bookedReading({ workers: declared, ledger, deps = {}, prev
 
 async function main() {
   const recording = process.argv.includes("--record");
+  const refused = recording ? recordRefusal(ledgerDirFromEnv()) : null;
+  if (refused !== null) {
+    process.stderr.write(`fleet-drift: ${refused}\n`);
+    process.exitCode = DRIFT_EXIT.REFUSED;
+    return;
+  }
   const minAgeMs = recording ? OFF_BUILD_OVERDUE_MS : 0;
   const { record, unbooked } = await bookedReading({ workers: workersToRead(), previous: readPreviousRecord(FLEET_DRIFT_PATH), now: new Date(),
     ledger: recording ? ledgerOnThisHost((line) => process.stderr.write(`fleet-drift: ${line}\n`)) : null, freeze: parseFreezeRun(readOrNull(FREEZE_DAY_PATH)),

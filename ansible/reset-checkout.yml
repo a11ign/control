@@ -29,8 +29,7 @@
 # ON A WORKER THE LOCAL BRANCH MOVES TOO. `deploy.yml` keeps a box on its local `main`, and refuses one whose
 # `main` holds commits that exist nowhere else. A worker left on a detached `sha` while its local `main`
 # still points into the OLD history would be refused on the next deploy. So after the detach, `branch --force`
-# puts the local branch on `sha` and the worker checks it out: HEAD is `sha`, on `main`, the branch the next deploy expects. (A hand run that names
-# another branch with `a11y_git_ref` leaves `main` behind, and the next deploy refuses that box.)
+# puts the local branch on `sha` and the worker checks it out: HEAD is `sha`, on `main`, the branch the next deploy expects.
 #
 # It does NOT restart the worker process. The purge rewrites commits, not the worker's source (its pattern
 # matches no worker file), so the code the worker serves is unchanged. Step 9's `fleet:deploy` restarts
@@ -129,7 +128,6 @@
   any_errors_fatal: true
   vars:
     a11y_port: "{{ a11y_port | default(8765) }}"
-    reset_branch: "{{ a11y_git_ref | default('main') }}"
   pre_tasks:
     # THE SAME PREFLIGHT, on localhost, before this worker is touched. A `-l <worker>` run skips the
     # localhost play above, so without this the documented first-box run would move a worker unchecked.
@@ -184,8 +182,8 @@
         if ($dirty) { Write-Output "discarding local modifications on this guest:"; Write-Output $dirty }
         Run "checkout --detach" -c advice.detachedHead=false checkout --quiet --force --detach '{{ sha }}'
         # THE BRANCH THE NEXT DEPLOY CHECKS OUT moves onto the new history too; see the header.
-        Run "branch --force" branch --force {{ reset_branch }} '{{ sha }}'
-        Run "checkout branch" checkout --quiet {{ reset_branch }}
+        Run "branch --force" branch --force main '{{ sha }}'
+        Run "checkout branch" checkout --quiet main
         git -c core.hooksPath=a11y-no-hooks remote get-url origin
         git -c core.hooksPath=a11y-no-hooks rev-parse HEAD
       args:
@@ -203,7 +201,7 @@
           {{ reset_after.stdout_lines[-2] | trim }}, not {{ sha }} on {{ new_repo_url }}. The run stops here;
           investigate this box by hand before deploying to it.
         success_msg: >-
-          {{ inventory_hostname }}: HEAD {{ sha }} on {{ reset_branch }} (was
+          {{ inventory_hostname }}: HEAD {{ sha }} on main (was
           {{ reset_before.stdout_lines | last | trim }}), origin {{ new_repo_url }}
 
     - name: Point each NAMED layer's origin at its own new location

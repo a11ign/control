@@ -25,6 +25,8 @@ export const EITHERS_FAULT = {
   BROWSE_MODE_NOT_PROVEN: "browse-mode-not-proven",
   PAGE_TYPED_INTO: "page-typed-into",
   PAGE_NEVER_ANSWERED: "page-never-answered",
+  PAGE_NEVER_DREW: "page-never-drew",
+  PAGE_NOT_READ: "page-not-read",
 } as const;
 
 /**
