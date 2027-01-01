@@ -162,4 +162,12 @@ test("the playbook installs the gate with its figures, reads them back, and a se
   };
   assert.match(played(), /changed=1 /);
   assert.match(played(), /changed=0 /);
+  // The read-back fails the play where any of the three is not in the answer.
+  const whole = { logical_cpus: 1, memory_bytes: {}, disk_bytes: {} };
+  for (const lacking of Object.keys(whole)) {
+    const answer = JSON.stringify({ ...whole, [lacking]: undefined });
+    writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars: { gate_figures: { stdout: answer } }, tasks: [tasks[2]] }], { version: "1.1" }));
+    const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...process.env, ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
+    assert.match(ran.stdout, /Assertion failed/, lacking);
+  }
 }));
