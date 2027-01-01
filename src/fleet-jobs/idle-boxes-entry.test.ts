@@ -5,9 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { AUTO_OFF_STATE_FILE, WAKE_PROOF_FILE } from "../fleet-asleep/records.ts";
+import { CONTROL_PLANE_CHECKOUT_PATH } from "../control-plane-checkout.ts";
+import { asleepCheckoutOf } from "../fleet-trial-waits/inputs.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { ledgerPathIn } from "../fleet-leases/paths.ts";
 import { holderOf, ledgerClaims } from "./claims.ts";
@@ -23,7 +26,11 @@ const DRIFT = JSON.stringify({ differences: [{ box: "w3", field: "Edge", has: "1
 const TRIALS = JSON.stringify([{ box: "w4", owner: "A11-1", release: "nvda-worker@1.0.0", code: "c", core: "c", startedAt: "2026-10-25T09:00:00Z" }]);
 
 const SWEPT = "2026-10-25T08:00:00.000Z";
-const SWEEP = JSON.stringify({ version: 1, sweptAt: SWEPT, boxes: { w5: { unreachableSince: SWEPT, offBuildSince: null, offBuildFields: [] } } });
+const SILENT = { unreachableSince: SWEPT, offBuildSince: null, offBuildFields: [] };
+const SWEEP = JSON.stringify({ version: 1, sweptAt: SWEPT, boxes: { w4: SILENT, w5: SILENT } });
+/** The power-off's records: it switched `w4` off under that sweep, after a proven wake. `w5` has no stamp. */
+const STAMPS = JSON.stringify({ shutdownRequestedAt: { w4: Date.parse(SWEPT) - 60_000 } });
+const PROOFS = JSON.stringify({ provenAt: { w4: Date.parse(SWEPT) - 3_600_000 } });
 
 /** A control plane in a temp folder: one job waiting for `w5`, which another job holds. */
 function controlPlane() {
@@ -42,11 +49,14 @@ function controlPlane() {
   const trials = file("trials.json", TRIALS);
   const since = file("since.json", SWEEP);
   const asked = file("asked", "");
+  mkdirSync(join(dir, "runs"));
+  file(AUTO_OFF_STATE_FILE, STAMPS);
+  file(WAKE_PROOF_FILE, PROOFS);
   const answer = (script: string): void => chmodSync(file("ssh", `#!/bin/sh\n${script}\n`), 0o755);
   answer(`echo >> '${asked}'\ncat '${join(dir, "inventory")}'`);
   const run = (command: string) => spawnSync(process.execPath, [REMOTE, command], { encoding: "utf8", env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`,
     A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "no-key"), A11Y_FLEET_JOBS_DIR: store.dir, A11Y_FLEET_LEASES_DIR: join(dir, "leases"),
-    A11Y_FLEET_DRIFT_FILE: drift, A11Y_FLEET_TRIALS_FILE: trials, A11Y_FLEET_SINCE_FILE: since } });
+    A11Y_FLEET_DRIFT_FILE: drift, A11Y_FLEET_TRIALS_FILE: trials, A11Y_FLEET_SINCE_FILE: since, A11Y_FLEET_ASLEEP_CHECKOUT: dir } });
   const inventoryReads = (): number => readFileSync(asked, "utf8").length;
   return { id: request.id, drift, trials, answer, list: () => run("list"), leaseList: () => run("lease-list"), inventoryReads, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -65,6 +75,10 @@ test("`remote.ts list` reads the inventory, the drift record and the trial recor
     ]);
     assert.deepEqual(listed(reply.stdout), [plane.id]);
   } finally { plane.done(); }
+});
+
+test("the power-off's records are read from the control plane's checkout, not the one the program runs from", () => {
+  assert.equal(asleepCheckoutOf({}), CONTROL_PLANE_CHECKOUT_PATH);
 });
 
 test("`remote.ts lease-list` reads the sweep record too, says of each box whether it is out, and reads the inventory once", () => {

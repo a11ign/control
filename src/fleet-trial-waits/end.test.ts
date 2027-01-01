@@ -204,7 +204,7 @@ test("end-done: a box, an outcome, and a reason unless it went well", () => {
 
 test("the figures: seconds idle per box, waits not yet satisfied, and which idle boxes are kept", () => {
   const t = rig({ boxes: ["w2", "w3", "w4"], onTrial: ["w2", "w3"] });
-  const deps = () => ({ ...t.deps, store: t.store, ledger: t.ledger, idleFleet: t.idleFleet, sweep: t.sweep, waits: t.waits, trials: t.deps.trials!, known: t.deps.known!, now: t.now });
+  const deps = () => ({ ...t.deps, store: t.store, ledger: t.ledger, idleFleet: t.idleFleet, sweep: t.sweep, asleep: t.asleep, waits: t.waits, trials: t.deps.trials!, known: t.deps.known!, now: t.now });
   t.wait("A11-1046");
   assert.equal(trialFigures(deps())!.waiting, 0, "a free box satisfies it");
   t.wait("A11-1047");

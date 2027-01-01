@@ -26,6 +26,7 @@ import { followerCaptures, sameBox, sourceOf } from "./same-box.ts";
 import { idleBoxNotes } from "./idle-boxes.ts";
 import type { IdleFleet } from "./idle-boxes.ts";
 import { leaseBoxes } from "./lease-boxes.ts";
+import type { AsleepRead } from "../fleet-asleep/asleep.ts";
 import type { LeaseBox } from "./lease-boxes.ts";
 import type { SinceRead } from "../fleet-since.ts";
 import type { TrialsRead } from "../fleet-trials.ts";
@@ -76,7 +77,9 @@ export type RemoteDeps = {
   idleFleet?: () => IdleFleet;
   /** The sweep record, for the boxes `lease-list` says are unreachable. */
   sweep?: () => SinceRead;
-  /** Who waits for a box and what each trial's holder was asked (A11-1092). The `trial-` commands also need the ledger, `idleFleet` and `sweep`. */
+  /** The power-off's stamps and wake proofs: a box they call asleep is not unreachable, whatever the sweep found. */
+  asleep?: () => AsleepRead;
+  /** Who waits for a box and what each trial's holder was asked (A11-1092). The `trial-` commands also need the ledger, `idleFleet`, `sweep` and `asleep`. */
   waits?: WaitStore;
   /** The trial records, for `trial-keep`. */
   trials?: () => TrialsRead;
@@ -475,10 +478,10 @@ function list({ store, ledger, idleFleet }: RemoteDeps, { label, state, limit }:
 }
 
 /** `boxes` for `lease-list`. A record that cannot be read gives none for the whole fleet, and says why: a row partly known would read as free. */
-function boxesOf({ idleFleet, sweep }: RemoteDeps): { boxes: LeaseBox[] } | { boxes: null; boxesUnread: string } {
-  if (!idleFleet || !sweep) return { boxes: null, boxesUnread: "no fleet records are configured" };
+function boxesOf({ idleFleet, sweep, asleep }: RemoteDeps): { boxes: LeaseBox[] } | { boxes: null; boxesUnread: string } {
+  if (!idleFleet || !sweep || !asleep) return { boxes: null, boxesUnread: "no fleet records are configured" };
   try {
-    return { boxes: leaseBoxes(idleFleet(), sweep()) };
+    return { boxes: leaseBoxes(idleFleet(), sweep(), asleep()) };
   } catch (error) {
     return { boxes: null, boxesUnread: (error as Error).message };
   }
@@ -532,10 +535,10 @@ function listCommand(rest: string[], deps: RemoteDeps, now: number): RemoteResul
 
 /** A `fleet trial` command (`fleet-trial-waits/commands.ts`), with what it reads; its answer as JSON, its refusal as words. */
 const trialCommand = (run: (rest: string[], deps: TrialDeps) => Answer<unknown>): Handler => (rest, deps) => {
-  const { store, ledger, idleFleet, sweep, waits, trials } = deps;
-  if (!ledger || !idleFleet || !sweep || !waits || !trials) return refuse("no trial waits are configured");
+  const { store, ledger, idleFleet, sweep, asleep, waits, trials } = deps;
+  if (!ledger || !idleFleet || !sweep || !asleep || !waits || !trials) return refuse("no trial waits are configured");
   const known = deps.known ?? (() => idleFleet().boxes.map((box) => box.name));
-  const answer = run(rest, { store, ledger, idleFleet, sweep, waits, trials, known, now: deps.now ?? Date.now });
+  const answer = run(rest, { store, ledger, idleFleet, sweep, asleep, waits, trials, known, now: deps.now ?? Date.now });
   return "refusal" in answer ? refuse(answer.refusal) : ok(answer.value);
 };
 
@@ -626,11 +629,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
   const known = (): string[] => boxes().map((w) => w.name);
   const ledgerPath = ledgerPathIn(ledgerDirFromEnv());
   const ledger = new LeaseLedger(ledgerPath);
-  // The three record paths are the control plane's own unless a test names others.
-  const { idleFleet, sweep } = sourcesHere(process.env, boxes);
+  // The record paths are the control plane's own unless a test names others.
+  const { idleFleet, sweep, asleep } = sourcesHere(process.env, boxes);
   const waits = new WaitStore(waitsPathFromEnv());
   const trials = () => readTrialsHere(process.env.A11Y_FLEET_TRIALS_FILE);
-  const trialRead = (now: number) => trialFigures({ store, ledger, idleFleet, sweep, waits, trials, known, now: () => now });
+  const trialRead = (now: number) => trialFigures({ store, ledger, idleFleet, sweep, asleep, waits, trials, known, now: () => now });
   const fleetRecords = (now: number, since: number): Inputs =>
     readInputs({ storeDir: store.dir, ledgerPath, now, since, inventory: boxes, trialIdle: () => trialRead(now) });
   let input = argv[0] === "submit" ? readFileSync(0, "utf8") : "";
@@ -644,7 +647,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       await exitWhenFlushed(REMOTE_EXIT.REFUSED);
     }
   }
-  const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, sweep, waits, trials, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
+  const result = remote(argv, { store, known, ledger, fleetRecords, idleFleet, sweep, asleep, waits, trials, stdin: () => argv[0] === "submit" ? input : readFileSync(0, "utf8") });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   await exitWhenFlushed(result.code);

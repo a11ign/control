@@ -26,7 +26,8 @@ test("the program: a ticket waits, is answered about the idle box, the box is bo
     const waits = join(dir, "waits.json");
     const env = { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, A11Y_CONTROL_HOST: "192.0.2.1", A11Y_PVE_KEY: join(dir, "no-key"),
       A11Y_FLEET_JOBS_DIR: join(dir, "jobs"), A11Y_FLEET_LEASES_DIR: join(dir, "leases"), A11Y_FLEET_DRIFT_FILE: file("drift.json", JSON.stringify({ differences: [] })),
-      A11Y_FLEET_TRIALS_FILE: trials, A11Y_FLEET_SINCE_FILE: file("since.json", JSON.stringify({ version: 1, sweptAt: new Date().toISOString(), boxes: {} })), A11Y_FLEET_WAITS_FILE: waits };
+      A11Y_FLEET_TRIALS_FILE: trials, A11Y_FLEET_SINCE_FILE: file("since.json", JSON.stringify({ version: 1, sweptAt: new Date().toISOString(), boxes: {} })), A11Y_FLEET_WAITS_FILE: waits,
+      A11Y_FLEET_ASLEEP_CHECKOUT: dir };
     const run = (...argv: string[]): string => {
       const reply = spawnSync(process.execPath, [REMOTE, ...argv], { encoding: "utf8", env });
       assert.equal(reply.status, 0, reply.stderr);
