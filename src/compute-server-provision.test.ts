@@ -53,7 +53,7 @@ function onAServer({ held = [] }: Server, look: (server: { home: string; run: ()
     writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars: { copy_image: IMAGE }, environment: { PATH: `${join(home, "bin")}:${process.env["PATH"]}` }, tasks }], { version: "1.1" }));
     look({ home, run: () => {
       rmSync(join(home, "asked"), { force: true });
-      const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...sandboxGitEnv(), ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
+      const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...sandboxGitEnv(), ANSIBLE_HOME: join(home, ".ansible"), ANSIBLE_REMOTE_TEMP: join(home, ".ansible/tmp"), ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
       return { passed: ran.status === 0, asked: askedOf(home), said: ran.stdout + ran.stderr, changed: Number(/ changed=(\d+)/.exec(ran.stdout)?.[1]) };
     } });
   } finally {
