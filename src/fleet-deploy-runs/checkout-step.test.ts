@@ -123,6 +123,15 @@ test("A11-1246: only a move records the commit it puts the checkout on", () => o
   assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), { commit: m.play });
 }));
 
+test("A11-1246: a deploy record that cannot be read stops the move, and is not written over", () => onMachine((m) => {
+  const record = join(m.checkout, "runs", "checkout-deployed.json");
+  mkdirSync(join(m.checkout, "runs"), { recursive: true });
+  writeFileSync(record, "{");
+  assert.throws(() => m.step("a", m.play));
+  assert.equal(m.head(), m.first);
+  assert.equal(readFileSync(record, "utf8"), "{");
+}));
+
 test("A11-1154: a run that moved on holds nothing against a later one, and one that stays is counted", () => onMachine((m) => {
   m.claims("a", "b");
   assert.equal(m.step("a", m.play, { mode: "stay" }).action, "moved-on");

@@ -146,6 +146,13 @@ test("without the record, or with one of another commit, a diverged checkout is 
   assert.deepEqual([box.head(), box.state().failure?.step], [branch, "fast-forward"]);
 }));
 
+test("a deploy record that cannot be read leaves the branch and is a failure", () => inSandbox((box) => {
+  const { branch } = leftOnBranch(box);
+  writeFileSync(join(box.checkout, DEPLOYED_FILE), "{");
+  assert.equal(box.follow().status, 1);
+  assert.deepEqual([box.head(), box.state().failure?.step], [branch, "fast-forward"]);
+}));
+
 test("local main holds a commit origin has not: refused, and nothing is lost", () => inSandbox((box) => {
   box.git(box.checkout, "checkout", "--quiet", "-b", "aside");
   box.git(box.checkout, "checkout", "--quiet", "main");

@@ -91,7 +91,8 @@ const SCRIPT = [
   // Written before the move, so that a move cut short is recorded too. The follower takes back only what is recorded here (A11-1246).
   'const write = (record) => { fs.writeFileSync(want.deployedFile + ".tmp", JSON.stringify(record)); fs.renameSync(want.deployedFile + ".tmp", want.deployedFile); };',
   // A move that fails can leave the checkout on an earlier deploy's commit (`git checkout` of a stale local branch, then no fast-forward): that record is put back.
-  'const record = () => { let before = null; try { before = read(want.deployedFile); } catch {} write({ commit: want.expected });',
+  // As for the lock and the passed file, a record that cannot be read stops the step: it may be the only evidence of what a deploy left there.
+  'const record = () => { const before = read(want.deployedFile); write({ commit: want.expected });',
   '  return () => { const onIt = cp.spawnSync("git", ["-C", want.checkout, "merge-base", "--is-ancestor", "HEAD", want.expected]).status === 0; if (before && !onIt) write(before); }; };',
   'if (!busy) { shell(want.command, want.mode === "move" ? record() : () => {}); pass(want.mode === "install" ? "installed" : "moved", git(want.checkout, "rev-parse", "HEAD")); }',
   'if (want.mode === "install") out({ action: "differ", plays: plays.concat(others), files: ["node_modules, which lags pnpm-lock.yaml"] });',
