@@ -57,6 +57,12 @@ import { readDeployPins, releaseTag, type DeployPins } from "./layer-pins.ts";
 export { releaseTag };
 
 /**
+ * THE ONE INSTALL COMMAND OF THE CONTROL PLANE'S CHECKOUT (ADR 0012, A11-1247): the lockfile's releases, no development dependency and no install script beside the fleet key.
+ * The repair runs it and every remedy that names `/root/control` quotes it, so a person cannot copy a command that brings the development tools back.
+ */
+export const PLANE_INSTALL = "pnpm install --frozen-lockfile --ignore-scripts --prod";
+
+/**
  * The directory a layer's `path` in `deploy-pins.json` is relative to: THIS CHECKOUT'S OWN ROOT, which is where control runs from (ADR 0045
  * rule 1, a11ign/a11ign#5312). It was `../../../` while control sat at `packages/control` under the core, and from a checkout of its own that
  * walks out of it: `layerDeclaration("screenreader-fleet").dir` read `<parent of the checkout>/packages/worker-fleet`, a tree that is not there.
@@ -273,7 +279,7 @@ function layerMoveShell({ name, sha, path, remote, published }: { name: string; 
 }
 
 /**
- * A published layer is held where `pnpm install --frozen-lockfile` put it, `node_modules/<package>/`, and what the plane can say about it is the
+ * A published layer is held where `PLANE_INSTALL` put it, `node_modules/<package>/`, and what the plane can say about it is the
  * release that directory's `package.json` names: accepted when it is the one `deploy-pins.json` declares, refused naming both when it is not
  * or when nothing is installed. `sed`, not `node`, so the judgement needs nothing the sync did not already use. The tarball's integrity was
  * compared where the tarball is fetched (`layer-pins.ts`); this is the plane's own copy answering for itself.
@@ -282,7 +288,7 @@ function installedJudgement({ name, published }: { name: string; published: { pa
   const file = `${CONTROL_PLANE_CHECKOUT_PATH}/node_modules/${published.package}/package.json`;
   return `have=$(sed -n 's/^ *"version": *"\\([^"]*\\)".*/\\1/p' ${file} 2>/dev/null | head -n 1); `
     + `[ "$have" = ${published.version} ] || { echo "REFUSING: layer ${name} is the published dependency ${published.package}@${published.version} `
-    + `and ${file} holds \${have:-no installed version}: run pnpm install --frozen-lockfile in ${CONTROL_PLANE_CHECKOUT_PATH}" >&2; exit 4; }`;
+    + `and ${file} holds \${have:-no installed version}: run ${PLANE_INSTALL} in ${CONTROL_PLANE_CHECKOUT_PATH}" >&2; exit 4; }`;
 }
 
 /**
@@ -311,7 +317,7 @@ export function installedLayersRead(manifest: Manifest): string {
 
 /**
  * What `installedLayersRead`'s output says, as the move will judge it. A REPAIRABLE state, not a refusal, where the plane's HEAD already holds the lockfile
- * that declares the release and `node_modules/` does not: `pnpm install --frozen-lockfile` is what lays it, and the move cannot, so the caller runs
+ * that declares the release and `node_modules/` does not: `PLANE_INSTALL` is what lays it, and the move cannot, so the caller runs
  * that install and reads again (#5155). Where the plane's HEAD is itself behind (its lockfile names ANOTHER release), the move is what brings it
  * forward and an install before it would install the OLD lockfile, so that is a NOTE and the run proceeds to the move's own judgement.
  * A layer the read gave no line for, or whose lockfile entry could not be read, is refused rather than read as behind or in step: absence is not agreement.
@@ -333,7 +339,7 @@ export function installedLayersJudged(manifest: Manifest, output: string): { ref
     if (row.locked === "none") refusals.push(`${said}: the lockfile names no release for it (or could not be read), so whether what is installed is what it resolves is not known`);
     else if (row.held === published.version) continue;
     else if (row.locked === published.version) repairs.push(said);
-    else notes.push(`${said}: the plane's checkout is behind the declaration, so the move comes first and its layer judgement will then refuse until pnpm install --frozen-lockfile is run in ${CONTROL_PLANE_CHECKOUT_PATH}`);
+    else notes.push(`${said}: the plane's checkout is behind the declaration, so the move comes first and its layer judgement will then refuse until ${PLANE_INSTALL} is run in ${CONTROL_PLANE_CHECKOUT_PATH}`);
   }
   // #5155 follow-up: the one state an install repairs is the only one repaired, and only when nothing else refuses or is behind. A frozen install lays what the tracked lockfile names,
   // so with a layer behind its own lockfile an install before the move would lay the OLD lockfile for that layer as well.
@@ -341,7 +347,7 @@ export function installedLayersJudged(manifest: Manifest, output: string): { ref
   const blocked = [...refusals, ...repairs];
   if (blocked.length === 0) return { refusal: null, notes, repairable };
   const remedy = repairable
-    ? `the repair is pnpm install --frozen-lockfile in ${CONTROL_PLANE_CHECKOUT_PATH}, which fleet:deploy runs once`
+    ? `the repair is ${PLANE_INSTALL} in ${CONTROL_PLANE_CHECKOUT_PATH}, which fleet:deploy runs once`
     : `fleet:deploy does not install for this: the plane's lockfile or checkout must be brought to the declared release first`;
   return { refusal: `REFUSING before the control plane is written to: ${blocked.join("; ")}. ${remedy}.`, notes, repairable };
 }

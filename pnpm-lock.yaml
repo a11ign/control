@@ -4,13 +4,16 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@a11ign/screenreader-fleet>@a11ign/toolchain': '-'
+
 importers:
 
   .:
     dependencies:
       '@a11ign/screenreader-fleet':
         specifier: 0.11.0
-        version: 0.11.0(@a11ign/scorer@0.3.3)(@rstest/core@0.12.6)(typescript@7.0.2)
+        version: 0.11.0(@a11ign/scorer@0.3.3)
       '@a11ign/screenreader-worker':
         specifier: 0.46.0
         version: 0.46.0
@@ -78,23 +81,6 @@ packages:
 
   '@a11ign/toolchain@0.17.3':
     resolution: {integrity: sha512-Ya8hF3j7M1XbT1o5HurAQjifO4u0FcWO4Bi8Wy5a7K2q/ePbFfOYvZWJHTsEDXMalNS1gJOdGgIg55LhLCunWQ==}
-    engines: {node: '>=22.15.0'}
-    hasBin: true
-    peerDependencies:
-      '@rslib/core': ^1.0.3
-      '@rstest/core': ^0.12.3
-      '@rstest/coverage-v8': ^0.12.3
-      typescript: ^6.0.3 || ^7.0.0
-    peerDependenciesMeta:
-      '@rslib/core':
-        optional: true
-      '@rstest/coverage-v8':
-        optional: true
-      typescript:
-        optional: true
-
-  '@a11ign/toolchain@0.5.0':
-    resolution: {integrity: sha512-+6+vTWgfpmi8CQ6uxJ6XZvFFVBVaSrr6eF3nM5S8T4ZwX9yrWEk7ZhiyHIEufAwDLFTb58ShnRtVwXd5TpNuFg==}
     engines: {node: '>=22.15.0'}
     hasBin: true
     peerDependencies:
@@ -784,19 +770,14 @@ snapshots:
     dependencies:
       '@a11ign/evidence': 0.3.2
 
-  '@a11ign/screenreader-fleet@0.11.0(@a11ign/scorer@0.3.3)(@rstest/core@0.12.6)(typescript@7.0.2)':
+  '@a11ign/screenreader-fleet@0.11.0(@a11ign/scorer@0.3.3)':
     dependencies:
       '@a11ign/judge': 0.5.1(@a11ign/scorer@0.3.3)
       '@a11ign/screenreader-worker': 0.9.0
-      '@a11ign/toolchain': 0.5.0(@rstest/core@0.12.6)(typescript@7.0.2)
     transitivePeerDependencies:
       - '@a11ign/scorer'
       - '@anthropic-ai/sdk'
       - '@huggingface/transformers'
-      - '@rslib/core'
-      - '@rstest/core'
-      - '@rstest/coverage-v8'
-      - typescript
 
   '@a11ign/screenreader-worker@0.46.0':
     dependencies:
@@ -809,12 +790,6 @@ snapshots:
       '@guidepup/guidepup': 0.31.0
 
   '@a11ign/toolchain@0.17.3(@rstest/core@0.12.6)(typescript@7.0.2)':
-    dependencies:
-      '@rstest/core': 0.12.6
-    optionalDependencies:
-      typescript: 7.0.2
-
-  '@a11ign/toolchain@0.5.0(@rstest/core@0.12.6)(typescript@7.0.2)':
     dependencies:
       '@rstest/core': 0.12.6
     optionalDependencies:

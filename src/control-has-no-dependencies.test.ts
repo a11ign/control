@@ -178,23 +178,19 @@ interface Reach {
   foreign: string[];
 }
 
-/**
- * Walks the lock from the importer's production dependencies. An edge `skipEdge` names is not followed, so what is
- * reached only through it is absent from `chains`.
- */
-function productionReach(lock: Lockfile, skipEdge: (from: string, to: string) => boolean = () => false): Reach {
+/** Walks the lock from the importer's production dependencies. */
+function productionReach(lock: Lockfile): Reach {
   const reach: Reach = { chains: new Map(), foreign: [] };
   const seen = new Set<string>();
-  const queue = lock.roots.map((edge): [Edge, string, string[]] => [edge, "", []]);
+  const queue = lock.roots.map((edge): [Edge, string[]] => [edge, []]);
   for (let head = 0; head < queue.length; head++) {
-    const [edge, from, via] = queue[head];
+    const [edge, via] = queue[head];
     const chain = [...via, withoutPeers(keyOf(edge))];
-    if (skipEdge(from, edge.name)) continue;
     if (!REGISTRY_VALUE.test(edge.value)) { reach.foreign.push(`"${edge.name}" is brought in as "${edge.value}", not a registry version, via ${chain.join(" -> ")}.`); continue; }
     if (seen.has(keyOf(edge))) continue;
     seen.add(keyOf(edge));
     if (!reach.chains.has(edge.name)) reach.chains.set(edge.name, chain.join(" -> "));
-    for (const next of lock.edges.get(keyOf(edge)) ?? []) queue.push([next, edge.name, chain]);
+    for (const next of lock.edges.get(keyOf(edge)) ?? []) queue.push([next, chain]);
   }
   return reach;
 }
@@ -226,52 +222,15 @@ const DEV_ONLY_NAMES = ["typescript", "eslint", "typescript-eslint", "vitest", "
 const isDevOnly = (name: string, lock: Lockfile) =>
   lock.devNames.has(name) || DEV_ONLY_NAMES.includes(name) || DEV_ONLY_SCOPES.some((scope) => name.startsWith(scope));
 
-/**
- * THE ONE KNOWN LEAK, AND WHEN IT STOPS BEING EXEMPT. `@a11ign/screenreader-fleet` 0.11.0 depends on
- * `@a11ign/toolchain`, whose required peer `@rstest/core` brings the test runner, rspack and the TypeScript compiler
- * to the control plane beside the fleet key (what ADR 0012 forbids). It is not fixable here: A11-205 freezes the layer
- * pins, so they cannot move now. What is reached ONLY through that one edge is exempt from the no-dev-only invariant while
- * the layers are at the versions below; its third-party names are still held to a list (`KNOWN_LEAK_THIRD_PARTY`), so a
- * new one fails. A second route to `@a11ign/toolchain` from anywhere else puts it and everything below it back in the
- * closure, unexempt. When the deliberate fleet upgrade moves either pin the exemption lapses, and a leak that is still
- * there fails, so it is fixed upstream before the new pin lands and is never approved by default.
- */
-const KNOWN_LEAK_EDGE = { from: "@a11ign/screenreader-fleet", to: "@a11ign/toolchain" };
-const KNOWN_LEAK_LAYER_PINS: Record<string, string> = {
-  "@a11ign/screenreader-fleet": "0.11.0",
-  "@a11ign/screenreader-worker": "0.46.0",
-};
-/** Third-party names that arrive only through the leak (the runner's and the compiler's own dependencies). Not approved for anywhere else. */
-const KNOWN_LEAK_THIRD_PARTY: Record<string, string> = {
-  "@emnapi/core": "a dependency of @rspack/binding-wasm32-wasi and @napi-rs/wasm-runtime",
-  "@emnapi/runtime": "a dependency of @rspack/binding-wasm32-wasi and @napi-rs/wasm-runtime",
-  "@emnapi/wasi-threads": "a dependency of @emnapi/core",
-  "@napi-rs/wasm-runtime": "a dependency of @rspack/binding-wasm32-wasi",
-  "@swc/helpers": "a dependency of @rspack/core and @rsbuild/core",
-  "@tybys/wasm-util": "a dependency of @napi-rs/wasm-runtime",
-  "assertion-error": "a dependency of @types/chai",
-  "cjs-module-lexer": "a dependency of @rstest/core",
-  "tslib": "a dependency of @emnapi/*, @swc/helpers and @tybys/wasm-util",
-};
-
-/** The leak names this lockfile may exempt: empty once a layer is at any version but the ones recorded above. */
-function knownLeak(lock: Lockfile, layerPins: Record<string, string>): Set<string> {
-  const pinned = Object.entries(KNOWN_LEAK_LAYER_PINS).every(([name, version]) => layerPins[name] === version);
-  if (!pinned) return new Set();
-  const direct = productionReach(lock, (from, to) => from === KNOWN_LEAK_EDGE.from && to === KNOWN_LEAK_EDGE.to).chains;
-  return new Set([...productionReach(lock).chains.keys()].filter((name) => !direct.has(name)));
-}
-
 /** Each way the lockfile's production closure breaks the two invariants, as a message that names the package and the chain. */
-function closureViolations(lockText: string, layerPins: Record<string, string>): string[] {
+function closureViolations(lockText: string): string[] {
   const lock = parseLockfile(lockText);
-  const leak = knownLeak(lock, layerPins);
   const reach = productionReach(lock);
   const violations = [...reach.foreign];
   for (const [name, chain] of reach.chains) {
-    if (isDevOnly(name, lock) && !leak.has(name)) {
+    if (isDevOnly(name, lock)) {
       violations.push(`"${name}" is a dev-only package (a test runner, bundler, compiler, linter or type package) in the production closure, via ${chain}.`);
-    } else if (!name.startsWith("@a11ign/") && !isDevOnly(name, lock) && !(name in APPROVED_THIRD_PARTY) && !(leak.has(name) && name in KNOWN_LEAK_THIRD_PARTY)) {
+    } else if (!name.startsWith("@a11ign/") && !(name in APPROVED_THIRD_PARTY)) {
       violations.push(`"${name}" is a third-party package nobody has approved for the control plane, via ${chain}.`);
     }
   }
@@ -283,18 +242,12 @@ const HOW_TO_APPROVE = "The invariants: every package in the production closure 
   + "in src/control-has-no-dependencies.test.ts with the reason it may sit beside the fleet SSH key: that diff is the review ADR 0012 asks for. "
   + "A dev-only package is not approved here; remove it from the production closure.";
 
-const LAYER_PINS = Object.fromEntries(Object.values(PINS.layers).map((layer: { package: string, version: string }) => [layer.package, layer.version]));
-
 test("THE PRODUCTION CLOSURE OF THE TWO LAYERS HOLDS ONLY @a11ign/ PACKAGES AND APPROVED THIRD-PARTY NAMES, AND NOTHING DEV-ONLY, IN THE LOCKFILE THIS PACKAGE INSTALLS FROM", () => {
   const lock = parseLockfile(LOCK);
   const closure = [...productionReach(lock).chains.keys()];
   assert.ok(closure.includes("@guidepup/guidepup") && closure.length > LAYER_PACKAGES.length,
     "positive control: the walk reaches what the layers depend on, not only the two layers, so the invariants below are not checked over a closure of two");
-  const leak = knownLeak(lock, LAYER_PINS);
-  assert.ok(leak.has("@rstest/core") && leak.has(KNOWN_LEAK_EDGE.to),
-    "positive control: the known toolchain leak is in the lockfile and exempt while the layers are at their recorded pins, "
-    + "so the exemption is not an empty set that exempts nothing, and the lockfile's closure is not clean for the wrong reason");
-  assert.deepEqual(closureViolations(LOCK, LAYER_PINS), [], HOW_TO_APPROVE);
+  assert.deepEqual(closureViolations(LOCK), [], HOW_TO_APPROVE);
 });
 
 const fixture = (name: string) => readFileSync(new URL(`./control-has-no-dependencies.fixtures/${name}`, import.meta.url), "utf8");
@@ -309,33 +262,30 @@ const replaced = (text: string, from: string, to: string) => {
 const withDependency = (text: string, parentHeader: string, name: string, version: string) =>
   `${replaced(text, `${parentHeader}\n    dependencies:\n`, `${parentHeader}\n    dependencies:\n      ${name}: ${version}\n`)}\n  ${name}@${version}: {}\n`;
 
-test("fixtures: the baseline lockfile passes, and holds the leak the invariants exempt", () => {
-  const baseline = fixture("baseline.yaml");
-  assert.deepEqual(closureViolations(baseline, LAYER_PINS), []);
-  const leak = knownLeak(parseLockfile(baseline), LAYER_PINS);
-  assert.deepEqual([...leak].sort(), ["@a11ign/toolchain", "@rspack/core", "@rstest/core"]);
+test("fixtures: the baseline lockfile passes", () => {
+  assert.deepEqual(closureViolations(fixture("baseline.yaml")), []);
 });
 
-test("a patch bump of an existing dependency passes, and so does a root devDependency moving through a peer suffix", () => {
+test("a patch bump of an existing dependency passes, and so does a root devDependency's", () => {
   const baseline = fixture("baseline.yaml");
   const bumped = replaced(replaced(baseline, "@xmldom/xmldom': 0.9.12", "@xmldom/xmldom': 0.9.13"), "@xmldom/xmldom@0.9.12", "@xmldom/xmldom@0.9.13");
   const devBumped = replaced(bumped, "0.12.3", "0.12.4");
   assert.notEqual(devBumped, baseline);
-  assert.deepEqual(closureViolations(devBumped, LAYER_PINS), []);
+  assert.deepEqual(closureViolations(devBumped), []);
 });
 
 test("an unapproved production dependency fails, naming the package, its chain and how to approve it", () => {
   const lock = withDependency(fixture("baseline.yaml"), "  '@a11ign/screenreader-worker@0.13.13':", "left-pad", "1.3.0");
-  const violations = closureViolations(lock, LAYER_PINS);
+  const violations = closureViolations(lock);
   assert.equal(violations.length, 1);
   assert.match(violations[0], /"left-pad" is a third-party package nobody has approved/);
   assert.match(violations[0], /@a11ign\/screenreader-worker@0\.13\.13 -> left-pad@1\.3\.0/);
   assert.match(HOW_TO_APPROVE, /add it to APPROVED_THIRD_PARTY/);
 });
 
-test("a dev-only package that leaks into production not through the toolchain fails, naming the package and its chain", () => {
+test("a dev-only package in production fails, naming the package and its chain", () => {
   const lock = withDependency(fixture("baseline.yaml"), "  '@a11ign/screenreader-worker@0.13.13':", "vitest", "3.0.0");
-  const violations = closureViolations(lock, LAYER_PINS);
+  const violations = closureViolations(lock);
   assert.equal(violations.length, 1);
   assert.match(violations[0], /"vitest" is a dev-only package/);
   assert.match(violations[0], /@a11ign\/screenreader-worker@0\.13\.13 -> vitest@3\.0\.0/);
@@ -343,50 +293,47 @@ test("a dev-only package that leaks into production not through the toolchain fa
 
 test("a package the root also lists as a devDependency is dev-only in production, whatever its name", () => {
   const lock = withDependency(fixture("baseline.yaml"), "  '@a11ign/screenreader-worker@0.13.13':", "tsx", "4.23.15");
-  assert.match(closureViolations(lock, LAYER_PINS).join("\n"), /"tsx" is a dev-only package/);
+  assert.match(closureViolations(lock).join("\n"), /"tsx" is a dev-only package/);
 });
 
-test("a dev-only package that the toolchain brings is exempt only while the layers are at the recorded pins", () => {
-  const baseline = fixture("baseline.yaml");
-  const movedPin = { ...LAYER_PINS, "@a11ign/screenreader-fleet": "0.12.0" };
-  const violations = closureViolations(baseline, movedPin);
-  assert.match(violations.join("\n"), /"@rstest\/core" is a dev-only package.* via @a11ign\/screenreader-fleet@0\.11\.0 -> @a11ign\/toolchain@0\.5\.0 -> @rstest\/core@0\.12\.3/);
-  assert.match(violations.join("\n"), /"@rspack\/core" is a dev-only package/);
+/** The baseline with `parentHeader`'s snapshot depending on the toolchain, and the toolchain on the test runner and what that brings. */
+const withToolchain = (parentHeader: string) =>
+  `${replaced(fixture("baseline.yaml"), `${parentHeader}\n    dependencies:\n`, `${parentHeader}\n    dependencies:\n      '@a11ign/toolchain': 0.5.0(@rstest/core@0.12.3)\n`)}
+  '@a11ign/toolchain@0.5.0(@rstest/core@0.12.3)':
+    dependencies:
+      '@rstest/core': 0.12.3
+
+  '@rstest/core@0.12.3':
+    dependencies:
+      '@rspack/core': 2.2.8
+
+  '@rspack/core@2.2.8': {}
+`;
+
+test("the toolchain brought by the fleet layer is refused with the test runner and bundler below it, each by name and chain (A11-1247: no exemption)", () => {
+  const violations = closureViolations(withToolchain("  '@a11ign/screenreader-fleet@0.11.0':")).join("\n");
+  assert.match(violations, /"@a11ign\/toolchain" is a dev-only package.* via @a11ign\/screenreader-fleet@0\.11\.0 -> @a11ign\/toolchain@0\.5\.0/);
+  assert.match(violations, /"@rstest\/core" is a dev-only package.* via @a11ign\/screenreader-fleet@0\.11\.0 -> @a11ign\/toolchain@0\.5\.0 -> @rstest\/core@0\.12\.3/);
+  assert.match(violations, /"@rspack\/core" is a dev-only package/);
 });
 
-test("a dev-only package reached through the toolchain AND another way is not exempt", () => {
-  const lock = withDependency(fixture("baseline.yaml"), "  '@a11ign/screenreader-worker@0.13.13':", "@rstest/core", "0.12.3");
-  assert.match(closureViolations(lock, LAYER_PINS).join("\n"), /"@rstest\/core" is a dev-only package.* via @a11ign\/screenreader-worker@0\.13\.13 -> @rstest\/core@0\.12\.3/);
-});
-
-test("a new third-party name that arrives through the toolchain's leak fails, though the leak's dev-only packages do not", () => {
-  const lock = withDependency(fixture("baseline.yaml"), "  '@rstest/core@0.12.3':", "left-pad", "1.3.0");
-  const violations = closureViolations(lock, LAYER_PINS);
-  assert.equal(violations.length, 1);
-  assert.match(violations[0], /"left-pad" is a third-party package nobody has approved.* via @a11ign\/screenreader-fleet@0\.11\.0 -> @a11ign\/toolchain@0\.5\.0 -> @rstest\/core@0\.12\.3 -> left-pad@1\.3\.0/);
-});
-
-test("a second route to the toolchain, from anywhere but the fleet layer, brings the toolchain and what it holds back as dev-only", () => {
-  const lock = replaced(fixture("baseline.yaml"),
-    "  '@a11ign/screenreader-worker@0.13.13':\n    dependencies:\n",
-    "  '@a11ign/screenreader-worker@0.13.13':\n    dependencies:\n      '@a11ign/toolchain': 0.5.0(@rstest/core@0.12.3)\n");
-  const violations = closureViolations(lock, LAYER_PINS).join("\n");
-  assert.match(violations, /"@a11ign\/toolchain" is a dev-only package/);
-  assert.match(violations, /"@rstest\/core" is a dev-only package/);
+test("a second route to the toolchain, from the worker layer, is refused by that chain", () => {
+  const violations = closureViolations(withToolchain("  '@a11ign/screenreader-worker@0.13.13':")).join("\n");
+  assert.match(violations, /"@a11ign\/toolchain" is a dev-only package.* via @a11ign\/screenreader-worker@0\.13\.13 -> @a11ign\/toolchain@0\.5\.0/);
 });
 
 test("a dependency that is an alias, a URL or a link is refused, whatever name it is written under", () => {
   const baseline = fixture("baseline.yaml");
   const under = (dependency: string) => replaced(baseline, "  '@a11ign/screenreader-worker@0.13.13':\n    dependencies:\n", `  '@a11ign/screenreader-worker@0.13.13':\n    dependencies:\n      ${dependency}\n`);
-  assert.match(closureViolations(under("'@a11ign/helper': evil-pkg@1.0.0"), LAYER_PINS).join("\n"), /"@a11ign\/helper" is brought in as "evil-pkg@1\.0\.0", not a registry version/);
-  assert.match(closureViolations(under("plist: https://evil.example/plist.tgz"), LAYER_PINS).join("\n"), /"plist" is brought in as "https:\/\/evil\.example\/plist\.tgz"/);
-  assert.match(closureViolations(under("'@a11ign/local': link:../../evil"), LAYER_PINS).join("\n"), /"@a11ign\/local" is brought in as "link:\.\.\/\.\.\/evil"/);
+  assert.match(closureViolations(under("'@a11ign/helper': evil-pkg@1.0.0")).join("\n"), /"@a11ign\/helper" is brought in as "evil-pkg@1\.0\.0", not a registry version/);
+  assert.match(closureViolations(under("plist: https://evil.example/plist.tgz")).join("\n"), /"plist" is brought in as "https:\/\/evil\.example\/plist\.tgz"/);
+  assert.match(closureViolations(under("'@a11ign/local': link:../../evil")).join("\n"), /"@a11ign\/local" is brought in as "link:\.\.\/\.\.\/evil"/);
 });
 
 test("a root optionalDependency is in the production closure, because pnpm install --prod installs it", () => {
   const baseline = fixture("baseline.yaml");
   const lock = `${replaced(baseline, "    devDependencies:\n", "    optionalDependencies:\n      left-pad:\n        specifier: 1.3.0\n        version: 1.3.0\n    devDependencies:\n")}\n  left-pad@1.3.0: {}\n`;
-  assert.match(closureViolations(lock, LAYER_PINS).join("\n"), /"left-pad" is a third-party package nobody has approved/);
+  assert.match(closureViolations(lock).join("\n"), /"left-pad" is a third-party package nobody has approved/);
 });
 
 test("the discovery is real, so this cannot pass having examined nothing", () => {

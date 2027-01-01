@@ -385,7 +385,7 @@ test("#5445 a plane whose installed release is another one, or none, REFUSES nam
   const absent = planeFixture({ installed: null });
   const none = runMove(absent.command, absent.core);
   assert.equal(none.status, REFUSED, none.stderr);
-  assert.match(none.stderr, /holds no installed version: run pnpm install --frozen-lockfile/);
+  assert.match(none.stderr, /holds no installed version: run pnpm install --frozen-lockfile --ignore-scripts --prod in /);
 });
 
 test("#5445 a layer that declares a release no pattern accepts is refused before any command is built", () => {
@@ -547,7 +547,7 @@ test("#5556 positive control: HEAD resolves the declared worker and 0.13.0 is in
   const { refusal, notes, repairable } = judged(planeOf({ installed: { worker: "0.13.0", fleet: BOTH.fleet }, locked: BOTH }));
   assert.ok(refusal, "the plane that stopped the canary must be reported");
   assert.match(refusal, new RegExp(String.raw`layer nvda-worker \(@a11ign\/screenreader-worker\): installed 0\.13\.0 under \/root\/control\/node_modules, the plane's lockfile resolves ${DECLARED}, deploy-pins\.json declares ${DECLARED}`));
-  assert.match(refusal, /the repair is pnpm install --frozen-lockfile in \/root\/control, which fleet:deploy runs once/);
+  assert.match(refusal, /the repair is pnpm install --frozen-lockfile --ignore-scripts --prod in \/root\/control, which fleet:deploy runs once/);
   assert.doesNotMatch(refusal, /screenreader-fleet/, "the layer that is in step is not named");
   assert.deepEqual(notes, []);
   assert.equal(repairable, true);
@@ -566,7 +566,7 @@ test("#5556 installed layers equal to the declaration are not reported", () => {
 test("#5556 no installed release, with HEAD on the declared lockfile, is refused as 'no release is installed' and REPAIRABLE: the frozen install lays what the lockfile names", () => {
   const { refusal, repairable } = judged(planeOf({ installed: { fleet: BOTH.fleet }, locked: BOTH }));
   assert.match(refusal ?? "", new RegExp(String.raw`no release is installed under \/root\/control\/node_modules, the plane's lockfile resolves ${DECLARED}`));
-  assert.match(refusal ?? "", /the repair is pnpm install --frozen-lockfile in \/root\/control/);
+  assert.match(refusal ?? "", /the repair is pnpm install --frozen-lockfile --ignore-scripts --prod in \/root\/control/);
   assert.equal(repairable, true);
 });
 
@@ -583,6 +583,7 @@ test("#5556 a plane whose own lockfile is behind is a NOTE, never a refusal: the
   assert.equal(notes.length, 2);
   assert.equal(repairable, false, "an install here would lay the OLD lockfile");
   assert.match(notes[0], new RegExp(String.raw`installed 0\.13\.0 .* resolves 0\.13\.0, deploy-pins\.json declares ${DECLARED}: the plane's checkout is behind`));
+  assert.match(notes[0], /will then refuse until pnpm install --frozen-lockfile --ignore-scripts --prod is run in \/root\/control$/);
 });
 
 test("#5155 a lag BESIDE a layer behind its own lockfile is NOT repairable: an install before the move would lay the old lockfile for that layer too", () => {

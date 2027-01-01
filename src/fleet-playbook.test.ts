@@ -2219,7 +2219,7 @@ function moveObserved({ reads }: { reads: string[] }) {
 }
 const isMove = (command: string) => command.includes("git merge --ff-only");
 const isRead = (command: string) => command === installedLayersRead(MANIFEST);
-const isInstall = (command: string) => /^cd \S+ && pnpm install --frozen-lockfile$/.test(command);
+const isInstall = (command: string) => /^cd \S+ && pnpm install --frozen-lockfile --ignore-scripts --prod$/.test(command);
 
 test("#5155 a lockfile that declares the release, with node_modules behind it, is repaired by ONE frozen install, then moved", () => {
   const { asked, refused, threw } = moveObserved({ reads: [LAGGING, IN_STEP] });
@@ -2233,7 +2233,7 @@ test("#5155 an install that does not bring the layers into step is still a refus
   assert.equal(threw, true);
   assert.equal(refused.length, 1);
   assert.match(refused[0], new RegExp(String.raw`installed 0\.13\.0 .* resolves ${DECLARED}, deploy-pins\.json declares ${DECLARED}`));
-  assert.match(refused[0], /^fleet:deploy ran pnpm install --frozen-lockfile in \S+ and the layers still disagree\./);
+  assert.match(refused[0], /^fleet:deploy ran pnpm install --frozen-lockfile --ignore-scripts --prod in \S+ and the layers still disagree\./);
   assert.equal(asked.filter(isInstall).length, 1, "the install is run once, never looped");
   assert.equal(asked.some(isMove), false, "the plane is not written to after a disagreement");
 });
@@ -2266,7 +2266,7 @@ test("#5155 a lag BESIDE a layer behind its own lockfile is NOT installed: refus
 test("#5155 the dry read says what would be installed and installs nothing", () => {
   const asked: string[] = [];
   const refusal = installedLayersRefusal({ ssh: (command) => { asked.push(command); return LAGGING; }, say: () => undefined });
-  assert.match(refusal ?? "", new RegExp(String.raw`the repair is pnpm install --frozen-lockfile in \S+, which fleet:deploy runs once`));
+  assert.match(refusal ?? "", new RegExp(String.raw`the repair is pnpm install --frozen-lockfile --ignore-scripts --prod in \S+, which fleet:deploy runs once`));
   assert.deepEqual(asked.map((command) => (isRead(command) ? "read" : "other")), ["read"], "only the read reached the plane");
 });
 

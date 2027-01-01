@@ -83,9 +83,9 @@
     inventory_source: "{{ playbook_dir }}/inventory.yml"
     inventory_destination: /etc/a11ign/inventory.yml
     # THE LOADER ON THE OPERATOR'S MACHINE, which is not the control plane's (#4341). This play runs FROM the operator's machine (the bootstrap marker above), whose Node
-    # strips no types (22.22.1 on the engineer host), so the drift script that imports a `.ts` runs under the `tsx` the core's checkout holds: `packages/control/ansible`
-    # sits three levels under the core's root, the same reach `roles/worker/tasks/bespoke.yml` makes for `chdir`. `/opt/a11y-tsx` is the CONTROL PLANE's and is not here.
-    operator_tsx: "{{ playbook_dir }}/../../../node_modules/tsx/dist/esm/index.mjs"
+    # strips no types (22.22.1 on the engineer host), so the drift script that imports a `.ts` runs under the `tsx` this checkout holds as a development dependency, one level
+    # above `ansible/`. `/opt/a11y-tsx` is the CONTROL PLANE's and is not here.
+    operator_tsx: "{{ playbook_dir }}/../node_modules/tsx/dist/esm/index.mjs"
     drift_script: >-
       import { readFileSync } from "node:fs";
       import { inventoryDrift } from "{{ playbook_dir }}/../src/control-plane-fleet.ts";
