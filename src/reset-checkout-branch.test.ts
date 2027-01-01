@@ -35,7 +35,7 @@ function rendered(root: string, values: Record<string, string>): string {
   writeFileSync(join(root, "render.yml"), stringify([{ hosts: "localhost", connection: "local", gather_facts: false, vars: worker?.vars ?? {},
     tasks: [{ "ansible.builtin.copy": { content: shell, dest: out, mode: "0600" } }] }]));
   const run = spawnSync("ansible-playbook", ["-i", "localhost,", join(root, "render.yml"), ...Object.entries(values).flatMap(([name, value]) => ["-e", `${name}=${value}`])],
-    { cwd: root, encoding: "utf8", env: ENV });
+    { cwd: root, encoding: "utf8", env: { ...ENV, ANSIBLE_LOCAL_TEMP: join(root, "local"), ANSIBLE_REMOTE_TEMP: join(root, "remote") } });
   assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
   return readFileSync(out, "utf8");
 }
