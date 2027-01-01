@@ -33,6 +33,9 @@
     fleet_stop_show: [systemctl, show, -p, ActiveState, -p, SubState, -p, Description, -p, ExecMainStartTimestamp, -p, InvocationID]
     # `isInProgress` of `src/fleet-play-unit.ts`.
     fleet_stop_busy_states: [activating, deactivating, reloading]
+    # What `show` answered before the stop and after it, as properties. Read only by the tasks that follow each.
+    fleet_stop_was: "{{ dict(fleet_stop_before.stdout_lines | map('split', '=', 1)) }}"
+    fleet_stop_now: "{{ dict(fleet_stop_after.stdout_lines | map('split', '=', 1)) }}"
 
   tasks:
     - name: One exact unit of a fleet play must be named
@@ -54,35 +57,29 @@
       failed_when: false
 
     - name: Refuse to stop what is not in progress, and say what it is instead
-      vars:
-        state: "{{ dict(fleet_stop_before.stdout_lines | map('split', '=', 1)) }}"
       ansible.builtin.assert:
         that: >-
-          state.ActiveState | default('') in fleet_stop_busy_states or state.SubState | default('') == 'running'
+          fleet_stop_was.ActiveState | default('') in fleet_stop_busy_states or fleet_stop_was.SubState | default('') == 'running'
         fail_msg: >-
-          {{ unit }} is ActiveState={{ state.ActiveState | default('unread') }} (SubState={{ state.SubState | default('unread') }}), not in progress,
+          {{ unit }} is ActiveState={{ fleet_stop_was.ActiveState | default('unread') }} (SubState={{ fleet_stop_was.SubState | default('unread') }}), not in progress,
           so there is nothing to stop. Nothing was stopped.
 
     # BEFORE the stop: afterwards the unit is gone, and which run was cut off is what the operator wants to know.
     - name: The last lines of the run about to be stopped
-      vars:
-        state: "{{ dict(fleet_stop_before.stdout_lines | map('split', '=', 1)) }}"
       ansible.builtin.command:
         argv: >-
           {{ ['journalctl']
-             + (['_SYSTEMD_INVOCATION_ID=' ~ state.InvocationID] if state.InvocationID | default('') is match('[0-9a-f]{32}$') else ['-u', unit])
+             + (['_SYSTEMD_INVOCATION_ID=' ~ fleet_stop_was.InvocationID] if fleet_stop_was.InvocationID | default('') is match('[0-9a-f]{32}$') else ['-u', unit])
              + ['-n', '20', '--no-pager', '-o', 'cat'] }}
       register: fleet_stop_journal
       changed_when: false
       failed_when: false
 
     - name: What is about to be stopped
-      vars:
-        state: "{{ dict(fleet_stop_before.stdout_lines | map('split', '=', 1)) }}"
       ansible.builtin.debug:
         msg: >-
-          {{ [unit ~ ' (' ~ state.Description | default('no description') ~ ')',
-              'running since ' ~ state.ExecMainStartTimestamp | default('unknown'),
+          {{ [unit ~ ' (' ~ fleet_stop_was.Description | default('no description') ~ ')',
+              'running since ' ~ fleet_stop_was.ExecMainStartTimestamp | default('unknown'),
               'its last journal lines:'] + fleet_stop_journal.stdout_lines }}
 
     - name: "Stop it: {{ unit }}"
@@ -100,16 +97,14 @@
       failed_when: false
 
     - name: It must no longer be in progress
-      vars:
-        state: "{{ dict(fleet_stop_after.stdout_lines | map('split', '=', 1)) }}"
       ansible.builtin.assert:
         that:
-          - state.ActiveState | default('') != ''
-          - state.ActiveState not in fleet_stop_busy_states
-          - state.SubState | default('') != 'running'
+          - fleet_stop_now.ActiveState | default('') != ''
+          - fleet_stop_now.ActiveState not in fleet_stop_busy_states
+          - fleet_stop_now.SubState | default('') != 'running'
         fail_msg: >-
-          {{ unit }} is ActiveState={{ state.ActiveState | default('unread') }} (SubState={{ state.SubState | default('unread') }}) after
+          {{ unit }} is ActiveState={{ fleet_stop_now.ActiveState | default('unread') }} (SubState={{ fleet_stop_now.SubState | default('unread') }}) after
           `systemctl stop`. Do not assume it stopped: check `journalctl -u {{ unit }}` on the control plane.
         success_msg: >-
-          {{ unit }} stopped (ActiveState={{ state.ActiveState | default('unread') }}). A box may have been left mid-reboot: run the same fleet command
+          {{ unit }} stopped (ActiveState={{ fleet_stop_now.ActiveState | default('unread') }}). A box may have been left mid-reboot: run the same fleet command
           again.
