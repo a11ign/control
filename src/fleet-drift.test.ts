@@ -651,6 +651,19 @@ test("A11-1255: this host's inventory is the one read when it has one", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("A11-1255: a run that names no box reads this host's inventory, and asks the control plane only when it has none", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-unnamed-"));
+  try {
+    const inventory = join(dir, "inventory.yml");
+    writeFileSync(inventory, "all:\n  children:\n    a11y_workers:\n      hosts:\n        a11y-worker-9:\n          ansible_host: 192.0.2.9\n");
+    const readFleet = () => ({ workers: INVENTORIED, refusal: null });
+    withNamedWorkers("", () => {
+      assert.deepEqual(workersToRead({ inventory, readFleet }), [{ name: boxName(9), url: "http://192.0.2.9:8765" }]);
+      assert.deepEqual(workersToRead({ inventory: NO_LOCAL_INVENTORY, readFleet }).map(({ url }) => url), INVENTORIED.map(({ url }) => url));
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("A11-1255: an inventory that cannot be read leaves the named boxes as they are, and says that once with the reason", () => {
   const { workers, warned } = readNamed({ refusal: "the control plane could not be reached (timeout)" });
   assert.deepEqual(workers.map(({ name }) => name), ["192.0.2.2:8765", "192.0.2.3:8765", "192.0.2.4:8765"]);
