@@ -273,6 +273,12 @@ def passes():
     return {'passes': {'running': running, 'waiting': len(at_work) - running}}
 
 
+def another_disk():
+    """The home's disk is told only where it is another one than the root's."""
+    try: return os.stat(HOME).st_dev != os.stat(ROOT).st_dev
+    except OSError: return False
+
+
 def read_or_nothing(part):
     """A part that cannot be read is left out, so that it is missing and never 0, and the others still go."""
     try: return part()
@@ -284,9 +290,7 @@ def figures():
     for part in (processors, load, memory, heat, passes): answer.update(read_or_nothing(part))
     pressure = {resource: found for resource in ('cpu', 'memory', 'io') if (found := read_or_nothing(lambda: waited(resource)))}
     if pressure: answer['pressure_seconds'] = pressure
-    places = {'root': ROOT}
-    # The home's disk is told only where it is another one than the root's.
-    if read_or_nothing(lambda: {'other': os.stat(HOME).st_dev != os.stat(ROOT).st_dev}).get('other'): places['home'] = HOME
+    places = {'root': ROOT, 'home': HOME} if another_disk() else {'root': ROOT}
     disks = {name: found for name, path in places.items() if (found := read_or_nothing(lambda: disk(path)))}
     if disks: answer['disk_bytes'] = disks
     print(json.dumps(answer))

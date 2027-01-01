@@ -15,7 +15,7 @@ ansible-playbook -i <the compute server's inventory> ansible/compute-server.yml 
 ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/compute-figures-schedule.yml      # on the agents host
 ```
 
-The second refuses while `~/.atomaut/fleet-cli` does not yet hold the program. `-e compute_figures_timer=absent` takes the timer away.
+The second refuses while `~/.atomaut/fleet-cli` does not yet hold the program, or while the server does not answer with its figures. `-e compute_figures_timer=absent` takes the timer away.
 
 ```bash
 cd ~/.atomaut/fleet-cli && node src/compute-figures/push.ts --print   # what would be sent now; sends and writes nothing
@@ -27,4 +27,4 @@ cat ~/.local/state/a11ign/compute-figures.json                        # the last
 Both are rules the monitoring already has.
 
 - **A host sends no numbers.** No figure of `compute-server` for 10 minutes. The server, the way to it, or the sender is down.
-- **A unit keeps failing**, naming `a11ign-compute-figures.service`. A disk of the compute server is over 80% full (the journal says `error=compute-disk-full`), or the store refuses the figures. The rule waits for an hour without a success, so it comes up to an hour after the disk passes 80%. A fetch that fails repeats the last answer's disk verdict, so a missed answer does not hide a full disk.
+- **A unit keeps failing**, naming `a11ign-compute-figures.service`. A disk of the compute server is over 80% full (the journal says `error=compute-disk-full`), or the store refuses the figures. The rule waits for an hour without a success, so it comes up to an hour after the disk passes 80%. A fetch that fails, or an answer that leaves a disk out, repeats that disk's last verdict, so a missed answer does not hide a full disk.

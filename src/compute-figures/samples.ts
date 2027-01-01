@@ -6,7 +6,8 @@ import type { Sample } from "../fleet-figures/figures.ts";
 
 const HOST = "compute-server";
 const CPU_MODES = ["user", "nice", "system", "idle", "io_wait"];
-const SENSORS = ["k10temp", "coretemp"];
+/** The gate's names of a processor's sensor, and the name the other hosts' collector gives the heat it reads. */
+const SENSORS = { k10temp: "k10temp Tctl", coretemp: "coretemp Package id 0" };
 /** The gate's names of the two disks, and the mount each is. */
 const MOUNTS = { root: "/", home: "/home" };
 
@@ -52,7 +53,7 @@ export function samplesOf(answer: unknown): Sample[] {
     ...sample("host_memory_total_bytes", object(told.memory_bytes).total),
     ...sample("host_memory_available_bytes", object(told.memory_bytes).available),
     ...diskSamples(told),
-    ...SENSORS.flatMap((component) => sample("host_temperature_celsius", object(told.temperature_celsius)[component], { component })),
+    ...Object.entries(SENSORS).flatMap(([sensor, component]) => sample("host_temperature_celsius", object(told.temperature_celsius)[sensor], { component })),
     ...["running", "waiting"].flatMap((state) => sample("a11y_compute_passes", object(told.passes)[state], { state })),
   ];
 }

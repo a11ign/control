@@ -57,8 +57,12 @@ test("each figure has the name and labels the other hosts' have, and the host is
     "host_logical_cpus{} 2", ...cpu, "host_load1{} 1.5", "host_load5{} 2.5", "host_load15{} 3.5",
     "host_pressure_seconds_total{resource=cpu,kind=some} 3", "host_pressure_seconds_total{resource=cpu,kind=full} 0", "host_pressure_seconds_total{resource=io,kind=some} 1",
     "host_memory_total_bytes{} 1000", "host_memory_available_bytes{} 400", ...diskOf("/", 75), ...diskOf("/home", 10),
-    "host_temperature_celsius{component=k10temp} 55.5", "a11y_compute_passes{state=running} 2", "a11y_compute_passes{state=waiting} 0",
+    "host_temperature_celsius{component=k10temp Tctl} 55.5", "a11y_compute_passes{state=running} 2", "a11y_compute_passes{state=waiting} 0",
   ]);
+});
+
+test("an Intel processor's heat has the collector's name for it too", () => {
+  assert.deepEqual(samplesOf({ temperature_celsius: { coretemp: 40 } }).map((s) => s.labels.component), ["coretemp Package id 0"]);
 });
 
 test("nothing but finite numbers of known fields is sent on, and no text of the answer becomes a label", () => {
@@ -72,19 +76,24 @@ test("an answer is posted and recorded, and the run ends 0 at 80% and 1 above it
   run.answers(prints(answer(80)));
   assert.equal(await push(run.deps), 0, run.said.join());
   assert.equal(run.posted.length, 1);
-  assert.deepEqual(run.record(), { attemptedAt: "2027-01-01T12:00:00.000Z", failures: [], sent: "2027-01-01T12:00:00.000Z", diskFull: false });
+  assert.deepEqual(run.record(), { attemptedAt: "2027-01-01T12:00:00.000Z", failures: [], sent: "2027-01-01T12:00:00.000Z", full: { "/": false } });
   run.answers(prints(answer(81)));
   assert.equal(await push(run.deps), 1);
   assert.equal(run.posted.length, 2);
-  assert.equal(run.record().diskFull, true);
-  assert.deepEqual(run.said, ["compute-figures: error=compute-disk-full used=81.0%"]);
+  assert.deepEqual(run.record().full, { "/": true });
+  assert.deepEqual(run.said, ["compute-figures: error=compute-disk-full mount=/ used=81.0%"]);
   run.close();
 });
 
-test("the fullest of the disks decides", async () => {
+test("one full disk is enough, and an answer that leaves it out does not clear it", async () => {
   const run = await setup();
   run.answers(prints({ disk_bytes: { root: disk(10), home: disk(90) } }));
   assert.equal(await push(run.deps), 1);
+  run.answers(prints({ disk_bytes: { root: disk(10) } }));
+  assert.equal(await push(run.deps), 1);
+  assert.equal(run.said.at(-1), "compute-figures: error=compute-disk-full mount=/home at the last answer");
+  run.answers(prints({ disk_bytes: { root: disk(10), home: disk(20) } }));
+  assert.equal(await push(run.deps), 0);
   run.close();
 });
 
@@ -109,7 +118,7 @@ test("a fetch that fails sends nothing, names no address, and repeats the last d
     await push(deps);
     await fails(1);
     await fails(1);
-    assert.equal(run.said.at(-1), "compute-figures: error=compute-disk-full at the last answer");
+    assert.equal(run.said.at(-1), "compute-figures: error=compute-disk-full mount=/ at the last answer");
     assert.equal(run.record().sent, "2027-01-01T12:00:00.000Z", "the last accepted send is kept");
     run.answers(prints(answer(80)));
     await push(deps);

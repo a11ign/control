@@ -1,7 +1,13 @@
 /** WHAT IS SHIPPED BESIDE THE SENDER (A11-1261): the page's queries, and the units and the play that run it. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse, stringify } from "yaml";
+import { skip } from "../checkout-follow/fleet-jobs-install-play.fixture.ts";
 import { samplesOf } from "./samples.ts";
 
 const ROOT = new URL("../../", import.meta.url);
@@ -47,6 +53,26 @@ test("the disk has a red line at 80, and a figure that is missing is a gap and n
   for (const panel of panels) assert.equal(panel.fieldConfig.defaults.noValue, "No figures received", panel.title);
   for (const panel of lines) assert.equal(panel.fieldConfig.defaults.custom.spanNulls, false, panel.title);
   assert.doesNotMatch(panels.map((p) => p.targets[0]!.expr).join(), /or vector\(0\)|default 0/);
+});
+
+test("the play asks the server once before it installs the timer, and fails where no figures come", { skip }, () => {
+  const [play] = parse(read("ansible/compute-figures-schedule.yml"));
+  const block = play.tasks.find((each: { name: string }) => each.name === "Install the timer").block as { name: string }[];
+  const names = block.map((each) => each.name);
+  const asks = "Ask the compute server for its figures, sending nothing";
+  assert.ok(names.indexOf(asks) >= 0 && names.indexOf(asks) < names.indexOf("Install the unit files"));
+  const home = mkdtempSync(join(tmpdir(), "compute-schedule-"));
+  mkdirSync(join(home, ".local/bin"), { recursive: true });
+  symlinkSync(process.execPath, join(home, ".local/bin/node"));
+  const vars = { compute_figures_home: home, compute_figures_program: fileURLToPath(new URL("src/compute-figures/push.ts", ROOT)) };
+  writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars, tasks: [block[names.indexOf(asks)]] }]));
+  const played = (does: string) => {
+    writeFileSync(join(home, ".local/bin/foresay-server"), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    return spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...process.env, HOME: home, ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } }).status;
+  };
+  assert.equal(played('[ "$1" = figures ] && echo "{}"'), 0);
+  assert.notEqual(played("echo 'foresay-gate: say one of' >&2; exit 1"), 0);
+  rmSync(home, { recursive: true, force: true });
 });
 
 test("the timer runs the sender every 30 seconds to within 5, and the play can put it there and take it away", () => {

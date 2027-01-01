@@ -73,19 +73,29 @@ async function send(url: string, samples: Sample[], at: number, timeoutMs: numbe
   } catch { return "sending the figures: no answer"; }
 }
 
-/** The fullest disk's used ratio, or null where the answer told of no disk. */
-function fullest(samples: Sample[]): number | null {
-  const ratios = samples.filter((s) => s.name === "host_filesystem_used_ratio").map((s) => s.value);
-  return ratios.length ? Math.max(...ratios) : null;
+/** The used ratio of each mount the answer told of. */
+function usedRatios(samples: Sample[]): Record<string, number> {
+  return Object.fromEntries(samples.filter((s) => s.name === "host_filesystem_used_ratio").map((s) => [s.labels.mountpoint!, s.value]));
 }
 
-type Record_ = { sent: string | null; diskFull: boolean };
+/** `full` holds the verdict of each mount at the last answer that told of it. */
+type LastRun = { sent: string | null; full: Record<string, boolean> };
 
-function lastRecord(path: string): Record_ {
+function lastRun(path: string): LastRun {
   try {
-    const { sent, diskFull } = JSON.parse(readFileSync(path, "utf8")) as Partial<Record_>;
-    return { sent: sent ?? null, diskFull: diskFull === true };
-  } catch { return { sent: null, diskFull: false }; }
+    const { sent, full } = JSON.parse(readFileSync(path, "utf8")) as Partial<LastRun>;
+    return { sent: sent ?? null, full: full ?? {} };
+  } catch { return { sent: null, full: {} }; }
+}
+
+/** The disks that are full now, each said with how full where this answer told of it. A mount it left out keeps its last verdict. */
+function diskVerdicts(last: LastRun["full"], ratios: Record<string, number>): { full: LastRun["full"]; said: string[] } {
+  const full = { ...last, ...Object.fromEntries(Object.entries(ratios).map(([mount, ratio]) => [mount, ratio > DISK_FULL_RATIO])) };
+  const said = Object.keys(full).filter((mount) => full[mount]).map((mount) => {
+    const ratio = ratios[mount];
+    return `mount=${mount} ${ratio === undefined ? "at the last answer" : `used=${(ratio * 100).toFixed(1)}%`}`;
+  });
+  return { full, said };
 }
 
 /** One run. Returns the exit code. */
@@ -97,18 +107,17 @@ export async function push(deps: PushDeps): Promise<number> {
     return 0;
   }
   const at = now();
-  const last = lastRecord(recordPath);
+  const last = lastRun(recordPath);
   const { samples, failure } = await read(deps);
   const refused = samples.length ? await send(metrics, samples, at, sendTimeoutMs) : null;
-  const ratio = fullest(samples);
-  const diskFull = ratio === null ? last.diskFull : ratio > DISK_FULL_RATIO;
+  const disks = diskVerdicts(last.full, usedRatios(samples));
   const failures = [failure, refused].filter((f): f is string => f !== null);
   const sent = samples.length && !refused ? new Date(at).toISOString() : last.sent;
   mkdirSync(dirname(recordPath), { recursive: true });
-  writeJsonAtomic(recordPath, { attemptedAt: new Date(at).toISOString(), failures, sent, diskFull });
+  writeJsonAtomic(recordPath, { attemptedAt: new Date(at).toISOString(), failures, sent, full: disks.full });
   if (failures.length) log(`compute-figures: ${failures.join("; ")}`);
-  if (diskFull) log(`compute-figures: error=compute-disk-full ${ratio === null ? "at the last answer" : `used=${(ratio * 100).toFixed(1)}%`}`);
-  return refused || diskFull ? 1 : 0;
+  for (const full of disks.said) log(`compute-figures: error=compute-disk-full ${full}`);
+  return refused || disks.said.length ? 1 : 0;
 }
 
 /** `--print`: what would be sent, and nothing sent or written. */

@@ -5,7 +5,7 @@
 #     ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/compute-figures-schedule.yml -e compute_figures_timer=absent   # take it away again
 #
 # Run it ON the agents host, as the user who owns `~/.atomaut/fleet-cli`, once that checkout holds `src/compute-figures/`, and after `compute-server.yml` has given the
-# server a gate that answers `figures`. The timer fires every 30 seconds; `src/compute-figures/push.ts` records its last run in `~/.local/state/a11ign/compute-figures.json`.
+# server a gate that answers `figures`: the play asks it once and installs nothing where it does not. The timer fires every 30 seconds; `src/compute-figures/push.ts` records its last run in `~/.local/state/a11ign/compute-figures.json`.
 - name: The timer that sends the compute server's figures, on the agents host (A11-1261)
   hosts: localhost
   connection: local
@@ -37,6 +37,13 @@
           ansible.builtin.assert:
             that: compute_figures_program_found.stat.exists
             fail_msg: "{{ compute_figures_program }} does not exist: the checkout is not on `main` yet (fleet-cli-agents-install.yml moves it). Nothing was installed."
+
+        # A gate without `figures`, a missing key or command: the timer would run and send nothing, and a server never heard from raises no alert.
+        - name: Ask the compute server for its figures, sending nothing
+          ansible.builtin.command:
+            argv: ["{{ compute_figures_home }}/.local/bin/node", "{{ compute_figures_program }}", --print]
+          changed_when: false
+          check_mode: false
 
         - name: The user's unit folder exists
           ansible.builtin.file:
