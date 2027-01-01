@@ -241,6 +241,20 @@
       ansible.builtin.git: {repo: "https://github.com/a11ign/announcement-emulator.git", dest: /home/foresay/repo, version: main, update: false}
       become_user: foresay
 
+    # Before the command that starts a pass, which asks for it (A11-1266).
+    - name: The command that brings back and pins the image of a copy
+      ansible.builtin.template: {src: compute/files/foresay-copy-image.sh.j2, dest: /usr/local/sbin/foresay-copy-image, owner: root, group: root, mode: "0755"}
+
+    # One program that takes no argument, and no new right on the cluster: foresay cannot see or import an image itself.
+    - name: foresay may ask for that command as root
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/foresay-copy-image
+        owner: root
+        group: root
+        mode: "0440"
+        content: "foresay ALL=(root) NOPASSWD: /usr/local/sbin/foresay-copy-image\n"
+        validate: /usr/sbin/visudo -cf %s
+
     - name: The command that starts a pass
       ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
 
@@ -296,10 +310,49 @@
       register: images
       changed_when: false
 
+    # With the host's network: on 1 January 2027 `apt-get update` inside podman's own network did not reach Ubuntu's archive, while the server did. Why was not looked into.
     - name: The image of a copy, from Foresay's own file
-      ansible.builtin.shell: "set -o pipefail; podman build -q -t {{ copy_image }} /home/foresay/repo/middleware/agreement/copy-image && podman save {{ copy_image }} | /usr/local/bin/k3s ctr images import -"
+      ansible.builtin.shell: "set -o pipefail; podman build --network host -q -t {{ copy_image }} /home/foresay/repo/middleware/agreement/copy-image && podman save {{ copy_image }} | /usr/local/bin/k3s ctr images import -"
       args: {executable: /bin/bash}
       when: copy_image not in images.stdout_lines
+
+    # podman's store is what a lost image is brought back from.
+    - name: Whether podman's store holds the image that K3s has
+      ansible.builtin.command: podman image exists {{ copy_image }}
+      register: held
+      changed_when: false
+      failed_when: held.rc not in [0, 1]
+      when: copy_image in images.stdout_lines
+
+    # Filled from K3s and not built again, which would change the image under passes that are compared. containerd's archive can name the image by its tag alone, so what was loaded is named again.
+    - name: podman's store gets the image that only K3s has
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        loaded=$(/usr/local/bin/k3s ctr images export - {{ copy_image }} | podman load -q | sed -n 's/^Loaded image[^:]*: //p') &&
+        podman tag "$loaded" {{ copy_image }}
+      args: {executable: /bin/bash}
+      when: held.rc | default(0) == 1
+
+    # The kubelet removes no pinned image, however full the disk is.
+    - name: The image of a copy is pinned
+      ansible.builtin.command: /usr/local/sbin/foresay-copy-image
+      register: pin
+      changed_when: pin.stdout != ""
+
+    - name: Read the images back, as the kubelet sees them
+      ansible.builtin.command: /usr/local/bin/k3s crictl images -o json
+      register: kubelet_images
+      changed_when: false
+
+    - name: The kubelet has the image of a copy, pinned
+      ansible.builtin.assert:
+        that: (kubelet_images.stdout | from_json).images | selectattr('repoTags') | selectattr('repoTags', 'contains', copy_image) | selectattr('pinned', 'defined') | selectattr('pinned') | list | length > 0
+        fail_msg: "{{ copy_image }} is not there as a pinned image: the kubelet may remove it from a full disk."
+
+    - name: foresay may ask for the image before a pass
+      ansible.builtin.command: sudo -n /usr/local/sbin/foresay-copy-image
+      become_user: foresay
+      changed_when: false
 
     # Read back as foresay: that it may start a job here, and reaches neither another namespace nor the cluster's keys.
     - name: What foresay may do in the cluster
