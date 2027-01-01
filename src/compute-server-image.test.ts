@@ -69,6 +69,7 @@ test("a pin that reads back late is waited for, for 10 seconds and no longer", {
 
 for (const [what, held, reason] of [
   ["podman has no image", [], /it is gone from K3s, and podman's store does not hold it/],
+  ["podman cannot read its store", ["in-podman", "broken-store"], /it is gone from K3s, and podman's store cannot be read \(database is corrupt\)/],
   ["podman cannot save it", ["in-podman", "cannot-save"], /it is gone from K3s, and could not be brought back \(layer is damaged\)/],
   ["K3s does not import it", ["in-podman", "cannot-import"], /it is gone from K3s, and could not be brought back \(no space left\)/],
   ["the label is refused", ["in-k3s", "cannot-label"], /it could not be pinned \(label refused\)/],

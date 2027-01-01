@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 const TEMPLATE = resolve(import.meta.dirname, "../ansible/compute/files/foresay-copy-image.sh.j2");
 
 /** What the stand-ins hold or do, each a file of the folder: where the image is, whether it is pinned, and what fails. */
-export type Held = "in-k3s" | "pinned" | "in-podman" | "cannot-save" | "cannot-list" | "cannot-import" | "cannot-label" | "label-lost";
+export type Held = "in-k3s" | "pinned" | "in-podman" | "cannot-save" | "cannot-list" | "broken-store" | "cannot-import" | "cannot-label" | "label-lost";
 
 export function writeStandIn(home: string, name: string, does: string) {
   writeFileSync(join(home, "bin", name), `#!/bin/sh\necho "${name} $*" >> "${home}/asked"\n${does}\n`, { mode: 0o755 });
@@ -44,7 +44,9 @@ esac`);
   writeStandIn(home, "podman", `cd "${home}"
 case "$*" in
   "build "*) touch in-podman ;;
-  "image exists ${image}") [ -e in-podman ] ;;
+  "image exists ${image}")
+    [ ! -e broken-store ] || { echo "database is corrupt" >&2; exit 125; }
+    [ -e in-podman ] ;;
   "save ${image}")
     [ -e in-podman ] || { echo "image not known" >&2; exit 125; }
     echo the-image

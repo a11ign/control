@@ -42,9 +42,13 @@ function onAServer({ held = [] }: Server, look: (server: { home: string; run: ()
     writeFileSync(join(home, "image.sh.j2"), programTemplate(home));
     // Nobody but root gives a file to root, so the play's owners are left out.
     const moved = JSON.stringify(play.tasks.filter(({ name }) => STEPS.includes(name)).map((task) => ({ ...task, become_user: undefined })), (key, value: unknown) => (key === "owner" || key === "group" ? undefined : value))
-      .replaceAll(REPOSITORY, join(home, "origin")).replaceAll("/home/foresay/repo", join(home, "repo")).replaceAll("/usr/local/bin/k3s", join(home, "bin/k3s")).replaceAll("/var/lib/systemd/linger", join(home, "linger"))
-      .replaceAll("compute/files/foresay-copy-image.sh.j2", join(home, "image.sh.j2")).replaceAll("/usr/local/sbin/foresay-copy-image", join(home, "foresay-copy-image")).replaceAll("/etc/sudoers.d/foresay-copy-image", join(home, "sudoers"));
-    const tasks = JSON.parse(moved) as Task[];
+;
+    // Each path of the server, and where the test's own stands for it.
+    const places = [
+      [REPOSITORY, "origin"], ["/home/foresay/repo", "repo"], ["/usr/local/bin/k3s", "bin/k3s"], ["/var/lib/systemd/linger", "linger"],
+      ["compute/files/foresay-copy-image.sh.j2", "image.sh.j2"], ["/usr/local/sbin/foresay-copy-image", "foresay-copy-image"], ["/etc/sudoers.d/foresay-copy-image", "sudoers"],
+    ] as const;
+    const tasks = JSON.parse(places.reduce((text, [real, ours]) => text.replaceAll(real, join(home, ours)), moved)) as Task[];
     assert.equal(tasks.length, STEPS.length);
     writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars: { copy_image: IMAGE }, environment: { PATH: `${join(home, "bin")}:${process.env["PATH"]}` }, tasks }], { version: "1.1" }));
     look({ home, run: () => {
