@@ -39,7 +39,7 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
   git("repo", "fetch", "-q", join(home, "origin"), fork);
   const standIn = (name: string, does: string) => writeFileSync(join(home, "bin", name), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
   standIn("systemd-run", 'echo "$@" >> "$HOME/units"\nwhile [ "$1" != -- ]; do case $1 in --setenv=*) export "${1#--setenv=}";; esac; shift; done\nshift\nexec "$@"');
-  standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; echo "$COPY_LIMIT_MIB MiB a copy"; ls "$DEV_LOOP_HOME/cache/earlier-probes"; mkdir -p "$DEV_LOOP_HOME/projects" "$DEV_LOOP_HOME/readings" "$1"; echo start > "$DEV_LOOP_HOME/cache/earlier-probes/$(basename "$1")"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
+  standIn("foresay-loop", 'printf "[%s] " "$@"; echo; cat "$FORESAY_REPO/version"; echo "$COPY_LIMIT_MIB MiB a copy"; echo "page clock $AE_PAGE_CLOCK"; ls "$DEV_LOOP_HOME/cache/earlier-probes"; mkdir -p "$DEV_LOOP_HOME/projects" "$DEV_LOOP_HOME/readings" "$1"; echo start > "$DEV_LOOP_HOME/cache/earlier-probes/$(basename "$1")"; echo found > "$1/result"; [ ! -f "$HOME/fails" ]');
   standIn("systemctl", 'echo "$@" >> "$HOME/looks"\n[ -f "$HOME/at-work" ] || exit 3\n[ "$(wc -l < "$HOME/looks")" -lt 3 ] && exit\nrm "$HOME/at-work"\necho 0 > "$HOME/runs/$(cat "$HOME/ends")/ended"');
   const ask = (asked: string) => {
     const { status, stdout, stderr } = spawnSync("python3", [GATE], { env: { ...sandboxGitEnv(), HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}`, SSH_ORIGINAL_COMMAND: asked, FORESAY_GATE_LOOK_EVERY: "0.01" } });
@@ -50,7 +50,7 @@ const onAServer = (look: (server: Server) => void) => inAFolder((home) => {
 
 test("a pass is run at its commit, asked after, and its result fetched", () => onAServer(({ home, ask, branch }) => {
   assert.deepEqual(JSON.parse(ask(`submit one ${branch} --full "a named reason"`).said), { pass: "one", state: "done", exit: 0 });
-  assert.equal(ask("log one").said, `[${home}/${OUT}/one] [--full] [a named reason] [--pass] [one] [--primary-only] [--record] [--wait] [14400] \nbranch\n3072 MiB a copy\n`);
+  assert.equal(ask("log one").said, `[${home}/${OUT}/one] [--full] [a named reason] [--pass] [one] [--primary-only] [--record] [--wait] [14400] \nbranch\n3072 MiB a copy\npage clock 1\n`);
   assert.match(readFileSync(join(home, "units"), "utf8"), /--unit=foresay-pass-one /);
   const unpacked = join(home, "unpacked");
   mkdirSync(unpacked);
@@ -71,7 +71,7 @@ test("a pass of some pages is read beside an earlier one, and one that fails say
 test("each pass has a home of its own, shares the walk starts, and leaves its readings and not its builds", () => onAServer(({ home, ask, main }) => {
   ask(`submit one ${main} --full why`);
   ask(`submit two ${main} --full why`);
-  assert.match(ask("log two").said, /MiB a copy\none\n$/);
+  assert.match(ask("log two").said, /page clock 1\none\n$/);
   for (const name of ["one", "two"]) assert.deepEqual(readdirSync(join(home, `${OUT}/../../dev-loop-${name}`)), ["readings"]);
   assert.deepEqual(readdirSync(join(home, `${OUT}/../cache/earlier-probes`)), ["one", "two"]);
 }));

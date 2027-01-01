@@ -48,7 +48,8 @@ def submit(name, commit, *asked):
     try: os.makedirs(folder)
     except FileExistsError: refuse(f'there is a pass {name} already')
     git('worktree', 'add', '-q', '--detach', os.path.join(folder, 'repo'), commit)
-    subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit=foresay-pass-{name}', f'--setenv=FORESAY_REPO={folder}/repo', f'--setenv=DEV_LOOP_HOME={LOOP}-{name}', f'--setenv=COPY_LIMIT_MIB={COPY_LIMIT_MIB}', '--',
+    # AE_PAGE_CLOCK: a page's own clock is held, so what it says does not hang on how busy this server is. A commit from before A11-1201 does not know it.
+    subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit=foresay-pass-{name}', f'--setenv=FORESAY_REPO={folder}/repo', f'--setenv=DEV_LOOP_HOME={LOOP}-{name}', f'--setenv=COPY_LIMIT_MIB={COPY_LIMIT_MIB}', '--setenv=AE_PAGE_CLOCK=1', '--',
                     sys.executable, os.path.abspath(__file__), 'read', name, os.path.join(OUT, name), *asked, '--pass', name, '--primary-only', '--record', '--wait', WAIT], check=True, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
     print(json.dumps(state(name)))
 
