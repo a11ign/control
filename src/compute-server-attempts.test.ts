@@ -43,7 +43,7 @@ function ask(server: Server) {
     const tasks = play.tasks.filter(({ name }: { name: string }) => ["What foresay may do in the cluster", "The server takes a copy of Foresay, and refuses every job that asks for more"].includes(name));
     assert.equal(tasks.length, 2);
     writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars: { kubectl: `${process.execPath} ${join(home, "kubectl.mjs")}`, as_foresay: play.vars["as_foresay"] }, tasks }], { version: "1.1" }));
-    const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
+    const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...process.env, ANSIBLE_HOME: join(home, ".ansible"), ANSIBLE_REMOTE_TEMP: join(home, ".ansible/tmp"), ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
     const asked = existsSync(join(home, "asked")) ? readFileSync(join(home, "asked"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { words: string[]; job: object }) : [];
     const words = existsSync(join(home, "words")) ? readFileSync(join(home, "words"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]) : [];
     return { passed: ran.status === 0, asked, words, said: ran.stdout + ran.stderr };
