@@ -1,0 +1,15 @@
+[Unit]
+# SENDS THE COMPUTE SERVER'S FIGURES TO THE MONITORING -- A11-1261. A USER unit of the agents host: the monitoring address is a loopback tunnel on this host, and
+# the key the server's gate answers to is this user's. It asks `foresay-server figures` and ends by itself. Installed by `compute-figures-schedule.yml`.
+# It ends 1 while the server's disk is over 80% full, and the alert for a unit that keeps failing names this description.
+Description=a11ign: send the compute server's figures (fails while its disk is over 80%% full)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.atomaut/fleet-cli
+# A unit gets no login shell's PATH. `node` is in ~/.local/bin.
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# V8's compile cache goes under the home, not /tmp (#2458).
+Environment=NODE_COMPILE_CACHE=%h/.cache/node-compile-cache
+TimeoutStartSec=1min
+ExecStart=%h/.local/bin/node %h/.atomaut/fleet-cli/src/compute-figures/push.ts

@@ -7,6 +7,7 @@
     fetch <name>        a .tar.gz of what the pass found
     recording <name> <page> [<browser version>] [--large]
                         a .tar.gz of one page's recording and records, of a finished pass; over 256 MiB only with --large
+    figures             this server's processor, memory, disk and heat, and how many passes run and wait: numbers only, and nothing changes (A11-1261)
 
 The commit is one of a branch of Foresay's own repository. GitHub hands out a commit of anybody's fork by its number alone, so the number is looked for in the branches."""
 import gzip, inspect, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, time, urllib.parse
@@ -204,8 +205,99 @@ def send(root, folder, page, files, large):
         for parts in files: tar.add(os.path.join(root, *parts), arcname='/'.join((folder, *parts)), recursive=False)
 
 
+# Where the server's figures are read. The tests move them; sshd takes no such variable from a caller.
+PROC, SYS, ROOT = (os.environ.get(f'FORESAY_GATE_{name}', at) for name, at in (('PROC', '/proc'), ('SYS', '/sys'), ('ROOT', '/')))
+# The first columns of a processor's line in /proc/stat, in their order.
+CPU_MODES = ('user', 'nice', 'system', 'idle', 'io_wait')
+SENSORS = ('k10temp', 'coretemp')      # the drivers of a processor's own heat, of AMD and of Intel
+
+
+def text_of(*parts):
+    with open(os.path.join(*parts), encoding='utf-8') as f: return f.read()
+
+
+def processors():
+    ticks = os.sysconf('SC_CLK_TCK')
+    seconds = {}
+    for line in text_of(PROC, 'stat').splitlines():
+        name, *spent = line.split()
+        if re.fullmatch(r'cpu\d+', name): seconds[name[3:]] = {mode: int(value) / ticks for mode, value in zip(CPU_MODES, spent, strict=False)}
+    if not seconds: raise ValueError('no processor')
+    return {'logical_cpus': len(seconds), 'cpu_seconds': seconds}
+
+
+def load():
+    one, five, fifteen = text_of(PROC, 'loadavg').split()[:3]
+    return {'load': {'1': float(one), '5': float(five), '15': float(fifteen)}}
+
+
+def waited(resource):
+    """Seconds that some work, and all of it, waited for the resource since the start. The kernel counts microseconds."""
+    lines = (line.split() for line in text_of(PROC, 'pressure', resource).splitlines())
+    return {kind: int(dict(each.split('=') for each in rest)['total']) / 1e6 for kind, *rest in lines if kind in ('some', 'full')}
+
+
+def memory():
+    kib = {name: int(rest.split()[0]) for name, rest in (line.split(':', 1) for line in text_of(PROC, 'meminfo').splitlines())}
+    return {'memory_bytes': {'total': kib['MemTotal'] * 1024, 'available': kib['MemAvailable'] * 1024}}
+
+
+def disk(path):
+    at = os.statvfs(path)
+    if not at.f_blocks: raise ValueError('no disk')
+    return {'total': at.f_blocks * at.f_frsize, 'used': (at.f_blocks - at.f_bfree) * at.f_frsize, 'available': at.f_bavail * at.f_frsize}
+
+
+def heat():
+    hwmon = os.path.join(SYS, 'class/hwmon')
+    for each in sorted(os.listdir(hwmon)):
+        sensor = text_of(hwmon, each, 'name').strip()
+        if sensor in SENSORS: return {'temperature_celsius': {sensor: int(text_of(hwmon, each, 'temp1_input')) / 1000}}
+    return {}
+
+
+def passes():
+    """How many passes run and how many wait for their turn. A pass whose unit is gone without an end is neither."""
+    try: names = os.listdir(RUNS)
+    except FileNotFoundError: names = []
+    open_ones = [name for name in names if NAME.fullmatch(name) and os.path.isdir(os.path.join(RUNS, name)) and not os.path.exists(os.path.join(RUNS, name, 'ended'))]
+    at_work = []
+    if open_ones:
+        asked = subprocess.run(['systemctl', '--user', 'is-active', *(f'foresay-pass-{name}' for name in open_ones)], capture_output=True, text=True, timeout=5,
+                               check=False, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
+        states = asked.stdout.split()
+        if len(states) != len(open_ones): return {}
+        at_work = [name for name, state_of_unit in zip(open_ones, states) if state_of_unit == 'active']
+    # foresay-loop makes a pass's out folder only once it has its turn.
+    running = sum(any(os.path.isdir(os.path.join(OUT, folder)) for folder in (f'{name}.unfinished', name)) for name in at_work)
+    return {'passes': {'running': running, 'waiting': len(at_work) - running}}
+
+
+def another_disk():
+    """The home's disk is told only where it is another one than the root's."""
+    try: return os.stat(HOME).st_dev != os.stat(ROOT).st_dev
+    except OSError: return False
+
+
+def read_or_nothing(part):
+    """A part that cannot be read is left out, so that it is missing and never 0, and the others still go."""
+    try: return part()
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError): return {}
+
+
+def figures():
+    answer = {}
+    for part in (processors, load, memory, heat, passes): answer.update(read_or_nothing(part))
+    pressure = {resource: found for resource in ('cpu', 'memory', 'io') if (found := read_or_nothing(lambda: waited(resource)))}
+    if pressure: answer['pressure_seconds'] = pressure
+    places = {'root': ROOT, 'home': HOME} if another_disk() else {'root': ROOT}
+    disks = {name: found for name, path in places.items() if (found := read_or_nothing(lambda: disk(path)))}
+    if disks: answer['disk_bytes'] = disks
+    print(json.dumps(answer))
+
+
 def main(words):
-    asks = {'submit': submit, 'status': status, 'log': log, 'fetch': fetch, 'recording': recording}
+    asks = {'submit': submit, 'status': status, 'log': log, 'fetch': fetch, 'recording': recording, 'figures': figures}
     if not words or words[0] not in asks: refuse(f'say one of {", ".join(asks)}')
     ask = asks[words[0]]
     try: inspect.signature(ask).bind(*words[1:])

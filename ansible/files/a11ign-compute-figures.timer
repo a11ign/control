@@ -1,0 +1,11 @@
+[Unit]
+# A11-1261: every 30 seconds, so that the newest figure is under a minute old. A run that is still going is not started a second time.
+Description=a11ign: send the compute server's figures every 30 seconds
+
+[Timer]
+OnCalendar=*-*-* *:*:00,30
+AccuracySec=5s
+Unit=a11ign-compute-figures.service
+
+[Install]
+WantedBy=timers.target
