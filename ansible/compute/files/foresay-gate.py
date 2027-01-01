@@ -5,9 +5,11 @@
     status [<name>]
     log <name>
     fetch <name>        a .tar.gz of what the pass found
+    recording <name> <page> [<browser version>] [--large]
+                        a .tar.gz of one page's recording and records, of a finished pass; over 256 MiB only with --large
 
 The commit is one of a branch of Foresay's own repository. GitHub hands out a commit of anybody's fork by its number alone, so the number is looked for in the branches."""
-import inspect, json, os, re, shlex, shutil, subprocess, sys, time
+import gzip, inspect, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, time, urllib.parse
 
 HOME = os.environ['HOME']
 RUNS, LOOP = os.path.join(HOME, 'runs'), os.path.join(HOME, '.local/share/a11ign/dev-loop')
@@ -16,6 +18,11 @@ BUILT = ('bundle', 'pack', 'mirror', 'projects', 'cache', 'batches')      # what
 NAME, COMMIT, PAGES = re.compile(r'[a-z0-9][a-z0-9-]{0,39}'), re.compile(r'[0-9a-f]{40}'), re.compile(r'\d{5}(,\d{5})*|worst:\d{1,3}')
 WAIT = '14400'      # seconds a pass waits for the one before it
 COPY_LIMIT_MIB = '3072'      # what the kernel holds each copy to here: the largest page came to 2374 of the usual 2304, and 24 copies at this limit fit in the server's memory
+PAGE, VERSION = re.compile(r'[0-9]{5}'), re.compile(r'[0-9]+(\.[0-9]+){3}')
+# What `recording` sends without --large. A whole pass is 12 GB over 129 pages in two browser versions, so one page in both is about 95 MiB.
+RECORDING_LIMIT = 256 * 1024 * 1024
+# What of a batch `recording` sends. The archive is these names and no other, so that a saved page that lies beside them never leaves.
+OF_A_BATCH = re.compile(r'recording-.*\.jsonl\.gz|records-.*\.json|report\.json|run\.json')
 LOOK_EVERY = float(os.environ.get('FORESAY_GATE_LOOK_EVERY', 10))      # seconds between two looks at the pass another waits for
 
 
@@ -102,8 +109,103 @@ def fetch(name):
     os.execvp('tar', ['tar', '-czf', '-', '-C', OUT, *found])
 
 
+def readings_of(name):
+    """The folder of a pass's recordings: in the home of its own, or in the shared one, where the passes of before each had theirs are."""
+    for home in (f'{LOOP}-{name}', LOOP):
+        below = ('readings', f'pass-{name}')
+        folder = os.path.join(home, *below)
+        # Not a link, nor under one: what `kept` allows is measured from this folder, so it has to be the pass's own.
+        if os.path.realpath(folder) == os.path.join(os.path.realpath(home), *below) and kept(folder, 'recordings.json'): return folder
+    refuse(f'the pass {name} kept no recordings')
+
+
+def kept(root, *parts):
+    """The path of a file of a pass's readings, or None where there is none or a link leads to it: a pass runs the code of a branch, which can make a link to anything."""
+    path = os.path.join(root, *parts)
+    if os.path.realpath(path) != os.path.join(os.path.realpath(root), *parts): return None
+    return path if os.path.isfile(path) else None
+
+
+def names_in(folder):
+    try: return sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError): return []
+
+
+def specs_of(suite):
+    yield from suite.get('specs', [])
+    for child in suite.get('suites', []): yield from specs_of(child)
+
+
+def holds(report, page, hosts):
+    """Whether a batch's report says that a worker of it walked the page: the rule of Foresay's own `pages_of_workers` (replay_pass.py). None where there is no report to read."""
+    if report is None: return None
+    try:
+        with open(report, encoding='utf-8') as f: suite = json.load(f)
+        for spec in specs_of(suite):
+            address = urllib.parse.urlsplit(spec.get('title', '').removeprefix('keyboard walk of '))
+            if address.hostname in hosts and address.port == int(page) and any(test.get('results') for test in spec.get('tests', [])): return True
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError): return None
+    return False
+
+
+def batches_with(root, versions, page, hosts):
+    """[(version, batch, its files to send)] of the batches that hold the page. One whose report cannot be read is named on stderr."""
+    found = []
+    for version in versions:
+        for batch in names_in(os.path.join(root, version, 'batches')):
+            parts = (version, 'batches', batch)
+            held = holds(kept(root, *parts, 'report.json'), page, hosts)
+            if held is None: print(f'foresay-gate: left out {version}/{batch}, which has no report to say what pages it holds', file=sys.stderr)
+            if held: found.append((version, batch, [each for each in names_in(os.path.join(root, *parts)) if OF_A_BATCH.fullmatch(each) and kept(root, *parts, each)]))
+    return found
+
+
+def bind_of(root, name):
+    """The address the saved pages of a pass were served at."""
+    try:
+        with open(os.path.join(root, 'recordings.json'), encoding='utf-8') as f: return json.load(f).get('bind')
+    except (OSError, ValueError, AttributeError): refuse(f'the recordings.json of the pass {name} cannot be read')
+
+
+def versions_of(root, name, asked):
+    """The browser versions to send: the one asked for, or every one the pass read."""
+    read = [each for each in names_in(root) if VERSION.fullmatch(each)]
+    if not asked: return read
+    if asked[0] not in read: refuse(f'the pass {name} has no reading of browser {asked[0]}')
+    return list(asked)
+
+
+def recording(name, page, *rest):
+    large = rest[-1:] == ('--large',)
+    asked = rest[:-1] if large else rest
+    if state(of_pass(name))['state'] == 'under way': refuse(f'the pass {name} is under way')
+    if not PAGE.fullmatch(page): refuse(f'{page!r} is no page: five digits')
+    if len(asked) > 1 or (asked and not VERSION.fullmatch(asked[0])): refuse('say recording <name> <page> [<browser version>] [--large]')
+    root = readings_of(name)
+    batches = batches_with(root, versions_of(root, name, asked), page, {bind_of(root, name), 'capture-host'} - {None})
+    if not any(each.startswith('recording-') for _, _, files in batches for each in files): refuse(f'the recordings of the pass {name} hold no page {page}' + (f' of browser {asked[0]}' if asked else ''))
+    files = [(each,) for each in ('recordings.json', 'sweep-plans.json') if kept(root, each)]
+    files += [(version, 'batches', batch, each) for version, batch, of_batch in batches for each in of_batch]
+    send(root, f'recording-{name}-{page}', page, files, large)
+
+
+def send(root, folder, page, files, large):
+    """The archive on stdout, its size said first. Its only.txt is the gate's own: compare_replays.py takes a folder whose every page is asked for as a whole pass and refuses it without one."""
+    only = f'{page}\n'.encode()
+    size = len(only) + sum(os.stat(os.path.join(root, *parts)).st_size for parts in files)
+    said = f'{folder}: {size / 1024 / 1024:.1f} MiB before it is packed'
+    if size > RECORDING_LIMIT and not large: refuse(f'{said}, over the limit of {RECORDING_LIMIT // 1024 // 1024} MiB: add --large')
+    print(f'foresay-gate: {said}', file=sys.stderr, flush=True)
+    # Level 1: most of the bytes are packed already.
+    with gzip.GzipFile(fileobj=sys.stdout.buffer, mode='wb', compresslevel=1) as packed, tarfile.open(fileobj=packed, mode='w|') as tar:
+        entry = tarfile.TarInfo(f'{folder}/only.txt')
+        entry.size, entry.mtime = len(only), int(time.time())
+        tar.addfile(entry, io.BytesIO(only))
+        for parts in files: tar.add(os.path.join(root, *parts), arcname='/'.join((folder, *parts)), recursive=False)
+
+
 def main(words):
-    asks = {'submit': submit, 'status': status, 'log': log, 'fetch': fetch}
+    asks = {'submit': submit, 'status': status, 'log': log, 'fetch': fetch, 'recording': recording}
     if not words or words[0] not in asks: refuse(f'say one of {", ".join(asks)}')
     ask = asks[words[0]]
     try: inspect.signature(ask).bind(*words[1:])

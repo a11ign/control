@@ -88,6 +88,8 @@ A multi-round SAME-BUILD sequence (every round must land on one worker build, e.
 
 **The agents host's `fleet` CLI** (`~/.local/bin/fleet`, over `~/.atomaut/fleet-cli`, a link to the version folder of control in use) is installed by `ansible/fleet-cli-agents-install.yml` (A11-734), not by hand. It updates itself (A11-839, A11-1068): every 5 minutes `a11ign-fleet-cli-follow.timer` runs that play when `main` is ahead of it, while jobs run too, since a command keeps the version it started with ([`docs/control-copies.md`](docs/control-copies.md)). The job service's copy moves the same way, on the control machine, every 5 minutes: its service stops sending captures, keeps the ones under way and resumes the same jobs on the new version (a service from before A11-1068 is moved only when no job is queued or running). A copy of control that is more than 24 h behind `main`, here or on the control machine, is in `boxAlerts` of `fleet status --json`. To move this one sooner: `ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/fleet-cli-agents-install.yml`.
 
+**The agents host's `foresay-server` command** (`~/.local/bin/foresay-server`, what a worker asks the compute server with) is `ansible/compute/files/foresay-server.sh`, installed by `ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/foresay-server-install.yml` on that host (A11-1228); no timer follows `main`, so run it again after a change to the script merges.
+
 **Long lab work runs through Ansible, not through a shell.** Training, dataset builds, abstention sweeps and
 real-page captures are named jobs, dispatched with fixed argv and supervised by systemd:
 
