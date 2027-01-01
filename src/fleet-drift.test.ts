@@ -6,12 +6,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { bookedReading, readFleetDrift, driftRecordOf, driftExitCode, DRIFT_EXIT, driftLines, youngDriftLines, driftingBoxes, parseDriftRecord, parseFreezeRun, previousRecordOf, readPreviousRecord, writeDriftRecord,
-  FLEET_DRIFT_PATH } from "./fleet-drift.ts";
+  FLEET_DRIFT_PATH, ledgerDirRefusal, workersToRead } from "./fleet-drift.ts";
 import { FREEZE_DAY_PATH } from "./fleet-leases/freeze-day.ts";
 import type { FreezeDay } from "./fleet-leases/freeze-day.ts";
 import type { DriftRecord, FreezeRun } from "./fleet-drift.ts";
@@ -108,7 +108,7 @@ test("an unreachable box is unread, not a difference: it is named, and the rest 
 test("nothing answering is exit 4, not 3 and not 0: no box was compared; and 4 is not 1, which Node returns for a script it cannot load", async () => {
   const record = await recordOf([silent(2), silent(3)]);
   assert.equal(driftExitCode(record), 4);
-  assert.deepEqual(DRIFT_EXIT, { ON_MANIFEST: 0, DIFFERS: 3, NOTHING_ANSWERED: 4 });
+  assert.deepEqual(DRIFT_EXIT, { ON_MANIFEST: 0, REFUSED: 2, DIFFERS: 3, NOTHING_ANSWERED: 4 });
   const unit = readFileSync(new URL("../ansible/files/a11y-fleet-drift.service", import.meta.url), "utf8");
   assert.match(unit, /^SuccessExitStatus=4$/m, "the hourly unit excuses a fleet asleep, and only that");
   assert.doesNotMatch(unit, /^SuccessExitStatus=.*\b[123]\b/m, "neither a difference (3) nor Node's own failure (1) is excused");
@@ -509,17 +509,27 @@ test("A11-835: an hour with an unreadable manifest does not restart the age of k
   assert.equal(driftExitCode(after, { minAgeMs: OFF_BUILD_OVERDUE_MS }), 3);
 });
 
+/** A named run looks its boxes up in the inventory: `ssh` fails at once and the control host is a documentation address, so no test reaches a machine. */
+function withoutControlPlane(dir: string): Record<string, string> {
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ssh"), "#!/bin/sh\nexit 255\n");
+  chmodSync(join(bin, "ssh"), 0o755);
+  return { PATH: `${bin}${delimiter}${process.env.PATH}`, A11Y_CONTROL_HOST: "192.0.2.1" };
+}
+
 test("A11-835: the program itself: a new difference passes with --record and fails without it", async () => {
   const expected = await readExpectedFleet();
   const dir = mkdtempSync(join(tmpdir(), "fleet-drift-main-"));
   try {
+    const standIns = withoutControlPlane(dir);
     // One worker that nothing listens for, and a previous record that says it differs: carried, and as old as that record.
     const run = (flags: string[], hoursAgo: number) => {
       const checkedAt = new Date(Date.now() - hoursAgo * HOUR).toISOString();
       writeDriftRecord(join(dir, FLEET_DRIFT_PATH), { ...recordWith(null), checkedAt, expected,
         differences: [{ box: "127.0.0.1:9", field: "Edge", has: "1", wants: "2", carried: false, since: checkedAt }] });
       return spawnSync(process.execPath, [new URL("./fleet-drift.ts", import.meta.url).pathname, ...flags],
-        { cwd: dir, encoding: "utf8", env: { ...process.env, A11Y_WORKERS: "http://127.0.0.1:9", A11Y_FLEET_LEASES_DIR: dir } });
+        { cwd: dir, encoding: "utf8", env: { ...process.env, ...standIns, A11Y_WORKERS: "http://127.0.0.1:9", A11Y_FLEET_LEASES_DIR: dir } });
     };
     const young = run(["--record"], 1);
     assert.equal(young.status, 4, `${young.stdout}${young.stderr}`);
@@ -535,4 +545,132 @@ test("A11-951: the record names every box it set out to read, a silent one inclu
   assert.deepEqual(record.asked, [boxName(2), boxName(3)]);
   assert.deepEqual(parseDriftRecord(JSON.stringify(record))?.asked, record.asked);
   t.done();
+});
+
+// --- A11-1255: a record only where the lease can be kept, and a named box's parked mark ------------------------------------------------------
+
+const AS_ROOT = process.getuid?.() === 0;
+
+test("A11-1255: the ledger's directory must be a directory this user can write, and asking creates nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-ledger-"));
+  try {
+    assert.equal(ledgerDirRefusal(dir), null);
+    assert.match(ledgerDirRefusal(join(dir, "absent")) ?? "", /ENOENT/);
+    assert.equal(existsSync(join(dir, "absent")), false);
+    writeFileSync(join(dir, "file"), "", { mode: 0o755 });
+    assert.equal(ledgerDirRefusal(join(dir, "file")), "it is not a directory");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A11-1255: a directory this user cannot write is refused", { skip: AS_ROOT ? "root can write any directory" : false }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-ledger-"));
+  try {
+    chmodSync(dir, 0o555);
+    assert.match(ledgerDirRefusal(dir) ?? "", /EACCES/);
+  } finally {
+    chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("A11-1255: the program with --record and no ledger directory asks no box, writes no record and exits 2; without --record it still reads", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-unkept-"));
+  try {
+    const ledger = join(dir, "no-ledger");
+    const record = join(dir, FLEET_DRIFT_PATH);
+    const standIns = withoutControlPlane(dir);
+    const run = (flags: string[]) => spawnSync(process.execPath, [new URL("./fleet-drift.ts", import.meta.url).pathname, ...flags],
+      { cwd: dir, encoding: "utf8", env: { ...process.env, ...standIns, A11Y_WORKERS: "http://127.0.0.1:9", A11Y_FLEET_LEASES_DIR: ledger } });
+
+    const refused = run(["--record"]);
+    assert.equal(refused.status, 2, `${refused.stdout}${refused.stderr}`);
+    assert.equal(refused.stdout, "", "a reading prints its lines; none was taken");
+    assert.match(refused.stderr, /--record refused: the lease ledger cannot be kept in .*no-ledger \(ENOENT.*control plane.*without --record.*a11y-fleet-drift\.service/);
+    assert.equal(existsSync(record), false);
+    assert.equal(existsSync(ledger), false);
+
+    writeDriftRecord(record, recordWith(null));
+    const before = readFileSync(record, "utf8");
+    assert.equal(run(["--record"]).status, 2);
+    assert.equal(readFileSync(record, "utf8"), before);
+
+    const read = run([]);
+    assert.match(read.stdout, /no box answered: nothing was compared/, read.stderr);
+    assert.notEqual(read.status, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const PARKED = { since: "2026-10-01", reason: "no wake" };
+const INVENTORIED = [{ name: boxName(2), url: "http://192.0.2.2:8765" }, { name: boxName(3), url: "http://192.0.2.3:8765", parked: PARKED }];
+const NAMED = "http://192.0.2.2:8765,http://192.0.2.3:8765/,http://192.0.2.4:8765";
+const NO_LOCAL_INVENTORY = join(tmpdir(), "a11-1255-no-such-inventory.yml");
+
+function withNamedWorkers<T>(named: string, body: () => T): T {
+  const before = process.env.A11Y_WORKERS;
+  process.env.A11Y_WORKERS = named;
+  try {
+    return body();
+  } finally {
+    if (before === undefined) delete process.env.A11Y_WORKERS;
+    else process.env.A11Y_WORKERS = before;
+  }
+}
+
+function readNamed({ inventory = NO_LOCAL_INVENTORY, refusal = null }: { inventory?: string; refusal?: string | null } = {}) {
+  const warned: string[] = [];
+  const workers = withNamedWorkers(NAMED, () => workersToRead({ inventory, warn: (line) => warned.push(line),
+    readFleet: () => (refusal === null ? { workers: INVENTORIED, refusal } : { workers: [], refusal }) }));
+  return { workers, warned };
+}
+
+test("A11-1255: a named box takes its inventory name and parked mark, and an address the inventory does not list is kept as named", () => {
+  const { workers, warned } = readNamed();
+  assert.deepEqual(workers, [
+    { name: boxName(2), url: "http://192.0.2.2:8765" },
+    { name: boxName(3), url: "http://192.0.2.3:8765", parked: PARKED },
+    { name: "192.0.2.4:8765", url: "http://192.0.2.4:8765" },
+  ]);
+  assert.deepEqual(warned, []);
+});
+
+test("A11-1255: a named parked box is not probed and is in `parked`", async () => {
+  const probed: string[] = [];
+  const { record } = await bookedReading({ workers: readNamed().workers, ledger: null, previous: previousRecordOf(null), freeze: null, now: NOW,
+    deps: { expected: () => EXPECTED, probe: async (worker) => { probed.push(worker.name); return { ...worker, reachable: false, error: "x" }; } } });
+  assert.deepEqual(probed, [boxName(2), "192.0.2.4:8765"]);
+  assert.deepEqual(record.parked, [boxName(3)]);
+});
+
+test("A11-1255: this host's inventory is the one read when it has one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-inventory-"));
+  try {
+    const inventory = join(dir, "inventory.yml");
+    writeFileSync(inventory, "all:\n  children:\n    a11y_workers:\n      hosts:\n        a11y-worker-9:\n          ansible_host: 192.0.2.4\n");
+    const { workers } = readNamed({ inventory });
+    assert.deepEqual(workers.map(({ name }) => name), ["192.0.2.2:8765", "192.0.2.3:8765", "a11y-worker-9"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A11-1255: a run that names no box reads this host's inventory, and asks the control plane only when it has none", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-drift-unnamed-"));
+  try {
+    const inventory = join(dir, "inventory.yml");
+    writeFileSync(inventory, "all:\n  children:\n    a11y_workers:\n      hosts:\n        a11y-worker-9:\n          ansible_host: 192.0.2.9\n");
+    const readFleet = () => ({ workers: INVENTORIED, refusal: null });
+    withNamedWorkers("", () => {
+      assert.deepEqual(workersToRead({ inventory, readFleet }), [{ name: boxName(9), url: "http://192.0.2.9:8765" }]);
+      assert.deepEqual(workersToRead({ inventory: NO_LOCAL_INVENTORY, readFleet }).map(({ url }) => url), INVENTORIED.map(({ url }) => url));
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("A11-1255: an inventory that cannot be read leaves the named boxes as they are, and says that once with the reason", () => {
+  const { workers, warned } = readNamed({ refusal: "the control plane could not be reached (timeout)" });
+  assert.deepEqual(workers.map(({ name }) => name), ["192.0.2.2:8765", "192.0.2.3:8765", "192.0.2.4:8765"]);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0]!, /parked marks of the named boxes could not be checked.*could not be reached \(timeout\)/);
+  const thrown: string[] = [];
+  const kept = withNamedWorkers(NAMED, () => workersToRead({ inventory: NO_LOCAL_INVENTORY, warn: (line) => thrown.push(line), readFleet: () => { throw new Error("no key"); } }));
+  assert.equal(kept.length, 3);
+  assert.match(thrown.join(), /no key/);
 });

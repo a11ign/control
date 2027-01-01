@@ -14,6 +14,20 @@ import { EITHERS_FAULT, HANDED_ON_FAULT, PAGE_FAULT } from "../src/fleet-jobs/pa
  */
 const AHEAD_OF_PIN: readonly string[] = [];
 
+/**
+ * The worker's codes that are the box's on purpose (A11-1255). Control treats a code it does not know as the box's, so a new one would do that with nobody
+ * told: the change that moves the pin names each new code here or in `page-faults.ts`.
+ */
+const BOX_FAULTS: readonly string[] = [
+  "SCREEN_READER_MUTE", "SCREEN_READER_START_FAILED",
+  "OWN_NVDA_NOT_INSTALLED", "OWN_NVDA_SOCKET_CLOSED", "OWN_NVDA_NO_GESTURE", "OWN_NVDA_NO_SCRIPT_DONE", "OWN_NVDA_FROZEN", "OWN_NVDA_EVENTS_LOST",
+  "OWN_NVDA_BUILD_OUTDATED", "OWN_NVDA_FOCUS_MODE", "OWN_NVDA_NO_DOCUMENT",
+  "READ_ONLY_BLANK", "READ_THROUGH_UIA", "PAGE_UNREACHABLE", "WRONG_PAGE", "HARD_TIMEOUT", "LOW_MEMORY", "BROWSER_STATE_NOT_CLEARED", "BROWSER_LOST",
+  "EDGE_FROZEN",
+  "AUTH_REFUSED_REMOTE_WORKER", "AUTH_LOGIN_FAILED", "AUTH_CREDENTIAL_MISSING", "AUTH_LITERAL_SECRET", "AUTH_SESSION_LOST", "AUTH_CHALLENGE_DETECTED",
+  "AUTH_STATE_EXPIRED",
+];
+
 const written: Record<string, string> = { ...PAGE_FAULT, ...EITHERS_FAULT, ...HANDED_ON_FAULT };
 const workers: Record<string, string> = FAULT;
 
@@ -29,4 +43,13 @@ test("a code ahead of the pin is written in page-faults.ts and is not in the ins
     assert.equal(workers[name], undefined, `the installed worker has ${name}: take it off AHEAD_OF_PIN`);
     assert.ok(!Object.values(workers).includes(written[name]!), `the installed worker has ${written[name]} under another name`);
   }
+});
+
+test("every code the installed worker has is classified once: in page-faults.ts, or here as the box's", () => {
+  const classes = [...Object.keys(PAGE_FAULT), ...Object.keys(EITHERS_FAULT), ...Object.keys(HANDED_ON_FAULT), ...BOX_FAULTS];
+  for (const name of Object.keys(workers)) {
+    assert.equal(classes.filter((classed) => classed === name).length, 1,
+      `the worker's ${name} (${workers[name]}) must be in exactly one place: classify it in src/fleet-jobs/page-faults.ts, or in BOX_FAULTS here as the box's`);
+  }
+  for (const name of BOX_FAULTS) assert.ok(name in workers, `${name} is not a code of the installed worker: take it off BOX_FAULTS`);
 });

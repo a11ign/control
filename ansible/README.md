@@ -157,7 +157,7 @@ An excused difference stays in `runs/fleet-drift.json`, marked `trial: "<owner>"
 `fleet:patch` stay strict: captures still stop on a trial box.
 
 **When the drift unit fails.** With `--record`: on drift at least 2 h old (each difference carries `since`), on a manifest it cannot read, and on a lost previous record. The 2 h are there because a trial deploy
-writes its records after its last box. `pnpm run fleet:drift` by hand exits 3 at once.
+writes its records after its last box. `pnpm run fleet:drift` by hand exits 3 at once. `--record` also fails the unit, with exit 2 and no box asked, when the lease ledger's directory is missing or cannot be written (A11-1255): run it here, not on another host.
 
 **The freeze's day, and when its unit fails (A11-835).** A firing works on the working boxes not yet frozen today, and with none left it touches nothing. It waits up to 45 minutes for leases, freezes the boxes that
 are up, then wakes the silent ones and freezes those; auto-off powers them down again. What it could not freeze is left to the next firing. `runs/fleet-freeze-day.json` holds the day: `frozen`, `putBack`, the boxes still

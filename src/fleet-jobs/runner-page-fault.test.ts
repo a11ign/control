@@ -129,7 +129,7 @@ test("a case job's group goes on on its box after a page fault in it", async () 
 });
 
 /** The faults that may be the page's or the box's (A11-1071). */
-const EITHERS = ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into", "page-never-answered"];
+const EITHERS = ["focus-walk-deadline", "page-not-calmed", "browse-mode-not-proven", "page-typed-into", "page-never-answered", "page-never-drew", "page-not-read"];
 const either = (fault = "focus-walk-deadline"): CaptureResult => ({ status: 500, json: { error: fault, fault } });
 
 test("three pages with a fault that may be the page's leave the only box in the job, and the page after them is captured", async () => {
