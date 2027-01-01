@@ -77,11 +77,12 @@ def all_names():
 
 
 def object_in(path):
-    """The JSON object of a file; an empty one where there is none to read."""
+    """The JSON object of a file; an empty one where there is no such file, None where it is there and cannot be read: what it would keep is then not known."""
     try:
         with open(path, encoding='utf-8') as f: said = json.load(f)
-    except (OSError, ValueError): return {}
-    return said if isinstance(said, dict) else {}
+    except (FileNotFoundError, NotADirectoryError): return {}
+    except (OSError, ValueError): return None
+    return said if isinstance(said, dict) else None
 
 
 def told(out):
@@ -108,7 +109,7 @@ def full_since(name):
     """When the pass's figure was made, where it is a full pass: one that read the whole set."""
     out = os.path.join(OUT, name)
     said = told(out)
-    if any(said.get(each) for each in ('only', 'replay', 'scoreOnly')): return None
+    if said is None or any(said.get(each) for each in ('only', 'replay', 'scoreOnly')): return None
     return time_of(os.path.join(out, 'dev-figure.json'))
 
 
@@ -168,6 +169,16 @@ def ended_at(name, now):
     return touched(name) if touched(name) < now - UNFINISHED_AGE else None
 
 
+def readings_named_by_processes():
+    """The readings that a running command is given to read: a score or a replay of another pass's, which its pass.json says only once it has ended."""
+    return {os.path.realpath(value) for words in command_lines() for word, value in zip(words, words[1:]) if word in ('--readings', '--recordings', '--score-only')}
+
+
+def unreadable_of(name):
+    """The pass.json files of a pass that are there and cannot be read."""
+    return [os.path.join(out, 'pass.json') for out in outs_of(name) if told(out) is None]
+
+
 def mark_of(name):
     """The first line of the pass's `keep`, from whichever of its folders has one; None where none has."""
     for folder in (run_of(name), f'{LOOP}-{name}', *outs_of(name), *readings_of(name)):
@@ -197,6 +208,7 @@ def kept_passes(names, now, short):
             under_way.add(name)
             if before := written_before(name): keep(before, f'named with --before by {name}')
         if name in under_way: keep(name, 'under way or waiting')
+        if unreadable_of(name): keep(name, 'its pass.json cannot be read')
         if touched(name) > now - (age := age_kept(name, short)): keep(name, f'of the last {age // HOUR} hours')
     full = sorted((name for name in names if full_since(name)), key=full_since, reverse=True)
     for name in full[:FULL_KEPT]: keep(name, f'one of the newest {FULL_KEPT} full passes')
@@ -207,10 +219,21 @@ def scratch_of(name):
     return [folder for out in outs_of(name) for pattern in SCRATCH for folder in sorted(glob.glob(os.path.join(glob.escape(out), pattern))) if own(folder)]
 
 
+def last_full():
+    """(the readings of the last full pass, the file that cannot be read where they are not known)."""
+    path = os.path.join(SHARE, 'dev-loop-last-full.json')
+    named = object_in(path)
+    if named is None: return None, [path]
+    out = named.get('out')
+    if not isinstance(out, str): return None, []
+    said = told(out)
+    if said is None: return None, [os.path.join(out, 'pass.json')]
+    return said.get('readings'), []
+
+
 def pointed_at():
     """The readings this server names as the ones to go on from, whatever the age of their pass: those of the last full pass, and recordings/current of the shared home."""
-    last = object_in(os.path.join(SHARE, 'dev-loop-last-full.json')).get('out')
-    named = [os.path.join(LOOP, 'recordings', 'current'), told(last).get('readings') if isinstance(last, str) else None]
+    named = [os.path.join(LOOP, 'recordings', 'current'), last_full()[0]]
     return {os.path.realpath(each) for each in named if isinstance(each, str)}
 
 
@@ -236,15 +259,25 @@ def old_unfinished(names, untouchable, now):
 
 def readings_read(name):
     """The readings that the out folders of a pass say they read."""
-    return {os.path.realpath(readings) for out in outs_of(name) if isinstance(readings := told(out).get('readings'), str)}
+    return {os.path.realpath(readings) for out in outs_of(name) if isinstance(readings := (told(out) or {}).get('readings'), str)}
+
+
+def unread(broken, needed_by):
+    """What is said of the files that cannot be read: `broken` {pass: files}, `needed_by` those that leave it unknown which readings are needed."""
+    def relative(path): return os.path.relpath(path, HOME)
+    left = [f'foresay-tidy: {relative(path)} cannot be read: its pass keeps its raw readings' for paths in broken.values() for path in paths]
+    return left + [f'foresay-tidy: {relative(path)} cannot be read, so which readings are needed is not known: no readings are removed until it is mended or removed' for path in needed_by]
 
 
 def choose(now, short=False):
-    """(why readings are kept, [(kind, pass, folder) to remove]). The kinds are those of `KINDS`."""
+    """(why readings are kept, [(kind, pass, folder) to remove], what to say of files that cannot be read). The kinds are those of `KINDS`."""
     names = all_names()
     kept, under_way, marked = kept_passes(names, now, short)
     # A replay or a scoring reads another pass's readings: those stay with it. Scratch stays only where a pass under way reads it.
-    needed = pointed_at().union(*map(readings_read, kept))
+    needed = pointed_at().union(readings_named_by_processes(), *map(readings_read, kept))
+    broken = {name: paths for name in names if (paths := unreadable_of(name))}
+    # Where a pass under way or marked `keep`, or the last full pass, cannot say what it reads, no readings go at all: any of them may be the ones.
+    needed_by = [*last_full()[1], *(path for name, paths in broken.items() if name in under_way | marked for path in paths)]
     read_now = set().union(*(readings_read(name) for name in under_way | named_by_processes()))
     read_now.update(*(readings_read(before) for name in under_way if (before := written_before(name))))
     gone = []
@@ -255,7 +288,8 @@ def choose(now, short=False):
         if name in under_way or name in marked or (ended := ended_at(name, now)) is None or ended > now - SCRATCH_AGE: continue
         gone += [('scratch', name, folder) for folder in scratch_of(name) if folder not in replayed and not holds(folder, read_now)]
     gone += [('unfinished', name, folder) for name, folder in old_unfinished(names, under_way | marked, now) if not holds(folder, needed)]
-    return kept, gone
+    if needed_by: gone = [each for each in gone if each[0] == 'scratch']
+    return kept, gone, unread(broken, needed_by)
 
 
 def size(folder, counted):
@@ -347,7 +381,9 @@ def delete(say, short=False):
     """Removes what `choose` names, with `short` only as much of it as makes the room wanted. Returns [(kind, bytes)] of what went."""
     with locked(NAMES):      # a `submit` meanwhile either is seen here or sees the marks
         now = time.time()
-        _, gone = choose(now, short)
+        _, gone, warnings = choose(now, short)
+        if not short:
+            for line in warnings: say(line)
         if short: gone = enough_of(of_an_ended_pass(gone, now))
         unmarked = [name for name in {name for kind, name, _folder in gone if kind == 'readings'} if not mark_removed(name)]
     went, counted = [], set()
@@ -379,7 +415,8 @@ def remove(tell, make_room=False):
 
 def listing(say, each=True):
     """What `remove` would do. With `each`, every pass whose readings are kept and why, and every folder; without it the sum alone, and nothing where nothing would go. Returns how many folders would."""
-    kept, gone = choose(time.time())
+    kept, gone, warnings = choose(time.time())
+    for line in warnings: say(line)
     if not (each or gone): return 0
     counted, sizes = set(), []
     if each:

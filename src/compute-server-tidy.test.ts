@@ -168,6 +168,51 @@ test("under 60 GB the run before a pass takes the oldest readings first, until t
   assert.deepEqual(gone(before, files()), [...readingsOf("newer"), ...readingsOf("older")].sort());
 }));
 
+test("a pass whose pass.json cannot be read keeps its raw readings and is said, and counts as no full pass", () => onAServer(({ put, pass, tidy, files }) => {
+  pass("old", 100);
+  pass("empty", 100);
+  put(`${OUT}/empty/pass.json`, 100, "");      // as a pass that ends on a full disk leaves it
+  pass("not-an-object", 100);
+  put(`${OUT}/not-an-object/pass.json`, 100, "[1]");
+  for (const [name, hours] of [["full-1", 500], ["full-2", 400], ["full-3", 300], ["torn", 200]] as const) pass(name, hours, { full: true });
+  put(`${OUT}/torn/pass.json`, 200, '{"readings": ');
+  const before = files();
+  const ran = tidy("remove");
+  assert.equal(ran.status, 0, ran.refused);
+  assert.match(ran.said, /dev-loop\/out\/empty\/pass\.json cannot be read: its pass keeps its raw readings\n/);
+  assert.deepEqual(gone(before, files()), [...ofPass("old"), ...["empty", "not-an-object", "torn", "full-1", "full-2", "full-3"].map(scratchOf)].sort());
+  assert.match(tidy("list").said, /keeps the readings of torn: its pass\.json cannot be read\n/);
+}));
+
+test("where it cannot be told which readings are needed, none go, and the scratch still does", () => {
+  const unknowns: Record<string, (server: Server) => string> = {
+    "a pass marked keep": ({ put, pass }) => { pass("marked", 100); put("runs/marked/keep"); put(`${OUT}/marked/pass.json`, 100, ""); return "out/marked/pass.json"; },
+    "a pass under way": ({ home, put, pass }) => { pass("waiting", 1, { ended: false }); put(`${OUT}/waiting/pass.json`, 1, ""); writeFileSync(join(home, "at-work"), "foresay-pass-waiting\n"); return "out/waiting/pass.json"; },
+    "the record of the last full pass": ({ put }) => { put(`${SHARE}/dev-loop-last-full.json`, 100, "{"); return "dev-loop-last-full.json"; },
+    "the last full pass it names": ({ home, put }) => { put("elsewhere/pass.json", 100, ""); put(`${SHARE}/dev-loop-last-full.json`, 100, JSON.stringify({ out: join(home, "elsewhere") })); return "elsewhere/pass.json"; },
+  };
+  for (const [what, make] of Object.entries(unknowns)) {
+    onAServer((server) => {
+      server.pass("old", 100);
+      const file = make(server);
+      const before = server.files();
+      const ran = server.tidy("remove");
+      assert.equal(ran.status, 0, ran.refused);
+      assert.ok(ran.said.includes(`${file} cannot be read, so which readings are needed is not known`), `${what}: ${ran.said}`);
+      assert.deepEqual(gone(before, server.files()), [scratchOf("old")], what);
+    });
+  }
+});
+
+test("readings that a running score or replay is given stay", () => onAServer(({ home, put, pass, tidy, files }) => {
+  for (const name of ["scored", "replayed", "score-only", "old"]) pass(name, 100);
+  const readings = (name: string) => join(home, own(name), `pass-${name}`);
+  for (const [process, flag, name] of [["1", "--readings", "scored"], ["2", "--recordings", "replayed"], ["3", "--score-only", "score-only"]]) put(`proc/${process}/cmdline`, 0, ["sh", "x", flag!, readings(name!), ""].join("\0"));
+  const before = files();
+  tidy("remove");
+  assert.deepEqual(gone(before, files()).filter((path) => path.includes("/readings/")), readingsOf("old"));
+}));
+
 test("the list says what it would free by kind", () => onAServer(({ home, pass, tidy }) => {
   pass("old", 100);
   writeFileSync(join(home, OUT, "old/work/large"), Buffer.alloc(60_000_000, 1));
