@@ -2,5 +2,6 @@ The control machine installs the two layers' runtime packages only (A11-1247, st
 
 Acceptance:
 ```bash
-node --test src/control-has-no-dependencies.test.ts src/playbook-paths-stay-in-the-checkout.test.ts src/reset-checkout-control-plane.test.ts
-node --test src/fleet-playbook.test.ts```
+node --test src/control-has-no-dependencies.test.ts src/playbook-paths-stay-in-the-checkout.test.ts src/reset-checkout-control-plane.test.ts scripts/runs-is-ignored.test.ts
+node --test src/fleet-playbook.test.ts
+```

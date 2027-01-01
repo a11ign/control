@@ -3,3 +3,5 @@ dist/
 *.tgz
 .DS_Store
 *.tsbuildinfo
+# What the playbooks bring back: fetched logs and records (ansible/collect-logs.yml, lab-log.yml).
+runs/
