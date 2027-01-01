@@ -5,56 +5,96 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import { skip } from "./checkout-follow/fleet-jobs-install-play.fixture.ts";
 import { sandboxGitEnv } from "./git-safe-env.ts";
-import { askedOf, programTemplate, standInImages, writeStandIn, type Held } from "./compute-server-image.fixture.ts";
 
 const ANSIBLE = resolve(import.meta.dirname, "../ansible");
 type Task = { name: string; become_user?: string } & Record<string, unknown>;
 const [play] = parse(readFileSync(join(ANSIBLE, "compute-server.yml"), "utf8")) as [{ vars: Record<string, string>; tasks: Task[] }];
 const IMAGE = play.vars["copy_image"]!;
 const STEPS = [
-  "Foresay's passes need no login", "Foresay's code", "The command that brings back and pins the image of a copy", "foresay may ask for that command as root", "Which images the server has",
-  "The image of a copy, from Foresay's own file", "Whether podman's store holds the image that K3s has", "podman's store gets the image that only K3s has", "The image of a copy is pinned",
-  "Read the images back, as the kubelet sees them", "The kubelet has the image of a copy, pinned", "foresay may ask for the image before a pass",
+  "Foresay's passes need no login", "Foresay's code", "foresay may ask which images the server has, as root", "Which images the server has", "Whether podman's store holds the image of a copy",
+  "The folder the image of a copy is built in", "The Containerfile of a copy, as it was checked", "Nothing is built from another file", "The image of a copy is built", "K3s gets the image from podman's store", "podman's store gets the image that only K3s has",
+  "Read the images, as the kubelet sees them", "The image of a copy is pinned", "Read the pin back", "The kubelet has the image of a copy, pinned", "foresay may ask for the images before a pass",
 ];
 const REPOSITORY = "https://github.com/a11ign/announcement-emulator.git";
+const RAW = "https://raw.githubusercontent.com/a11ign/announcement-emulator";
+const CONTAINERFILE = "FROM docker.io/library/ubuntu:26.04\n";
 
-/** A server as the play finds it: what `standInImages` holds and fails at. */
-type Server = { held?: Held[] };
+/** What the stand-ins hold or do, each a file of the test's folder: where the image is, whether it is pinned, and what fails. */
+type Held = "in-k3s" | "pinned" | "in-podman" | "cannot-save" | "label-lost";
+/** A server as the play finds it. `late` is how many looks at K3s still miss a pin that was set; `file` is what Foresay's main holds as the Containerfile. */
+type Server = { held?: Held[]; late?: number; file?: string };
 type Played = { passed: boolean; asked: string[]; said: string; changed: number };
 
-function onAServer({ held = [] }: Server, look: (server: { home: string; run: () => Played }) => void) {
+const writeStandIn = (home: string, name: string, does: string) => writeFileSync(join(home, "bin", name), `#!/bin/sh\necho "${name} $*" >> "${home}/asked"\n${does}\n`, { mode: 0o755 });
+
+/** `k3s` and `podman` that keep what they hold, so that a read-back sees what an import or a label did. */
+function standInImages(home: string, held: Held[]) {
+  for (const each of held) writeFileSync(join(home, each), "");
+  writeStandIn(home, "k3s", `cd "${home}"
+case "$*" in
+  "crictl images -o json")
+    pinned=false
+    if [ -e pinned ]; then
+      late=$(cat late 2>/dev/null || echo 0)
+      if [ "$late" -gt 0 ]; then echo $((late - 1)) > late; else pinned=true; fi
+    fi
+    if [ -e in-k3s ]; then printf '{"images":[{"repoTags":null},{"repoTags":["${IMAGE}"],"pinned":%s}]}\\n' "$pinned"
+    else printf '{"images":[{"repoTags":["docker.io/other:1"],"pinned":true}]}\\n'; fi ;;
+  "ctr images ls -q") [ ! -e in-k3s ] || echo "${IMAGE}" ;;
+  "ctr images import -") echo "imported $(cat)" >> asked; touch in-k3s; rm -f pinned ;;
+  "ctr images label ${IMAGE} io.cri-containerd.pinned=pinned") [ -e label-lost ] || touch pinned ;;
+  "ctr images export - ${IMAGE}") echo the-image-of-k3s ;;
+  *) exit 64 ;;
+esac`);
+  writeStandIn(home, "podman", `cd "${home}"
+case "$*" in
+  "build "*) touch in-podman ;;
+  "image exists ${IMAGE}") [ -e in-podman ] ;;
+  "save ${IMAGE}") [ ! -e cannot-save ] || exit 1; echo the-image ;;
+  "load -q") echo "loaded $(cat)" >> asked; echo "Loaded image: localhost/3:latest" ;;
+  "tag localhost/3:latest ${IMAGE}") touch in-podman ;;
+  *) exit 64 ;;
+esac`);
+}
+
+function onAServer({ held = [], late, file = CONTAINERFILE }: Server, look: (server: { home: string; run: () => Played }) => void) {
   const home = mkdtempSync(join(tmpdir(), "compute-server-provision-"));
   const git = (...words: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...words], { cwd: join(home, "origin"), encoding: "utf8", env: sandboxGitEnv() });
   try {
-    for (const folder of ["origin", "linger"]) mkdirSync(join(home, folder));
-    standInImages(home, IMAGE, held);
+    const commit = play.vars["copy_image_commit"]!;
+    for (const folder of ["bin", "origin", "linger", "downloads", `raw/${commit}/middleware/agreement/copy-image`]) mkdirSync(join(home, folder), { recursive: true });
+    writeFileSync(join(home, `raw/${commit}/middleware/agreement/copy-image/Containerfile`), file);
+    standInImages(home, held);
+    if (late !== undefined) writeFileSync(join(home, "late"), String(late));
     git("init", "-q", "-b", "main");
     writeFileSync(join(home, "origin/version"), "1");
     git("add", "."); git("commit", "-qm", "1");
     writeStandIn(home, "loginctl", `touch "${home}/linger/foresay"`);
     writeStandIn(home, "sudo", `[ "$1" != -n ] || shift\nexec "$@"`);
-    writeFileSync(join(home, "image.sh.j2"), programTemplate(home));
     // Nobody but root gives a file to root, so the play's owners are left out.
-    const moved = JSON.stringify(play.tasks.filter(({ name }) => STEPS.includes(name)).map((task) => ({ ...task, become_user: undefined })), (key, value: unknown) => (key === "owner" || key === "group" ? undefined : value))
-;
-    // Each path of the server, and where the test's own stands for it.
+    const moved = JSON.stringify(play.tasks.filter(({ name }) => STEPS.includes(name)).map((task) => ({ ...task, become_user: undefined })), (key, value: unknown) => (key === "owner" || key === "group" ? undefined : value));
+    // Each place of the server, and where the test's own stands for it.
     const places = [
-      [REPOSITORY, "origin"], ["/home/foresay/repo", "repo"], ["/usr/local/bin/k3s", "bin/k3s"], ["/var/lib/systemd/linger", "linger"],
-      ["compute/files/foresay-copy-image.sh.j2", "image.sh.j2"], ["/usr/local/sbin/foresay-copy-image", "foresay-copy-image"], ["/etc/sudoers.d/foresay-copy-image", "sudoers"],
+      [REPOSITORY, join(home, "origin")], [RAW, `file://${home}/raw`], ["/home/foresay/repo", join(home, "repo")], ["/usr/local/bin/k3s", join(home, "bin/k3s")],
+      ["/var/lib/systemd/linger", join(home, "linger")], ["/etc/sudoers.d/foresay-images", join(home, "sudoers")],
     ] as const;
-    const tasks = JSON.parse(places.reduce((text, [real, ours]) => text.replaceAll(real, join(home, ours)), moved)) as Task[];
+    const tasks = JSON.parse(places.reduce((text, [real, ours]) => text.replaceAll(real, ours), moved)) as Task[];
     assert.equal(tasks.length, STEPS.length);
-    writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars: { copy_image: IMAGE }, environment: { PATH: `${join(home, "bin")}:${process.env["PATH"]}` }, tasks }], { version: "1.1" }));
+    // The file of this test stands for the one on main, so its hash stands for the play's.
+    const vars = { ...play.vars, downloads: join(home, "downloads"), copy_containerfile_sha256: createHash("sha256").update(CONTAINERFILE).digest("hex") };
+    writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars, environment: { PATH: `${join(home, "bin")}:${process.env["PATH"]}` }, tasks }], { version: "1.1" }));
     look({ home, run: () => {
       rmSync(join(home, "asked"), { force: true });
       const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...sandboxGitEnv(), ANSIBLE_HOME: join(home, ".ansible"), ANSIBLE_REMOTE_TEMP: join(home, ".ansible/tmp"), ANSIBLE_NOCOLOR: "1", ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
-      return { passed: ran.status === 0, asked: askedOf(home), said: ran.stdout + ran.stderr, changed: Number(/ changed=(\d+)/.exec(ran.stdout)?.[1]) };
+      const asked = existsSync(join(home, "asked")) ? readFileSync(join(home, "asked"), "utf8").trim().split("\n") : [];
+      return { passed: ran.status === 0, asked, said: ran.stdout + ran.stderr, changed: Number(/ changed=(\d+)/.exec(ran.stdout)?.[1]) };
     } });
   } finally {
     rmSync(home, { recursive: true });
@@ -64,25 +104,27 @@ function onAServer({ held = [] }: Server, look: (server: { home: string; run: ()
 const LISTED = "k3s ctr images ls -q";
 const LOOK = "k3s crictl images -o json";
 const LABEL = `k3s ctr images label ${IMAGE} io.cri-containerd.pinned=pinned`;
-const HAS_ALL: Held[] = ["in-k3s", "pinned", "in-podman"];
+const SAVE = `podman save ${IMAGE}`;
+const IMPORT = "k3s ctr images import -";
+const buildOf = (home: string) => `podman build --network host -q -t ${IMAGE} -f ${home}/downloads/copy-image/Containerfile ${home}/downloads/copy-image`;
 const changes = (asked: string[]) => asked.filter((line) => /^(podman (build|save|load|tag)|k3s ctr images (import|label|export))/.test(line));
 
-test("a new server gets Foresay's code, a login that lingers, and the image built with the host's network, handed to K3s and then pinned", { skip }, () => onAServer({}, ({ home, run }) => {
+test("a new server gets Foresay's code, a login that lingers, and the image built with the host's network from the checked file, handed to K3s and then pinned", { skip }, () => onAServer({}, ({ home, run }) => {
   const { passed, asked, said } = run();
   assert.ok(passed, said);
   assert.equal(readFileSync(join(home, "repo/version"), "utf8"), "1");
   assert.ok(asked.includes("loginctl enable-linger foresay"));
   assert.ok(asked.includes(LISTED));
-  assert.deepEqual(changes(asked).sort(), [`podman build --network host -q -t ${IMAGE} ${home}/repo/middleware/agreement/copy-image`, `podman save ${IMAGE}`, "k3s ctr images import -", LABEL].sort());
+  assert.deepEqual(changes(asked).sort(), [buildOf(home), SAVE, IMPORT, LABEL].sort());
+  assert.equal(readFileSync(join(home, "downloads/copy-image/Containerfile"), "utf8"), CONTAINERFILE);
   assert.ok(asked.includes("imported the-image"));
   assert.ok(asked.indexOf("imported the-image") < asked.indexOf(LABEL), asked.join("\n"));
-  assert.equal(readFileSync(join(home, "sudoers"), "utf8"), `foresay ALL=(root) NOPASSWD: ${join(home, "foresay-copy-image")}\n`);
+  assert.equal(readFileSync(join(home, "sudoers"), "utf8"), `foresay ALL=(root) NOPASSWD: ${home}/bin/${LOOK}\n`);
   assert.equal(statSync(join(home, "sudoers")).mode & 0o777, 0o440);
-  assert.equal(statSync(join(home, "foresay-copy-image")).mode & 0o777, 0o755);
-  assert.ok(asked.includes("sudo -n " + join(home, "foresay-copy-image")));
+  assert.ok(asked.includes(`sudo -n ${home}/bin/${LOOK}`));
 }));
 
-test("a server that has all of it is left as it is, its checkout too where main has gone on", { skip }, () => onAServer({ held: HAS_ALL }, ({ home, run }) => {
+test("a server that has all of it is left as it is, its checkout too where main has gone on", { skip }, () => onAServer({ held: ["in-k3s", "pinned", "in-podman"] }, ({ home, run }) => {
   assert.ok(run().passed);
   writeFileSync(join(home, "origin/version"), "2");
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qam", "2"], { cwd: join(home, "origin"), env: sandboxGitEnv() });
@@ -100,6 +142,12 @@ test("an image that is there without the pin gets it, with no build", { skip }, 
   assert.ok(existsSync(join(home, "pinned")));
 }));
 
+test("an image that K3s lost is brought back from podman's store, and pinned, with no build", { skip }, () => onAServer({ held: ["in-podman"] }, ({ run }) => {
+  const { passed, asked, said } = run();
+  assert.ok(passed, said);
+  assert.deepEqual(changes(asked).sort(), [SAVE, IMPORT, LABEL].sort());
+}));
+
 test("where only K3s has the image, podman's store is filled from it under its whole name, with no build", { skip }, () => onAServer({ held: ["in-k3s", "pinned"] }, ({ run }) => {
   const { passed, asked, said } = run();
   assert.ok(passed, said);
@@ -107,25 +155,52 @@ test("where only K3s has the image, podman's store is filled from it under its w
   assert.ok(asked.includes("loaded the-image-of-k3s"));
 }));
 
+test("a Containerfile other than the checked one ends the play, which says so and builds nothing", { skip }, () => onAServer({ file: `${CONTAINERFILE}RUN id\n` }, ({ run }) => {
+  const { passed, asked, said } = run();
+  assert.equal(passed, false);
+  assert.match(said, /The Containerfile of Foresay at \w{40} is not the checked one, or could not be fetched: nothing is built\./);
+  assert.deepEqual(changes(asked), []);
+}));
+
 test("the play fails where the image that was built cannot be saved", { skip }, () => onAServer({ held: ["cannot-save"] }, ({ run }) => {
   assert.equal(run().passed, false);
 }));
 
-test("the play fails where the pin does not read back", { skip }, () => onAServer({ held: ["in-k3s", "in-podman", "label-lost"] }, ({ home, run }) => {
-  writeStandIn(home, "sleep", "");
-  const { passed, said } = run();
-  assert.equal(passed, false);
-  assert.match(said, /the pin does not read back/);
+test("a pin that reads back late is waited for", { skip }, () => onAServer({ held: ["in-k3s", "in-podman"], late: 2 }, ({ run }) => {
+  const { passed, asked, said } = run();
+  assert.ok(passed, said);
+  assert.equal(asked.filter((line) => line === LOOK).length, 5);      // before the label, three read-backs, and foresay's own look
 }));
 
-// The program reads its own pin back; the play reads it once more, in a task of its own, and this holds that task where the program is wrong.
-test("the play's own read-back fails on an image without the pin, whatever the program said", { skip }, () => onAServer({ held: ["in-k3s", "in-podman"] }, ({ home, run }) => {
-  writeFileSync(join(home, "image.sh.j2"), "#!/bin/sh\n");
-  const { passed, asked, said } = run();
+test("the play fails where the pin does not read back", { skip }, () => onAServer({ held: ["in-k3s", "in-podman", "label-lost"] }, ({ run }) => {
+  const { passed, said } = run();
   assert.equal(passed, false);
   assert.match(said, /the kubelet may remove it/);
-  assert.equal(asked.at(-1), LOOK);
 }));
+
+const EXECUTING = ["command", "shell", "script", "raw", "expect"].flatMap((name) => [name, `ansible.builtin.${name}`]);
+
+/** The tasks root runs that name something of foresay's home in what they execute: a program, a folder built from, a settings file that can name a program, or a PATH. */
+function rootRunsFromForesays(tasks: Task[]) {
+  const filled = (text: string) => { let out = text; for (let turn = 0; turn < 3; turn++) out = out.replace(/\{\{ (\w+) \}\}/g, (all, name: string) => play.vars[name] ?? all); return out; };
+  return tasks
+    .filter((task) => (task.become_user ?? "root") === "root")
+    .flatMap((task) => EXECUTING.filter((module) => module in task).map((module) => ({ name: task.name, runs: filled(JSON.stringify([task[module], task["args"], task["environment"], task["loop"]])) })))
+    .filter(({ runs }) => /\/home\/foresay|~foresay/.test(runs))
+    .map(({ name }) => name);
+}
+
+// foresay runs the code of a branch and writes its home, so whatever root builds from or runs there is foresay's to choose (A11-1266).
+test("no task of the play that runs as root builds from or executes a path under foresay's home", () => {
+  assert.deepEqual(rootRunsFromForesays(play.tasks), []);
+  const offends: Task[] = [
+    { name: "builds", "ansible.builtin.shell": "podman build /home/foresay/repo" },
+    { name: "runs by a variable", "ansible.builtin.command": { cmd: "{{ node_folder }}/bin/corepack" } },
+    { name: "searches it", command: "corepack", environment: { PATH: "/home/foresay/bin" } },
+  ];
+  assert.deepEqual(rootRunsFromForesays(offends), ["builds", "runs by a variable", "searches it"]);
+  assert.deepEqual(rootRunsFromForesays(offends.map((task) => ({ ...task, become_user: "foresay" }))), []);
+});
 
 test("the packages are the ones a pass runs and Foresay is built with", () => {
   const names = play.tasks.flatMap((task) => (task["ansible.builtin.apt"] as { name?: string[] } | undefined)?.name ?? []);
