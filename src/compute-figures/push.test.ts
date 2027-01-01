@@ -4,11 +4,13 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { print, push } from "./push.ts";
 import type { PushDeps } from "./push.ts";
 import { samplesOf } from "./samples.ts";
@@ -28,11 +30,11 @@ const prints = (value: unknown) => `cat <<'END'\n${typeof value === "string" ? v
 async function setup() {
   const dir = mkdtempSync(join(tmpdir(), "compute-push-"));
   const posted: Buffer[] = [];
-  const store = { status: 204 };
+  const store = { status: 204, silent: false };
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => { posted.push(Buffer.concat(chunks)); res.writeHead(store.status).end(); });
+    req.on("end", () => { posted.push(Buffer.concat(chunks)); if (!store.silent) res.writeHead(store.status).end(); });
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -99,7 +101,8 @@ test("one full disk is enough, and an answer that leaves it out does not clear i
 
 test("a fetch that fails sends nothing, names no address, and repeats the last disk verdict", async () => {
   const failing = `echo "ssh: connect to host ${ADDRESS} port 22: No route to host" >&2; echo ${ADDRESS}; exit 255`;
-  const failures = { [failing]: "no answer from the compute server", [`echo ${ADDRESS} is not JSON`]: "the answer was not JSON", [`sleep 30; echo ${ADDRESS}`]: "no answer from the compute server" };
+  const failures = { [failing]: "no answer from the compute server", [`echo ${ADDRESS} is not JSON`]: "the answer was not JSON", [`sleep 30; echo ${ADDRESS}`]: "no answer from the compute server",
+    [`trap '' TERM; sleep 30; echo ${ADDRESS}`]: "no answer from the compute server" };
   for (const [does, why] of Object.entries(failures)) {
     const run = await setup();
     const deps = { ...run.deps, fetchTimeoutMs: 400 };
@@ -146,6 +149,49 @@ test("a send that the store refuses, or never gets, ends 1 in fixed words and is
   run.close();
   assert.equal(await push(run.deps), 1);
   assert.deepEqual(run.record().failures, ["sending the figures: no answer"]);
+});
+
+test("a store that never answers is given up at the limit", async () => {
+  const run = await setup();
+  run.answers(prints(answer()));
+  run.store.silent = true;
+  const started = Date.now();
+  assert.equal(await push({ ...run.deps, sendTimeoutMs: 300 }), 1);
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
+  run.close();
+});
+
+test("a disk figure that is not a number makes no ratio", () => {
+  for (const root of [{ used: true, available: 1 }, { used: 1, available: true }]) {
+    assert.ok(!samplesOf({ disk_bytes: { root } }).some((s) => s.name === "host_filesystem_used_ratio"), JSON.stringify(root));
+  }
+});
+
+test("run as the unit runs it, it takes the store from the host file and the server's command from the home", async () => {
+  const run = await setup();
+  const home = mkdtempSync(join(tmpdir(), "compute-home-"));
+  mkdirSync(join(home, ".local/bin"), { recursive: true });
+  mkdirSync(join(home, ".atomaut"));
+  writeFileSync(join(home, ".local/bin/foresay-server"), `#!/bin/sh\n[ "$1" = figures ] && ${prints(answer())}\n`, { mode: 0o755 });
+  const host = (text: string) => writeFileSync(join(home, ".atomaut/host.json"), text);
+  const program = fileURLToPath(new URL("push.ts", import.meta.url));
+  const ran = (env: Record<string, string> = {}) => new Promise<{ code: number | null; said: string }>((resolve) => {
+    const child = spawn(process.execPath, [program], { env: { PATH: process.env.PATH, HOME: home, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    let said = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { said += chunk; });
+    child.on("close", (code) => resolve({ code, said }));
+  });
+  host(JSON.stringify({ tickets: { monitoring: { metrics: run.deps.metrics() } } }));
+  assert.deepEqual(await ran(), { code: 0, said: "" });
+  assert.equal(run.posted.length, 1);
+  assert.ok(existsSync(join(home, ".local/state/a11ign/compute-figures.json")));
+  const other = join(home, "other.json");
+  writeFileSync(other, JSON.stringify({ tickets: { monitoring: { metrics: "" } } }));
+  assert.match((await ran({ ATOMAUT_HOST: other })).said, /nothing is sent/);
+  host(`{ "secret": ${ADDRESS}`);
+  const broken = await ran();
+  assert.deepEqual(broken, { code: 1, said: "compute-figures: the run failed (SyntaxError)\n" });
+  run.close();
 });
 
 test("with no monitoring address nothing is asked or sent", async () => {
