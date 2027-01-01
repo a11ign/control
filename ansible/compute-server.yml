@@ -19,10 +19,17 @@
     node_folder: /home/foresay/.local/opt
     node_sha256: fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
     copy_image: localhost/foresay-copy:3
+    # The Containerfile that image is built from: a commit of Foresay's main, and what the file hashes to there. A change to the file is an edit of both, and of the image's number.
+    copy_image_commit: 892664b24c662d52d1f67be08856aff5541087c1
+    copy_containerfile_sha256: 7b9713b152313cba92ded97f62d61c39a11e73a244bfefcec897ba123a554b96
+    # Of what `crictl images -o json` last answered.
+    copy_image_is_pinned: "{{ copy_image in ((kubelet_images.stdout | from_json).images | selectattr('pinned', 'defined') | selectattr('pinned') | map(attribute='repoTags') | select | sum(start=[])) }}"
     foresay_submitters: []      # public keys that may hand in passes of Foresay, and do nothing else: the inventory's to name
     kubelet_conf_dir: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
     downloads: /var/lib/a11ign-compute
     kubectl: /usr/local/bin/k3s kubectl
+    # Asks the cluster as the account that foresay's key is of, with the groups a token of it carries.
+    as_foresay: --as=system:serviceaccount:foresay:driver --as-group=system:serviceaccounts --as-group=system:serviceaccounts:foresay --as-group=system:authenticated
   tasks:
     - name: This is the machine the playbook was written for
       ansible.builtin.assert:
@@ -195,8 +202,10 @@
       changed_when: false
       no_log: true
 
+    # What is written in foresay's home is written as foresay: as root, a link that foresay put there would take the write, and the change of owner, anywhere on the server (A11-1266).
     - name: Foresay's folder for the key
       ansible.builtin.file: {path: /home/foresay/.kube, state: directory, owner: foresay, group: foresay, mode: "0700"}
+      become_user: foresay
 
     - name: Foresay's key of the cluster
       ansible.builtin.copy:
@@ -212,6 +221,7 @@
           contexts: [{name: compute, context: {cluster: compute, user: driver, namespace: foresay}}]
           current-context: compute
       no_log: true
+      become_user: foresay
 
     # Foresay's loop runs as foresay on the server itself, and its copies in containers. A pass is a scope of the user's own systemd, which is there without a login only where the user lingers.
     - name: Foresay's passes need no login
@@ -227,14 +237,18 @@
     # In foresay's home, which is all that a copy's container sees of this server.
     - name: Where Node goes
       ansible.builtin.file: {path: "{{ node_folder }}", state: directory, owner: foresay, group: foresay, mode: "0755"}
+      become_user: foresay
 
+    # As foresay: the folder is foresay's, so root neither writes nor runs anything in it (A11-1266).
     - name: Node is unpacked
-      ansible.builtin.unarchive: {src: "{{ downloads }}/node-{{ node_version }}-linux-x64.tar.xz", dest: "{{ node_folder }}", remote_src: true, creates: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/node", owner: root, group: root}
+      ansible.builtin.unarchive: {src: "{{ downloads }}/node-{{ node_version }}-linux-x64.tar.xz", dest: "{{ node_folder }}", remote_src: true, creates: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/node"}
+      become_user: foresay
 
     # corepack takes the version of pnpm that Foresay's package.json names.
     - name: pnpm, by Node's own corepack
       ansible.builtin.command: {cmd: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/corepack enable pnpm", creates: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin/pnpm"}
       environment: {PATH: "{{ node_folder }}/node-{{ node_version }}-linux-x64/bin:/usr/bin:/bin"}
+      become_user: foresay
 
     # Its version is the business of whoever starts a pass, so a checkout that is there is left as it is.
     - name: Foresay's code
@@ -244,6 +258,16 @@
     # Before the command that starts a pass, which runs it, and the gate, which imports it (A11-1239).
     - name: What is removed of old passes
       ansible.builtin.copy: {src: compute/files/foresay_tidy.py, dest: /usr/local/bin/foresay_tidy.py, mode: "0755"}
+
+    # Before the command that starts a pass, which asks it (A11-1266). One fixed command that only reads: no new right on the cluster, and no way to have anything built or imported.
+    - name: foresay may ask which images the server has, as root
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/foresay-images
+        owner: root
+        group: root
+        mode: "0440"
+        content: "foresay ALL=(root) NOPASSWD: /usr/local/bin/k3s crictl images -o json\n"
+        validate: /usr/sbin/visudo -cf %s
 
     - name: The command that starts a pass
       ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
@@ -316,6 +340,7 @@
 
     - name: Where foresay's keys are
       ansible.builtin.file: {path: /home/foresay/.ssh, state: directory, owner: foresay, group: foresay, mode: "0700"}
+      become_user: foresay
 
     # `restrict` takes away the terminal and every kind of forwarding; `command` runs the gate whatever the key asks for.
     - name: Who may ask it
@@ -325,24 +350,97 @@
         group: foresay
         mode: "0600"
         content: "# compute-server.yml writes this file\n{% for key in foresay_submitters %}restrict,command=\"/usr/local/bin/foresay-gate\" {{ key }}\n{% endfor %}"
+      become_user: foresay
 
     - name: Which images the server has
       ansible.builtin.command: /usr/local/bin/k3s ctr images ls -q
       register: images
       changed_when: false
 
-    - name: The image of a copy, from Foresay's own file
-      ansible.builtin.shell: "set -o pipefail; podman build -q -t {{ copy_image }} /home/foresay/repo/middleware/agreement/copy-image && podman save {{ copy_image }} | /usr/local/bin/k3s ctr images import -"
+    # podman's store is root's own. Where it still holds the image, a lost one is brought back from it without a build, which could change the image under passes that are compared.
+    - name: Whether podman's store holds the image of a copy
+      ansible.builtin.command: podman image exists {{ copy_image }}
+      register: held
+      changed_when: false
+      failed_when: held.rc not in [0, 1]
+
+    # Root builds from nothing that a login which runs a branch's code can write (A11-1266): the file comes from a commit of Foresay's main, into a folder only root writes, and is checked before a build.
+    - name: The folder the image of a copy is built in
+      ansible.builtin.file: {path: "{{ downloads }}/copy-image", state: directory, owner: root, group: root, mode: "0755"}
+
+    - name: The Containerfile of a copy, as it was checked
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/a11ign/announcement-emulator/{{ copy_image_commit }}/middleware/agreement/copy-image/Containerfile"
+        dest: "{{ downloads }}/copy-image/Containerfile"
+        checksum: "sha256:{{ copy_containerfile_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: containerfile
+      ignore_errors: true      # the next task says what is wrong
+
+    - name: Nothing is built from another file
+      ansible.builtin.assert:
+        that: containerfile is succeeded
+        fail_msg: "The Containerfile of Foresay at {{ copy_image_commit }} is not the checked one, or could not be fetched: nothing is built. {{ containerfile.msg | default('') }}"
+
+    # With the host's network, for this checked file only: on 1 January 2027 `apt-get update` inside podman's own network did not reach Ubuntu's archive, while the server did. Why was not looked into.
+    - name: The image of a copy is built
+      ansible.builtin.command: podman build --network host -q -t {{ copy_image }} -f {{ downloads }}/copy-image/Containerfile {{ downloads }}/copy-image
+      when: copy_image not in images.stdout_lines and held.rc == 1
+
+    - name: K3s gets the image from podman's store
+      ansible.builtin.shell: "set -o pipefail; podman save {{ copy_image }} | /usr/local/bin/k3s ctr images import -"
       args: {executable: /bin/bash}
       when: copy_image not in images.stdout_lines
 
-    # Read back as foresay: that it may start a job here, and reaches neither another namespace nor the cluster's keys.
+    # containerd's archive can name the image by its tag alone, so what was loaded is named again.
+    - name: podman's store gets the image that only K3s has
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        loaded=$(/usr/local/bin/k3s ctr images export - {{ copy_image }} | podman load -q | sed -n 's/^Loaded image[^:]*: //p') &&
+        podman tag "$loaded" {{ copy_image }}
+      args: {executable: /bin/bash}
+      when: copy_image in images.stdout_lines and held.rc == 1
+
+    # The kubelet removes no pinned image, however full the disk is.
+    - name: Read the images, as the kubelet sees them
+      ansible.builtin.command: /usr/local/bin/k3s crictl images -o json
+      register: kubelet_images
+      changed_when: false
+
+    - name: The image of a copy is pinned
+      ansible.builtin.command: /usr/local/bin/k3s ctr images label {{ copy_image }} io.cri-containerd.pinned=pinned
+      when: not copy_image_is_pinned
+
+    # containerd tells the kubelet's side of a new label by an event, so the first look can be early.
+    - name: Read the pin back
+      ansible.builtin.command: /usr/local/bin/k3s crictl images -o json
+      register: kubelet_images
+      until: copy_image_is_pinned
+      retries: 10
+      delay: 1
+      changed_when: false
+      ignore_errors: true      # the next task says what is wrong
+
+    - name: The kubelet has the image of a copy, pinned
+      ansible.builtin.assert:
+        that: copy_image_is_pinned
+        fail_msg: "{{ copy_image }} is not there as a pinned image: the kubelet may remove it from a full disk."
+
+    - name: foresay may ask for the images before a pass
+      ansible.builtin.command: sudo -n /usr/local/bin/k3s crictl images -o json
+      become_user: foresay
+      changed_when: false
+
+    # Asked by root, with the server's own kubeconfig, in foresay's name (A11-1266): foresay's settings file can name a program for kubectl to run, and what foresay runs itself can answer as it likes.
+    # That it may start a job here, and reaches neither another namespace nor the cluster's keys.
     - name: What foresay may do in the cluster
-      ansible.builtin.command: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config auth can-i {{ item.may }}"
+      ansible.builtin.command: "{{ kubectl }} auth can-i {{ item.may }} {{ as_foresay }}"
       loop:
-        - {may: create jobs, says: "yes"}
-        - {may: create pods, says: "no"}
-        - {may: get secrets, says: "no"}
+        - {may: create jobs -n foresay, says: "yes"}
+        - {may: create pods -n foresay, says: "no"}
+        - {may: get secrets -n foresay, says: "no"}
         - {may: create jobs -n default, says: "no"}
       loop_control: {label: "{{ item.may }}"}
       register: may
@@ -351,7 +449,7 @@
 
     - name: The server takes a copy of Foresay, and refuses every job that asks for more
       ansible.builtin.command:
-        cmd: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config create --dry-run=server -f -"
+        cmd: "{{ kubectl }} create --dry-run=server -n foresay -f - {{ as_foresay }}"
         stdin: "{{ item.job | to_json }}"
       loop: "{{ lookup('file', 'compute/files/foresay-attempts.yaml') | from_yaml }}"
       loop_control: {label: "{{ item.name }}"}

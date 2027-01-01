@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
@@ -13,6 +13,8 @@ import { parse } from "yaml";
 const ANSIBLE = resolve(import.meta.dirname, "../ansible");
 const [play] = parse(readFileSync(join(ANSIBLE, "compute-server.yml"), "utf8")) as [{ vars: Record<string, string> }];
 const ADDRESS = "192.0.2.7";
+/** What `crictl images -o json` answers on a server with this one image beside an unnamed one. */
+const listing = (image: string) => JSON.stringify({ images: [{ repoTags: null }, { repoTags: [image], pinned: false }] });
 
 /** The template with the play's values in it, as Ansible writes it. A value it asks for and the play has not ends the test. */
 function filledIn() {
@@ -24,19 +26,22 @@ function filledIn() {
   });
 }
 
-/** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. The step before a pass is a stand-in that ends as `tidyEnds` says. */
-function start(user: string, words: string[], checkout?: string, tidyEnds = 0) {
+/** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. The step before a pass and `sudo` are stand-ins that end and answer as `server` says. */
+function start(user: string, words: string[], checkout?: string, server: { images?: string; ends?: number; tidyEnds?: number } = {}) {
   const home = mkdtempSync(join(tmpdir(), "foresay-loop-"));
   try {
     for (const repo of ["repo", ...(checkout ? [checkout] : [])]) {
       mkdirSync(join(home, repo, "middleware/agreement"), { recursive: true });
       writeFileSync(join(home, repo, "middleware/agreement/dev_loop.sh"), 'printf "%s\\n" "in=$PWD" "words=$*" "$(env)"\nexit 7\n');
     }
+    const { images = listing(play.vars["copy_image"]!), ends = 0, tidyEnds = 0 } = server;
+    writeFileSync(join(home, "sudo"), `#!/bin/sh\necho "sudo $*" >> "${home}/asked"\n[ ${ends} = 0 ] || echo "sudo: refused" >&2\necho '${images}'\nexit ${ends}\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay_tidy.py"), `#!/bin/sh\necho "tidy: $*"\nexit ${tidyEnds}\n`, { mode: 0o755 });
     writeFileSync(join(home, "id"), `#!/bin/sh\n[ "$1" = -un ] && echo ${user} || echo 1500\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay-loop"), filledIn());
     const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }) } });
-    return { status: ran.status, stderr: ran.stderr, said: ran.stdout.split("\n"), home };
+    const asked = existsSync(join(home, "asked")) ? readFileSync(join(home, "asked"), "utf8") : "";
+    return { status: ran.status, stderr: ran.stderr, said: ran.stdout.split("\n"), asked, home };
   } finally {
     rmSync(home, { recursive: true });
   }
@@ -65,9 +70,30 @@ test("a pass handed in through the gate runs in the checkout that was made for i
 
 test("the removal is asked before a pass with the pass's arguments, and where it ends otherwise than well nothing is read", () => {
   assert.equal(start("foresay", ["out", "--full", "why"]).said[0], "tidy: before-pass out --full why");
-  const { status, said } = start("foresay", ["out", "--full", "why"], undefined, 75);
+  const { status, said } = start("foresay", ["out", "--full", "why"], undefined, { tidyEnds: 75 });
   assert.deepEqual([status, said], [75, ["tidy: before-pass out --full why", ""]]);
+  assert.equal(start("foresay", ["out"], undefined, { tidyEnds: 75 }).asked, "");      // and the image, which the removal makes room for, is not looked for
 });
+
+test("a pass looks for the image of its copies first, by the one command foresay may run as root", () => {
+  const { status, asked } = start("foresay", ["out"]);
+  assert.equal(status, 7);
+  assert.equal(asked, "sudo -n /usr/local/bin/k3s crictl images -o json\n");
+});
+
+for (const [what, server, reason] of [
+  ["the image is gone", { images: listing("docker.io/other:1") }, `${play.vars["copy_image"]} is not on this server`],
+  ["the server's images cannot be listed", { ends: 1 }, "the images of this server cannot be listed"],
+  ["the list is not one", { images: "no list" }, `${play.vars["copy_image"]} is not on this server`],
+] as const) {
+  test(`where ${what} no pass begins, and one line says why, with a status that is not the full disk's 75`, () => {
+    const { status, said, stderr, asked } = start("foresay", ["out"], undefined, server);
+    assert.equal(status, 69);
+    assert.deepEqual(said, ["tidy: before-pass out", ""]);
+    assert.equal(stderr, `foresay-loop: ${reason}: play compute-server.yml\n`);
+    assert.equal(asked.trim().split("\n").length, 1);
+  });
+}
 
 test("nobody but foresay starts one", () => {
   const { status, said, stderr } = start("root", ["out"]);
