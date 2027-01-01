@@ -28,6 +28,8 @@
     kubelet_conf_dir: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
     downloads: /var/lib/a11ign-compute
     kubectl: /usr/local/bin/k3s kubectl
+    # Asks the cluster as the account that foresay's key is of, with the groups a token of it carries.
+    as_foresay: --as=system:serviceaccount:foresay:driver --as-group=system:serviceaccounts --as-group=system:serviceaccounts:foresay --as-group=system:authenticated
   tasks:
     - name: This is the machine the playbook was written for
       ansible.builtin.assert:
@@ -396,30 +398,29 @@
       become_user: foresay
       changed_when: false
 
-    # Read back as foresay, by foresay: its settings file can name a program for kubectl to run. That it may start a job here, and reaches neither another namespace nor the cluster's keys.
+    # Asked by root, with the server's own kubeconfig, in foresay's name (A11-1266): foresay's settings file can name a program for kubectl to run, and what foresay runs itself can answer as it likes.
+    # That it may start a job here, and reaches neither another namespace nor the cluster's keys.
     - name: What foresay may do in the cluster
-      ansible.builtin.command: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config auth can-i {{ item.may }}"
+      ansible.builtin.command: "{{ kubectl }} auth can-i {{ item.may }} {{ as_foresay }}"
       loop:
-        - {may: create jobs, says: "yes"}
-        - {may: create pods, says: "no"}
-        - {may: get secrets, says: "no"}
+        - {may: create jobs -n foresay, says: "yes"}
+        - {may: create pods -n foresay, says: "no"}
+        - {may: get secrets -n foresay, says: "no"}
         - {may: create jobs -n default, says: "no"}
       loop_control: {label: "{{ item.may }}"}
       register: may
       changed_when: false
       failed_when: may.stdout != item.says
-      become_user: foresay
 
     - name: The server takes a copy of Foresay, and refuses every job that asks for more
       ansible.builtin.command:
-        cmd: "{{ kubectl }} --kubeconfig /home/foresay/.kube/config create --dry-run=server -f -"
+        cmd: "{{ kubectl }} create --dry-run=server -n foresay -f - {{ as_foresay }}"
         stdin: "{{ item.job | to_json }}"
       loop: "{{ lookup('file', 'compute/files/foresay-attempts.yaml') | from_yaml }}"
       loop_control: {label: "{{ item.name }}"}
       register: attempt
       changed_when: false
       failed_when: "(attempt.rc != 0) if item.taken | default(false) else (attempt.rc == 0 or \"'foresay-copies'\" not in attempt.stderr)"
-      become_user: foresay
 
     # The one setting a wrong file name or a changed default would lose without a word, so it is read back from the running kubelet.
     - name: Read the kubelet's settings back
