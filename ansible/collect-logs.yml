@@ -26,7 +26,7 @@
   hosts: a11y_workers
   gather_facts: false
   vars:
-    a11y_log_dir: "{{ playbook_dir }}/../../../runs/worker-logs/{{ inventory_hostname }}"
+    a11y_log_dir: "{{ playbook_dir }}/../runs/worker-logs/{{ inventory_hostname }}"
 
   tasks:
     - name: Make somewhere to put them

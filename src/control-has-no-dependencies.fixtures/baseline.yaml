@@ -10,7 +10,7 @@ importers:
     dependencies:
       '@a11ign/screenreader-fleet':
         specifier: 0.11.0
-        version: 0.11.0(@rstest/core@0.12.3)
+        version: 0.11.0
       '@a11ign/screenreader-worker':
         specifier: 0.13.13
         version: 0.13.13
@@ -27,10 +27,9 @@ importers:
 
 snapshots:
 
-  '@a11ign/screenreader-fleet@0.11.0(@rstest/core@0.12.3)':
+  '@a11ign/screenreader-fleet@0.11.0':
     dependencies:
       '@a11ign/screenreader-worker': 0.9.0
-      '@a11ign/toolchain': 0.5.0(@rstest/core@0.12.3)
 
   '@a11ign/screenreader-worker@0.13.13':
     dependencies:
@@ -40,19 +39,9 @@ snapshots:
     dependencies:
       '@guidepup/guidepup': 0.31.0
 
-  '@a11ign/toolchain@0.5.0(@rstest/core@0.12.3)':
-    dependencies:
-      '@rstest/core': 0.12.3
-
   '@guidepup/guidepup@0.31.0':
     dependencies:
       plist: 4.0.0
-
-  '@rspack/core@2.2.8': {}
-
-  '@rstest/core@0.12.3':
-    dependencies:
-      '@rspack/core': 2.2.8
 
   '@xmldom/xmldom@0.9.12': {}
 

@@ -4,10 +4,12 @@
 #
 #     # 1. one worker first -- that worker only; the control plane is NOT moved by this run
 #     ansible-playbook reset-checkout.yml -e new_repo_url=https://github.com/a11ign/a11ign.git -e sha=<40-hex> -l a11y-worker-3
-#     # 2. then the full run -- every worker (a box already at <sha> is re-read, not harmed), then the control plane, last
+#     # 2. then the full run -- every worker (a box already at <sha> is re-read, not harmed), then the control plane, last, which REFUSES
+#     #    this URL: its checkout is another repository (a11ign/control) and nothing is changed on it
 #     ansible-playbook reset-checkout.yml -e new_repo_url=https://github.com/a11ign/a11ign.git -e sha=<40-hex>
-#     # the control plane alone, if it is ever needed separately
-#     ansible-playbook reset-checkout.yml -e new_repo_url=... -e sha=... -l localhost
+#     # the control plane alone, if it is ever needed separately, with ITS OWN repository's URL and commit
+#     ansible-playbook reset-checkout.yml -e new_repo_url=https://github.com/a11ign/control.git -e sha=<40-hex> -i /etc/a11ign/inventory.yml -i localhost, -l localhost -c local
+#     #    `-l localhost` alone matches no host of the inventory, and `-i localhost,` without `-c local` would connect to it over ssh
 #
 # ## Why this exists
 #
@@ -53,7 +55,8 @@
 #
 # Workers first, one at a time, halting on the first failure (`serial: 1`, `any_errors_fatal`), so a
 # failure leaves one box to inspect rather than a split fleet. The control plane goes LAST, because this
-# playbook runs from its checkout. It REFUSES a control-plane checkout with tracked changes rather than
+# playbook runs from its checkout. It REFUSES, before any write there, a `new_repo_url` whose repository name is not that of the checkout's `origin`
+# (A11-1247: the checkout is `a11ign/control`, and the core's URL would point it at the core). It also REFUSES a control-plane checkout with tracked changes rather than
 # discarding them, the same caution `lab-reset.yml` applies to the lab, because that machine is where the
 # operator works. If step 5 has already moved it by hand to `sha`, the move changes nothing and the read-back
 # still runs. A `-l <worker>` run never reaches it, by design (see the commands above). The lab is not here:
@@ -213,8 +216,28 @@
   connection: local
   gather_facts: false
   vars:
-    reset_repo_root: "{{ playbook_dir }}/../../.."
+    reset_repo_root: "{{ playbook_dir }}/.."
+    # THE REPOSITORY'S NAME is the last part of an origin URL, without `.git`: a move to a new address may change the owner and keeps the name.
+    repository_name_pattern: '^.*[/:]|\.git$'
+    # `-l localhost` alone matches no host of the inventory, and `-i localhost,` without `-c local` would connect to it over ssh (see the header).
+    run_alone_flags: "-i /etc/a11ign/inventory.yml -i localhost, -l localhost -c local"
   tasks:
+    - name: Read the control plane's origin before writing anything
+      ansible.builtin.command:
+        argv: [git, -c, core.hooksPath=a11y-no-hooks, remote, get-url, origin]
+        chdir: "{{ reset_repo_root }}"
+      register: control_origin_before
+      changed_when: false
+
+    - name: REFUSE to point the control plane's checkout at another repository
+      when: (control_origin_before.stdout | trim | regex_replace(repository_name_pattern, '')) != (new_repo_url | regex_replace(repository_name_pattern, ''))
+      ansible.builtin.fail:
+        msg: >-
+          The control plane's checkout is another repository: its origin is {{ control_origin_before.stdout | trim }} and
+          new_repo_url is {{ new_repo_url }}. Nothing has been changed on the control plane. A run over the fleet has already
+          moved the workers and read them back. If this checkout itself must move, run it alone with its own URL:
+          `ansible-playbook reset-checkout.yml -e new_repo_url=<this repository's new URL> -e sha=<its 40-hex> {{ run_alone_flags }}`.
+
     - name: What is modified in the control plane's checkout
       ansible.builtin.command:
         argv: [git, -c, core.hooksPath=a11y-no-hooks, status, --porcelain, --untracked-files=no]
@@ -228,7 +251,7 @@
         msg: >-
           The control plane's checkout has tracked changes, and this playbook discards nothing there:
           {{ control_dirty.stdout | trim }}. Every worker has already been moved and read back. Deal with
-          these changes by hand, then re-run with `-l localhost`.
+          these changes by hand, then re-run with `{{ run_alone_flags }}`.
 
     - name: Read the control plane's HEAD before moving it
       ansible.builtin.command:

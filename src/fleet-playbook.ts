@@ -72,7 +72,7 @@ import { sandboxGitEnv } from "./git-safe-env.ts";
 // code-drift and pnpm helpers above are — but ADR 0012's surface rule stands for anything else:
 // `control-has-no-dependencies.test.ts` allows no other package-name import, and asserts it transitively.
 import { refuseUnknownFlags, flagValue, WORKER_GROUP, groupPerLine } from "./worker-fleet-carried.ts";
-import { LAYER_PINNED, installedLayersJudged, installedLayersRead, manifestOf, layerCheckoutMove, layerCommitsExtraVars, layerPinsFor, layerRefValues } from "./layer-checkouts.ts";
+import { LAYER_PINNED, PLANE_INSTALL, installedLayersJudged, installedLayersRead, manifestOf, layerCheckoutMove, layerCommitsExtraVars, layerPinsFor, layerRefValues } from "./layer-checkouts.ts";
 import { makeStage, readDeployPins, resolvePublished, type GitRun } from "./layer-pins.ts";
 // #1204: the guests' own report of their OS, the same reading `fleet:status` takes.
 import { fleetToProbe, probeWorker, fleetStatus, stateOf } from "./fleet-status.ts";
@@ -1193,7 +1193,7 @@ function refuseWithExit(text: string): never {
  * The plane's installed layers against its own lockfile, asked by `moveControlPlane` BEFORE it writes, and only read (#5556). A merged pin bump reaches the
  * plane's HEAD by `git merge --ff-only` and nothing installs afterwards, so HEAD can hold a lockfile that `node_modules/` does not: the move's
  * own judgement then refuses AFTER the merge, spending the first write of a covered run on a fact one read could have named. Where the plane is
- * in that state this says both release numbers and that `pnpm install --frozen-lockfile` is the remedy, which is a write to the control plane
+ * in that state this says both release numbers and that `PLANE_INSTALL` is the remedy, which is a write to the control plane
  * and is NOT made here. Returns the refusal to print, or null; notes are printed either way.
  */
 export function installedLayersRefusal(deps: Pick<StartPlaybookDeps, "ssh"> & Pick<PlaneRefusal, "say"> = REAL_START_DEPS): string | null {
@@ -1210,18 +1210,18 @@ function installedLayersReading(deps: Pick<StartPlaybookDeps, "ssh"> & Pick<Plan
 }
 
 /**
- * The repair (#5155): `pnpm install --frozen-lockfile` on the plane, for a lockfile that declares the release and a `node_modules/` that does not hold it.
+ * The repair (#5155): `PLANE_INSTALL` on the plane, for a lockfile that declares the release and a `node_modules/` that does not hold it.
  * It lays only what the tracked lockfile already names, and changes no tracked file. It is made only when no other play reads the checkout (A11-1094).
  */
 function installLayers(step: (mode: CheckoutRequest["mode"], command: string) => CheckoutAnswer): CheckoutAnswer {
-  process.stdout.write(`  installed layers lag the plane's lockfile: running pnpm install --frozen-lockfile in ${CHECKOUT} (lays only what the tracked lockfile names)\n`);
-  return step("install", `cd ${CHECKOUT} && pnpm install --frozen-lockfile`);
+  process.stdout.write(`  installed layers lag the plane's lockfile: running ${PLANE_INSTALL} in ${CHECKOUT} (lays only what the tracked lockfile names)\n`);
+  return step("install", `cd ${CHECKOUT} && ${PLANE_INSTALL}`);
 }
 
 /** The refusal after the install, or null once the layers agree: an install that does not bring them into step is still a refusal, so nothing is moved. */
 function rereadAfterInstall(deps: Pick<StartPlaybookDeps, "ssh"> & Pick<PlaneRefusal, "say">): string | null {
   const again = installedLayersReading(deps).refusal;
-  return again && `fleet:deploy ran pnpm install --frozen-lockfile in ${CHECKOUT} and the layers still disagree. ${again}`;
+  return again && `fleet:deploy ran ${PLANE_INSTALL} in ${CHECKOUT} and the layers still disagree. ${again}`;
 }
 
 /**
