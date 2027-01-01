@@ -85,6 +85,8 @@ test("a unit still in progress after the stop fails the play", { skip }, () => {
   assert.equal(ran.status, 2, ran.out);
   assert.equal(ran.stops.length, 1);
   assert.match(ran.out, /Do not assume it\s+stopped/);
+  assert.match(ran.out, /box may have been left mid-reboot/);
+  assert.match(ran.out, /run the same fleet command\s+again/);
 });
 
 test("the play stops the units of exactly the plays the wrapper starts", () => {

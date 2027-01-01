@@ -104,7 +104,8 @@
           - fleet_stop_now.SubState | default('') != 'running'
         fail_msg: >-
           {{ unit }} is ActiveState={{ fleet_stop_now.ActiveState | default('unread') }} (SubState={{ fleet_stop_now.SubState | default('unread') }}) after
-          `systemctl stop`. Do not assume it stopped: check `journalctl -u {{ unit }}` on the control plane.
+          `systemctl stop`. Do not assume it stopped: check `journalctl -u {{ unit }}` on the control plane. A box may have been left mid-reboot: once the
+          unit is no longer running, run the same fleet command again.
         success_msg: >-
           {{ unit }} stopped (ActiveState={{ fleet_stop_now.ActiveState | default('unread') }}). A box may have been left mid-reboot: run the same fleet command
           again.
