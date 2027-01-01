@@ -100,6 +100,7 @@ test("A11-901: a second start that passed the early check is refused on the cont
     assert.equal(second.status, 2);
     assert.match(second.out, /REFUSING deploy\.yml: it is already running as a11y-fleet-deploy, since Tue 2026-12-22 18:00:36 UTC/);
     assert.match(second.out, /started no play and stopped none/);
+    assert.match(second.out, /If it is hung, stop it with: pnpm run fleet:stop -e unit=a11y-fleet-deploy\n/);
     assert.deepEqual(stopsAndStarts(control.calls()), [], "neither stop, reset-failed nor systemd-run");
     assert.equal(readFileSync(control.override, "utf8"), "the first run's override\n");
     assert.deepEqual(second.shortened, [], "the first play still walks the fleet under the lock");
@@ -164,6 +165,21 @@ test("A11-901: the refusal at the start survives a second read that fails", asyn
   });
   assert.equal(result.status, 2);
   assert.match(result.out, /already running as a11y-fleet-deploy\. .*taken the fleet lock/);
+});
+
+test("A11-1248: a fleet run refused by a deploy of named boxes does not call its own ended unit running, or offer to stop it", async () => {
+  for (const [state, own] of [[ENDED, false], [GONE, false], [RUNNING, true], ["", true]] as const) {
+    const result = await observed(() => startPlaybookUnit({ chosen: "deploy.yml", limitFlag: undefined, serialFlag: undefined, allowEdgeDowngrade: false, apply: false, displayMode: undefined,
+      layerCommits: {}, aim: { addresses: {}, workers: [] }, startedAt: "2026-12-28T00:00:00.000Z" },
+    { declaredCore: () => "7".repeat(40), endLock: () => {}, exit, ssh: (command) => {
+      if (command.startsWith("exec 9>")) throw Object.assign(new Error("ssh"), { status: 75 });
+      return state;
+    } }));
+    assert.equal(result.status, 2, result.out);
+    assert.equal(/it is already running as a11y-fleet-deploy/.test(result.out), own, result.out);
+    assert.equal(/fleet:stop -e unit=/.test(result.out), own, result.out);
+    assert.equal(/a deploy of named boxes is running \(named above\)/.test(result.out), !own, result.out);
+  }
 });
 
 // ---- the early check -------------------------------------------------------------------------------------
@@ -530,6 +546,7 @@ test("A11-1072: a play read as running past the budget still says STILL RUNNING 
   });
   assert.equal(status, 4);
   assert.match(out, /is STILL RUNNING past its/);
+  assert.match(out, new RegExp(`If it is hung, stop it with: pnpm run fleet:stop -e unit=${UNIT}\\n`));
 });
 
 /** `runBehindTheGates` for a put-back or a trial whose follow loses one read mid-play; returns what was written to the trial file. */
