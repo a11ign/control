@@ -1647,7 +1647,9 @@ test("#2832: strictness added through common_args LOSES to ansible.cfg's accept-
 
 const sshAvailable = spawnSync("ssh", ["-V"], { encoding: "utf8" }).status === 0;
 test("#2832: the same first-wins reading holds in real ssh (`ssh -G`)", { skip: sshAvailable ? false : "no ssh binary on this machine; the pure reading above still runs" }, () => {
-  const effective = (args: string) => spawnSync("ssh", ["-G", ...args.split(/\s+/), "192.0.2.99"], { encoding: "utf8" }).stdout;
+  // `-F /dev/null`: neither the account's ssh config nor the host's is read. In a sandbox with its own user namespace (atomaut's break-check) the host's files are not
+  // owned by a user ssh knows, and it refuses to start on them (A11-1248).
+  const effective = (args: string) => spawnSync("ssh", ["-F", "/dev/null", "-G", ...args.split(/\s+/), "192.0.2.99"], { encoding: "utf8" }).stdout;
   assert.match(effective(`${CFG_SSH_ARGS} -o StrictHostKeyChecking=yes`), /^stricthostkeychecking accept-new$/m);
   assert.match(effective(renderedSshArgs("a11y-worker-3", "yes")), /^stricthostkeychecking true$/m);
   assert.match(effective(renderedSshArgs("a11y-worker-3", "yes")), /^hostkeyalias a11y-worker-3$/m);
@@ -2039,6 +2041,23 @@ test("#5515: a DIFFERENT pin gives a different command (positive control: the pi
   assert.match(startUnitObserved({ chosen: "provision-role.yml", pin: other }).command, new RegExp(`a11y_expected_commit=${other}`));
 });
 
+/**
+ * The environment of every `ansible-playbook` this file starts: its remote temporary folder inside the test's own `dir`. Ansible's default is `~/.ansible/tmp` of the
+ * account, which neither `HOME` nor `ANSIBLE_HOME` moves, and a sandbox with a read-only home (atomaut's break-check) refuses it (A11-1248).
+ */
+const playEnv = (dir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, ANSIBLE_REMOTE_TMP: join(dir, ".ansible", "tmp") });
+
+test("A11-1248: a play started here keeps its remote temporary files inside the test's own folder", { skip: spawnSync("ansible-playbook", ["--version"]).status === 0 ? false : "ansible-playbook is not installed on this machine" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-tmp-"));
+  try {
+    const msg = "{{ lookup('ansible.builtin.config', 'remote_tmp', plugin_type='shell', plugin_name='sh') }}";
+    writeFileSync(join(dir, "play.json"), JSON.stringify([{ hosts: "localhost", gather_facts: false, connection: "local", tasks: [{ "ansible.builtin.debug": { msg } }] }]));
+    const ran = spawnSync("ansible-playbook", ["-i", "localhost,", join(dir, "play.json")], { encoding: "utf8", cwd: dir, env: playEnv(dir, { ...process.env, ANSIBLE_CONFIG: "", ANSIBLE_NOCOLOR: "1" }) });
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    assert.ok(ran.stdout.includes(`"msg": "${join(dir, ".ansible", "tmp")}"`), ran.stdout);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 /** The play's own tasks, by name, parsed with PyYAML (this package takes no npm dependency, ADR 0012). `provision.yml` keeps its fast-forward under `tasks:`, `provision-role.yml` under `pre_tasks:`. */
 function playTasks(names: string[], file = "provision-role.yml"): Record<string, unknown>[] {
   const script = "import sys,json,yaml\nplay=yaml.safe_load(open(sys.argv[1]))[0]\n"
@@ -2081,7 +2100,7 @@ function provisionGuest({ guestAt, expect, extra = {}, play = ROLE_PLAY }: { gue
   const playbook = join(dir, "play.json");
   writeFileSync(playbook, JSON.stringify([{ hosts: "all", gather_facts: false, vars: { a11y_repo_path: guest }, tasks: [shellTask, landed] }]));
   const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", playbook, "-e", JSON.stringify({ ...extra, ...(expect ? { a11y_expected_commit: expect === "first" ? first : second } : {}) })],
-    { encoding: "utf8", env: sandboxGitEnv({ ANSIBLE_CONFIG: "", ANSIBLE_NOCOLOR: "1" }) });
+    { encoding: "utf8", env: playEnv(dir, sandboxGitEnv({ ANSIBLE_CONFIG: "", ANSIBLE_NOCOLOR: "1" })) });
   return { status: ran.status, out: `${ran.stdout}${ran.stderr}`, head: git(guest, "rev-parse", "HEAD"), first, second };
 }
 
@@ -2391,7 +2410,7 @@ json.dump([{"hosts": "localhost", "gather_facts": False, "connection": "local", 
     assert.equal(lifted.status, 0, lifted.stderr);
     const varArgs = Object.entries(extra).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
     const ran = spawnSync("ansible-playbook", ["-i", "localhost,", join(dir, "ansible", "lifted.yml"), ...varArgs], { encoding: "utf8", cwd: dir,
-      env: { ...process.env, ANSIBLE_LOCALHOST_WARNING: "False", ANSIBLE_INVENTORY_UNPARSED_WARNING: "False", ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_CONFIG: join(dir, "ansible.cfg") } });
+      env: playEnv(dir, { ...process.env, ANSIBLE_LOCALHOST_WARNING: "False", ANSIBLE_INVENTORY_UNPARSED_WARNING: "False", ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_CONFIG: join(dir, "ansible.cfg") }) });
     assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
     return { ...JSON.parse(readFileSync(join(dir, "out.json"), "utf8")), pinnedCodeRan: existsSync(join(dir, "pinned-code-ran")) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -2422,7 +2441,7 @@ json.dump(out, open(sys.argv[2], "w"))
     assert.equal(lifted.status, 0, lifted.stderr);
     const started = Date.now();
     const ran = spawnSync("ansible-playbook", ["-i", join(dir, "inventory"), join(dir, "lifted.yml"), "-l", limit, ...(trial ? ["-e", "a11y_trial_version=9.8.7"] : [])], { encoding: "utf8", cwd: dir,
-      env: { ...process.env, ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_CONFIG: join(dir, "ansible.cfg"), ANSIBLE_INTERPRETER_PYTHON_FALLBACK: "auto_silent", ANSIBLE_DEPRECATION_WARNINGS: "False" } });
+      env: playEnv(dir, { ...process.env, ANSIBLE_HOME: join(dir, ".ansible"), ANSIBLE_CONFIG: join(dir, "ansible.cfg"), ANSIBLE_INTERPRETER_PYTHON_FALLBACK: "auto_silent", ANSIBLE_DEPRECATION_WARNINGS: "False" }) });
     const ms = Date.now() - started;
     const recap: Record<string, { ok: number; failed: number; skipped: number }> = {};
     for (const m of ran.stdout.matchAll(/^(\S+)\s*: ok=(\d+)\s.*?failed=(\d+)\s+skipped=(\d+)/gm)) recap[m[1]!] = { ok: Number(m[2]), failed: Number(m[3]), skipped: Number(m[4]) };

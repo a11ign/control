@@ -27,12 +27,12 @@ const PINNED_LAYERS = Object.fromEntries(
 
 /**
  * The commands the core's `package.json` started with `packages/control` in them, at a11ign/a11ign `70361744f`: 31, less `fleet:patch-schedule`, which A11-205
- * deleted with the patch window. The freeze's own commands are `FREEZE_COMMANDS` below.
+ * deleted with the patch window; and `fleet:stop`, which A11-1248 added. The freeze's own commands are `FREEZE_COMMANDS` below.
  */
 const COMMANDS = [
   "doctor", "worker:code", "fleet:status", "fleet:link-view", "fleet:discover", "fleet:wake", "fleet:auto-off", "fleet:auto-off-schedule",
   "lab:job", "lab:pipeline", "lab:failed-units", "lab:watch", "fleet:watch", "lab:status", "lab:log", "fleet:tailscale",
-  "fleet:deploy", "fleet:sleep", "fleet:provision", "fleet:patch", "lab:fetch", "lab:stop", "lab:clear-failed", "lab:reset", "lab:corpus-schedule",
+  "fleet:deploy", "fleet:sleep", "fleet:provision", "fleet:patch", "lab:fetch", "lab:stop", "fleet:stop", "lab:clear-failed", "lab:reset", "lab:corpus-schedule",
   "fleet:recover", "fleet:logs", "fleet:os-rollback", "fleet:inventory-install", "fleet:control-host-install",
 ];
 
@@ -42,8 +42,8 @@ const targetOf = (command: string): string | undefined => /(?:node |ansible-play
 /** A11-205: the freeze's commands. The daily run and the one-box proof go through the wrapper; the timer is installed by its own playbook. */
 const FREEZE_COMMANDS = ["fleet:freeze", "fleet:freeze-proof", "fleet:freeze-schedule", "fleet:drift"];
 
-test("the 30 commands are control's, none reaches into `packages/control`, and each names a file this repository holds", () => {
-  assert.equal(COMMANDS.length, 30, "positive control: the list is the 31 the row names, less the patch window's timer");
+test("the 31 commands are control's, none reaches into `packages/control`, and each names a file this repository holds", () => {
+  assert.equal(COMMANDS.length, 31, "positive control: the list is the 31 the row names, less the patch window's timer, and `fleet:stop`");
   const problems: string[] = [];
   for (const name of [...COMMANDS, ...FREEZE_COMMANDS]) {
     const command = manifest.scripts[name];

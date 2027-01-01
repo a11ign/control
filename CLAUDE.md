@@ -7,7 +7,7 @@ atomaut budget run --name=control-check -- pnpm run check       # everything, ab
 
 It is what CI runs (`ci.yml` calls the same script), laid into the core at `CORE_REF`. `pnpm test` and `pnpm run typecheck` read `scripts/` only, never `src/`: neither is enough.
 
-`--changed` runs types and lint over the whole package, the root's tests, every changed test file first, then the tests that import a changed module or name a changed file, and, when a file that is not `.ts` changed or any file was added or deleted, the tests that list a directory. **It does not run** the other tests, nor a slow test file (`scripts/check/slow-tests.ts`) that the change only reaches (unless it edits a `*.fixture.ts` in that test's folder): that one is printed as `NOT RUN`, with its command. A test that scans the sources is not run when a `.ts` file was only edited, and it cannot see what a moved layer (`deploy-pins.json`) or `CORE_REF` changes, so run everything after moving either.
+`--changed` runs types and lint over the whole package, the root's tests, every changed test file first, then the tests that import a changed module or name a changed file, and the tests that list a directory (a module that lists one and is no test is added only when a file that is not `.ts` changed or any file was added or deleted). **It does not run** the other tests, nor a slow test file (`scripts/check/slow-tests.ts`) that the change only reaches (unless it edits a `*.fixture.ts` in that test's folder): that one is printed as `NOT RUN`, with its command. It cannot see what a moved layer (`deploy-pins.json`) or `CORE_REF` changes in the code that is installed, so run everything after moving either.
 
 CI runs the package's tests in shards, one runner each. `pnpm run check --part=suite --shard=<i>/<n>` runs one of them (the matrix of `suite` in `ci.yml` holds `n`), and a new test file that takes over 35 s in CI goes in `scripts/check/slow-tests.ts`, whose seconds share the files out.
 
@@ -99,6 +99,7 @@ pnpm run lab:job -- -e job=capture-real-pages -e worker=a11y-worker-2 -e role=tr
 pnpm run lab:status                              # every a11y-job-* unit and its state
 pnpm run lab:status -e job=train                 # systemd's view + the journal + the run's own progress file
 pnpm run lab:stop -e job=capture                 # end one deliberately; reports what it discards first
+pnpm run fleet:stop -e unit=a11y-fleet-deploy    # end one hung FLEET play, by the exact unit a refusal prints (A11-1248)
 ```
 
 `lab:stop` exists because the unit name is the lock, so `lab:job` REFUSES a second job of that name — and
@@ -107,6 +108,9 @@ was written to close. It refuses a unit that is not running and names the state 
 "it was already finished" and "I stopped your job" are different outcomes.
 
 Three systemd-polling rules, pinned by `lab-job.test.ts`: exit on a positive verdict never a marker's absence; prove a waiter's condition can be true before backgrounding it; poll `SubState` until it LEAVES `running`, never `is-active`. [Incidents →](docs/operational-lessons.md#three-systemd-polling-facts-and-the-pct-exec-history)
+
+**`fleet:stop` is the fleet's equivalent** (A11-1248, `ansible/fleet-stop.yml`). It takes one exact unit of a play, `a11y-fleet-<play>` or `a11y-fleet-deploy-<run id>`, refuses a
+service of the same prefix and a unit that is not in progress, prints what it is about to stop, reads the state back after, and touches no lease, lock or trial record. A box may be left mid-reboot, so run the play again.
 
 **A job of a given name is refused, not killed, while one is running.** The unit name is the lock and it
 holds against the ssh path too, which an in-process flag could not.

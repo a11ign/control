@@ -280,6 +280,10 @@ a11y-worker-7:   box given 2026-12-28T23:48:54.683Z, deploy started 2026-12-28T2
 
 The wait is counted from "box given", so the checks before the lease (about 42 s from the command's start here, read on two machines' clocks) are not in it. A first pair, without `--allow-offline`, was refused before any unit started (the parked boxes 2 to 5 did not answer), so it is no reading. Both boxes were then put back with one deploy without `--trial`, which read each back on the manifest.
 
+### Stopping a hung play (A11-1248)
+
+A deploy that hangs keeps its unit, and a second run on its boxes is refused. `pnpm run fleet:stop -e unit=<unit>` ends it, with the unit the refusal prints (`a11y-fleet-deploy-<run id>` for named boxes). It touches no lease: a command still watching exits 7 and gives its hold back, and otherwise the hold lapses (`ansible/README.md`).
+
 ### Our NVDA on named boxes (A11-814, A11-1094, A11-1134)
 
 Every box has the build `ansible/files/own-nvda.json` names (A11-933): a deploy without `--trial` and provisioning install it (`ansible/tasks/install-own-nvda.yml`), and a deploy fails on a box without it. They read the build from `/var/lib/a11y/own-nvda` on the control machine. After a pull request moves the pin, and before the deploy, put it there with `pnpm run fleet:own-nvda -- --fetch-pinned`, on a machine that has `gh`. Until then a deploy refuses and changes nothing.
@@ -410,6 +414,8 @@ fleet status            # one line per listed box (name, condition, hours, since
 The board runs `fleet status --json` every hour. `boxAlerts` holds one entry per box: `unreachable` for more than 24 h, or ready but off `deploy-pins.json` for more than 2 h, from the since-record the sweep timer (`a11y-fleet-sweep.timer`) keeps in `/var/lib/a11y-fleet-sweep/since.json`. The thresholds are applied once, in `src/fleet-since.ts`, so `fleet status` and `pnpm run fleet:status` cannot disagree about a box. The command only reads: it wakes no box and never writes the record. The compare runs on the control plane, in `/root/control`, the tree the sweep uses.
 
 **Control's own checkouts are listed too (A11-839),** as `off-build`, because the board knows no other word for it: `control-machine:/root/control`, `control-machine:/root/fleet-jobs` and `agents-host:~/.atomaut/fleet-cli`. Each is one entry (`check: "copy"`, and `reason` says why) when it is more than 24 h behind `main`, when its updater has been failing for 24 h, or when the updater's state file is missing or 24 h old. `/root/control` is listed as soon as its last follow failed or the manifest cannot be read from it. While the manifest cannot be read, the sweep and the drift check list no box as off the build, because that cannot be told. `copies` says how every copy stands: `[{ "copy", "commit", "behindSince", "failure" }]`. The agents host's copy is there only when the installed command is the one that runs.
+
+**A failed control-plane unit that is about no box is listed too (A11-1248),** as `off-build` with `check: "unit"`: `control-machine:a11y-gate-heartbeat.service`, whose `since` is when the failed run ended and whose `reason` gives systemd's result and the command that shows the journal. While the unit runs again the journal says how its last finished run ended. A systemd that cannot be asked is an entry that says so (`src/failed-units/` holds the list of units).
 
 `parked` lists the boxes `ansible/park.yml` took out of the fleet until a person checks them: `[{ "box", "since", "reason", "answering" }]`. A parked box is never in `boxAlerts`. `answering: true` means it serves `/health` again and waits to be patched and unparked. A job that names a parked box fails with the reason, and `ready` or a count never takes one.
 

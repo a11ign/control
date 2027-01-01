@@ -43,8 +43,31 @@ test("a changed test file is run first, committed or not", () => {
 });
 
 test("a changed module is handed to --related", () => {
-  assert.deepEqual(selected((checkout) => write(checkout, { "src/a.ts": "export const a = 2;\n" })), { changedTests: [], related: ["src/a.test.ts", "src/a.ts", "src/slow.test.ts"], changedFixtures: [] });
+  assert.deepEqual(selected((checkout) => write(checkout, { "src/a.ts": "export const a = 2;\n" })), { changedTests: [], related: ["src/a.test.ts", "src/a.ts", "src/slow.test.ts", "src/walk.test.ts"], changedFixtures: [] });
 }); // both tests name `a.ts`, so they are handed over with it
+
+test("an edit of a `.ts` file reaches the test that scans the sources, and not a module that does", () => {
+  const { related } = selected((checkout) => {
+    write(checkout, { "src/scan.ts": "readdirSync(src);\n" });
+    git(checkout, "add", "src/scan.ts");
+    git(checkout, "commit", "--quiet", "-m", "a scanner that is no test");
+    git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
+    write(checkout, { "src/a.ts": "export const a = 2;\n" });
+  });
+  assert.ok(related.includes("src/walk.test.ts"), "the scanning test");
+  assert.ok(!related.includes("src/scan.ts"), "not the scanning module");
+});
+
+test("a moved layer reaches the tests that list a directory and the module that names its file", () => {
+  const { related } = selected((checkout) => {
+    write(checkout, { "src/pins.ts": 'read("deploy-pins.json");\n', "deploy-pins.json": "{}\n" });
+    git(checkout, "add", ".");
+    git(checkout, "commit", "--quiet", "-m", "pins");
+    git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
+    write(checkout, { "deploy-pins.json": "{ }\n" });
+  });
+  assert.deepEqual(related, ["src/pins.ts", "src/walk.test.ts"]);
+});
 
 test("a changed playbook reaches the test that names it, and not one that names a longer name or only lists", () => {
   assert.deepEqual(selected((checkout) => write(checkout, { "ansible/deploy.yml": "two\n" })).related, ["src/play.test.ts", "src/walk.test.ts"]);
@@ -95,7 +118,7 @@ test("`--changed` runs the quick part, then the changed test files, then what th
   const { results, commands } = ran({ changed: true }, { "src/a.ts": "2\n", "src/a.test.ts": "2\n" }, ["src/a.test.ts", "src/walk.test.ts", "src/slow.test.ts"]);
   assert.deepEqual(commands.slice(QUICK), [
     "rstest run --include src/a.test.ts",
-    "rstest list --filesOnly --include **/*.test.ts --related src/a.test.ts src/a.ts src/slow.test.ts",
+    "rstest list --filesOnly --include **/*.test.ts --related src/a.test.ts src/a.ts src/slow.test.ts src/walk.test.ts",
     "rstest run --include src/walk.test.ts",
   ]);
   assert.match(results.at(-1)!.notes![0], /^NOT RUN \(slow, 700 s\): src\/slow\.test\.ts\. To run it: cd \/core && pnpm exec rstest run .*--include packages\/control\/src\/slow\.test\.ts$/);

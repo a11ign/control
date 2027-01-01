@@ -42,7 +42,7 @@ test("A11-1094: two deploys that share a box do not: the lease refuses, and afte
   const lapsed = await control.run({ holder: "c", boxes: "w4,w5", owner: "A11-2" });
   assert.equal(lapsed.status, 2, lapsed.out);
   assert.match(lapsed.out, /a play is running on w4, w5 or over the whole fleet/);
-  assert.match(lapsed.out, new RegExp(`${first.unit}\\.service is running on w3, w4`));
+  assert.match(lapsed.out, new RegExp(`${first.unit}\\.service is running on w3, w4\\. If it is hung, stop it with: pnpm run fleet:stop -e unit=${first.unit}\\n`));
   assert.deepEqual(control.held(), {}, "the refused run keeps nothing");
   assert.deepEqual(control.records().map((record) => record.owner), ["A11-1", "A11-1"], "and writes nothing over the first's records");
   assert.deepEqual(openClaims(control), ["w3,w4"]);

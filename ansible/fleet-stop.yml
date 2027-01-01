@@ -1,0 +1,111 @@
+---
+# Stop a fleet play that hangs, deliberately (A11-1248).
+#
+#     pnpm run fleet:stop -e unit=a11y-fleet-provision-role
+#
+# A second run of a play is refused while its unit runs (A11-901), so a play that hangs, or one the command gave up watching, had no way to end but
+# `systemctl stop` by hand on the control plane. The unit name is the one the refusal prints.
+#
+# It takes ONE EXACT UNIT of a play and nothing else: `a11y-fleet-<play>`, or `a11y-fleet-deploy-<run id>` for a deploy of named boxes. The long-running
+# services share the prefix (`a11y-fleet-jobs`, `a11y-fleet-drift` and others), and `systemctl stop` takes patterns, so a prefix is not enough.
+#
+# It touches no lease, lock or trial record: a command still watching sees an interrupted run (exit 7) and gives its hold back, and otherwise the hold
+# lapses by itself, as after any lost command.
+- name: The control plane must be in the inventory before anything claims to have run
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The control plane must be in the inventory
+      ansible.builtin.include_tasks: tasks/require-inventory-group.yml
+      vars:
+        inventory_group: a11y_control
+        inventory_group_noun: control plane
+
+    - name: The control-plane key must be supplied
+      ansible.builtin.include_tasks: tasks/require-control-plane-key.yml
+
+- name: Stop a fleet play that is still running
+  hosts: a11y_control
+  gather_facts: false
+  vars:
+    # `PLAYBOOKS` of `src/fleet-playbook.ts`, less `.yml`; `fleet-stop-play.test.ts` holds the two equal.
+    fleet_stop_plays: ["deploy", "sleep", "provision-role", "recover", "inventory-install", "control-host-install", "os-rollback", "collect-logs", "patch", "freeze", "freeze-proof", "display-power", "own-nvda"]
+    fleet_stop_show: [systemctl, show, -p, ActiveState, -p, SubState, -p, Description, -p, ExecMainStartTimestamp, -p, InvocationID]
+    # `isInProgress` of `src/fleet-play-unit.ts`.
+    fleet_stop_busy_states: [activating, deactivating, reloading]
+    # What `show` answered before the stop and after it, as properties. Read only by the tasks that follow each.
+    fleet_stop_was: "{{ dict(fleet_stop_before.stdout_lines | map('split', '=', 1)) }}"
+    fleet_stop_now: "{{ dict(fleet_stop_after.stdout_lines | map('split', '=', 1)) }}"
+
+  tasks:
+    - name: One exact unit of a fleet play must be named
+      ansible.builtin.assert:
+        that:
+          - unit is defined
+          - >-
+            unit in (fleet_stop_plays | map('regex_replace', '^', 'a11y-fleet-') | list)
+            or unit is match('a11y-fleet-deploy-[a-z0-9-]+$')
+        fail_msg: >-
+          Pass -e unit=<unit>, the exact name the refusal of a second run prints: a11y-fleet-<play>, or a11y-fleet-deploy-<run id>.
+          Got '{{ unit | default("nothing") }}'. Nothing was stopped.
+
+    - name: What is this unit doing right now
+      ansible.builtin.command:
+        argv: "{{ fleet_stop_show + [unit] }}"
+      register: fleet_stop_before
+      changed_when: false
+      failed_when: false
+
+    - name: Refuse to stop what is not in progress, and say what it is instead
+      ansible.builtin.assert:
+        that: >-
+          fleet_stop_was.ActiveState | default('') in fleet_stop_busy_states or fleet_stop_was.SubState | default('') == 'running'
+        fail_msg: >-
+          {{ unit }} is ActiveState={{ fleet_stop_was.ActiveState | default('unread') }} (SubState={{ fleet_stop_was.SubState | default('unread') }}), not in progress,
+          so there is nothing to stop. Nothing was stopped.
+
+    # BEFORE the stop: afterwards the unit is gone, and which run was cut off is what the operator wants to know.
+    - name: The last lines of the run about to be stopped
+      ansible.builtin.command:
+        argv: >-
+          {{ ['journalctl']
+             + (['_SYSTEMD_INVOCATION_ID=' ~ fleet_stop_was.InvocationID] if fleet_stop_was.InvocationID | default('') is match('[0-9a-f]{32}$') else ['-u', unit])
+             + ['-n', '20', '--no-pager', '-o', 'cat'] }}
+      register: fleet_stop_journal
+      changed_when: false
+      failed_when: false
+
+    - name: What is about to be stopped
+      ansible.builtin.debug:
+        msg: >-
+          {{ [unit ~ ' (' ~ fleet_stop_was.Description | default('no description') ~ ')',
+              'running since ' ~ fleet_stop_was.ExecMainStartTimestamp | default('unknown'),
+              'its last journal lines:'] + fleet_stop_journal.stdout_lines }}
+
+    - name: "Stop it: {{ unit }}"
+      ansible.builtin.command:
+        argv: [systemctl, stop, "{{ unit }}"]
+      changed_when: true
+      # The read-back decides, and it says what to do.
+      failed_when: false
+
+    - name: Read the state back
+      ansible.builtin.command:
+        argv: "{{ fleet_stop_show + [unit] }}"
+      register: fleet_stop_after
+      changed_when: false
+      failed_when: false
+
+    - name: It must no longer be in progress
+      ansible.builtin.assert:
+        that:
+          - fleet_stop_now.ActiveState | default('') != ''
+          - fleet_stop_now.ActiveState not in fleet_stop_busy_states
+          - fleet_stop_now.SubState | default('') != 'running'
+        fail_msg: >-
+          {{ unit }} is ActiveState={{ fleet_stop_now.ActiveState | default('unread') }} (SubState={{ fleet_stop_now.SubState | default('unread') }}) after
+          `systemctl stop`. Do not assume it stopped: check `journalctl -u {{ unit }}` on the control plane. A box may have been left mid-reboot: once the
+          unit is no longer running, run the same fleet command again.
+        success_msg: >-
+          {{ unit }} stopped (ActiveState={{ fleet_stop_now.ActiveState | default('unread') }}). A box may have been left mid-reboot: run the same fleet command
+          again.

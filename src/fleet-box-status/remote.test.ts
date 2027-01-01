@@ -22,7 +22,7 @@ const HOUR = 3_600_000;
 const NO_CHECKS: Checks = { freeze: null, drift: null };
 /** The answer when control's own copies are on `main`. */
 const statusOf = (r: Reading, now: Date, checks: Checks = NO_CHECKS) => boxStatusOf(r, now, checks, copiesOnMain(now));
-const remoteOf = (read: () => Promise<Reading>) => remote({ read, checks: () => NO_CHECKS, copies: () => copiesOnMain(new Date()) });
+const remoteOf = (read: () => Promise<Reading>) => remote({ read, checks: () => NO_CHECKS, copies: () => copiesOnMain(new Date()), units: () => [] });
 const never = { offBuildSince: null, offBuildFields: [] as never[] };
 
 /** A reading as `fleetStatus` builds it: the record's `since` report over the live rows and drift. */
@@ -200,7 +200,7 @@ test("A11-839: an installed worker the manifest does not pin is one alert on /ro
     const sincePath = join(root, "since.json");
     writeFileSync(sincePath, JSON.stringify({ version: 1, sweptAt: hoursAgo(1), boxes: { "a11y-worker-2": { unreachableSince: hoursAgo(30), offBuildSince: null, offBuildFields: [] },
       "a11y-worker-9": { unreachableSince: null, offBuildSince: hoursAgo(9), offBuildFields: ["Edge"] } } }));
-    const result = await remote({ now: () => now, checks: () => NO_CHECKS, copies: () => ({ ...copiesOnMain(now), control: { ...copyAt(now), pinsChangedAt: hoursAgo(2) } }),
+    const result = await remote({ now: () => now, checks: () => NO_CHECKS, units: () => [], copies: () => ({ ...copiesOnMain(now), control: { ...copyAt(now), pinsChangedAt: hoursAgo(2) } }),
       read: () => readLive({ sincePath, trialsPath: join(root, "absent"), expected: () => { throw new Error(installedReleaseRefusal("nvda-worker", { root, checkoutAt: () => false })!); },
         workers: () => ["a11y-worker-2", "a11y-worker-9"].map((name) => ({ name, url: "http://192.0.2.2:8765" })),
         probe: async (box) => box.name === "a11y-worker-2" ? { ...box, reachable: false, error: "down" } : { ...box, reachable: true, health: { ok: true, ready: true, busy: false } } }) });
@@ -210,6 +210,22 @@ test("A11-839: an installed worker the manifest does not pin is one alert on /ro
       [["a11y-worker-2", "unreachable", hoursAgo(30)], ["control-machine:/root/control", "off-build", hoursAgo(2)]], "which boxes are off the build cannot be told");
     assert.match(copies[0].failure, /@0\.23\.11 is installed here/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("A11-1248: the remote half asks systemd itself, and lists a failed heartbeat after the boxes", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "fleet-units-"));
+  const path = process.env["PATH"];
+  try {
+    writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nprintf 'ActiveState=failed\\nResult=exit-code\\nInactiveEnterTimestamp=@1798804800\\n'\n", { mode: 0o755 });
+    process.env["PATH"] = `${bin}:${path}`;
+    const result = await remote({ read: async () => reading(recordOf({}, new Date()), {}), checks: () => NO_CHECKS, copies: () => copiesOnMain(new Date()) });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).boxAlerts.map(({ box, check, since }: Record<string, string>) => [box, check, since]),
+      [["control-machine:a11y-gate-heartbeat.service", "unit", "2027-01-01T12:00:00.000Z"]]);
+  } finally {
+    process.env["PATH"] = path;
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
 
 test("A11-839: a sweep record that is too old still refuses, whatever is wrong with the manifest", () => {

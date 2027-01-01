@@ -61,10 +61,12 @@ export function selectTests(checkout: string, changes: readonly Change[]): Selec
   const changed = reaching.map((change) => change.path).filter(here);
   const names = [...new Set(reaching.map((change) => basename(change.path)))];
   // Only these can change what a directory listing holds, or be read by a test that lists one and names no file.
+  // An edit of a `.ts` file changes neither, but a test that scans the sources reads what it says (A11-1248). A module that lists a directory is then left out: it would pull in all its importers.
   const listingsReached = reaching.some((change) => change.status !== "modified" || !change.path.endsWith(".ts"));
+  const listingCounts = (path: string): boolean => listingsReached || (reaching.length > 0 && isTest(path));
   const readers = sourceFiles(checkout).filter((path) => {
     const source = readFileSync(join(checkout, path), "utf8");
-    return names.some((name) => namedBy(source, name)) || (listingsReached && LISTS_A_DIRECTORY.test(source));
+    return names.some((name) => namedBy(source, name)) || (listingCounts(path) && LISTS_A_DIRECTORY.test(source));
   });
   const modules = changed.filter((path) => path.startsWith("src/") && path.endsWith(".ts"));
   return { changedTests: changed.filter(isTest), related: [...new Set([...modules, ...readers])].sort(), changedFixtures: modules.filter((path) => path.endsWith(".fixture.ts")) };

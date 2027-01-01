@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { wakeFleet } from "../fleet-wake.ts";
 import { LeaseLedger } from "../fleet-leases/ledger.ts";
 import { inventoryResolver } from "./boxes.ts";
@@ -15,7 +14,9 @@ import { main, realDeps, waitForJob } from "./cli.ts";
 import type { Deps } from "./cli.ts";
 import { ledgerClaims } from "./claims.ts";
 import { remote } from "./remote.ts";
+import { gate } from "./fake-fleet.ts";
 import { PAGES, harness } from "./runner.fixture.ts";
+import { until } from "./service-process.fixture.ts";
 import { renderView } from "./view.ts";
 import type { JobView } from "./view.ts";
 
@@ -40,12 +41,12 @@ function cliDeps(answer: string, out: string[], err: string[] = []): Deps {
   return { ...realDeps(), askPage: async () => null, transport: () => ({ file: process.execPath, args: ["-e", script] }), out: (text) => out.push(text), err: (text) => err.push(text) };
 }
 
-/** A wake in which the boxes of `dead` never answer; it counts its calls and can take `ms` of real time. */
-function waking(dead: string[], ms = 0) {
+/** A wake in which the boxes of `dead` never answer; it counts its calls and ends when `heldUntil` resolves. */
+function waking(dead: string[], heldUntil?: Promise<unknown>) {
   const calls: string[][] = [];
   const wake = (async (targets) => {
     calls.push(targets.map((t) => t.name));
-    await delay(ms);
+    await heldUntil;
     return targets.map((t) => dead.includes(t.name)
       ? { ...t, state: "no-answer", packets: 15, detail: `EHOSTUNREACH: connect EHOSTUNREACH ${t.host}:8765` }
       : { ...t, state: "woken", packets: 1 });
@@ -152,27 +153,42 @@ test("two passes with one box left still run, and the job says two passes of a p
 });
 
 /**
- * A wake that takes longer than the ledger's grace, at 1/1000 of the real times: the grace is 300 ms for 300 s. The tick is held all the while, so only the
- * timer keeps the job's place, the running job's lease and a waiting job's place.
+ * A wake that takes longer than the ledger's grace. The tick is held all the while, so only the timer keeps the job's place and a waiting job's place.
+ * The ledger and the runner read a clock the test moves (A11-1248), so a busy host cannot lapse a place: each step of it is shorter than the grace, and
+ * the next is taken only once both places are renewed at the new time.
  */
 test("a wake longer than the ledger's grace: the job still starts, wakes its boxes once, and a job waiting behind it keeps its place", async () => {
-  const { boxes, calls } = waking(["w3"], 800);
+  const graceMs = 300;
+  let clock = Date.UTC(2026, 9, 25, 10);
+  const now = () => clock;
+  const woken = gate();
+  const { boxes, calls } = waking(["w3"], woken.opened);
   const ledgerDir = mkdtempSync(join(tmpdir(), "dropped-at-start-"));
-  const ledger = new LeaseLedger(join(ledgerDir, "ledger.json"));
-  const t = harness({ boxes, claims: ledgerClaims(ledger, { graceMs: 300 }), renewEveryMs: 50 }, { ledger });
+  const ledger = new LeaseLedger(join(ledgerDir, "ledger.json"), { now });
+  const t = harness({ boxes, claims: ledgerClaims(ledger, { graceMs }), renewEveryMs: 50, now }, { ledger });
   const id = t.submit(NAMED);
   const behind = t.submit({ kind: "named", names: ["w2"] });
-  let behindPlaced: unknown = null;
-  const looking = setTimeout(() => { behindPlaced = ledger.place(behind); }, 700);
   const waiting = t.store.readRequest(behind);
   assert.ok(waiting?.ok);
-  ledgerClaims(ledger, { graceMs: 300 }).enqueue(waiting.value);
-  await t.drain();
-  clearTimeout(looking);
+  ledgerClaims(ledger, { graceMs }).enqueue(waiting.value);
+  const drained = t.drain();
+  await until("the wake to start", () => calls.length === 1);
+  const started = clock;
+  try {
+    while (clock - started <= 3 * graceMs) {
+      clock += 200;
+      await until(`both places to be renewed ${clock - started} ms into the wake`, () =>
+        ledger.queued().filter((w) => (w.id === id || w.id === behind) && w.expiresAt === clock + graceMs).length === 2, 10_000);
+    }
+  } finally {
+    // The wake ends however the waits went: a run left in it holds its timer, and the file would never end to say what failed.
+    woken.open();
+    await drained;
+  }
   assert.equal(t.state(id).state, "done");
   assert.deepEqual(calls[0], NAMES);
   assert.equal(calls.filter((c) => c.length === 3).length, 1, "the dead box is woken once, not on every retry");
-  assert.ok(behindPlaced, "the waiting job is still in the queue 700 ms in, past the grace");
+  assert.ok(ledger.place(behind), "the waiting job is still in the queue, well past the grace");
   t.done();
   rmSync(ledgerDir, { recursive: true, force: true });
 });
