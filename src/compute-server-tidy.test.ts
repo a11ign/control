@@ -62,7 +62,7 @@ function onAServer(look: (server: Server) => void) {
     mkdirSync(join(home, "bin"));
     // `at-work` holds the units that are active.
     writeFileSync(join(home, "bin/systemctl"), '#!/bin/sh\nfor unit; do :; done\ngrep -qx "$unit" "$HOME/at-work" 2>/dev/null\n', { mode: 0o755 });
-    look({ home, put, pass, tidy: (word, env = {}) => run(TIDY, [word], env), ask: (asked, env = {}) => run(GATE, [], { SSH_ORIGINAL_COMMAND: asked, ...env }),
+    look({ home, put, pass, tidy: (word, env = {}) => run(TIDY, word.split(" "), env), ask: (asked, env = {}) => run(GATE, [], { SSH_ORIGINAL_COMMAND: asked, ...env }),
       files: () => filesBelow(home).sort() });
   } finally {
     execFileSync("chmod", ["-R", "u+rwx", home]);
@@ -251,7 +251,8 @@ test("a --before that names a removed pass is refused at once, with the day, and
 
 /** The pass's own process, as its unit runs it: `foresay-loop` is a stand-in that says it was run. */
 function read(server: Server, env: Record<string, string> = {}) {
-  writeFileSync(join(server.home, "bin/foresay-loop"), '#!/bin/sh\necho the pass was read\n', { mode: 0o755 });
+  // What foresay-loop does, without its containers.
+  writeFileSync(join(server.home, "bin/foresay-loop"), `#!/bin/sh\npython3 ${TIDY} before-pass "$@" || exit\necho the pass was read\n`, { mode: 0o755 });
   mkdirSync(join(server.home, "runs/next"), { recursive: true });
   const { status, stderr } = spawnSync("python3", [GATE, "read", "next", "out"], { encoding: "utf8", env: { HOME: server.home, PATH: `${join(server.home, "bin")}:${process.env["PATH"]}`, FORESAY_GATE_FREE_BYTES: PLENTY, ...env } });
   assert.equal(status, 0, stderr);
@@ -264,6 +265,16 @@ test("the removal runs before a pass begins, and the pass's log says what it rem
   server.pass("later", 100);
   assert.match(read(server), /removed 2 folders and freed 0\.0 GB[^\n]*\nthe pass was read\n$/);
   assert.equal(existsSync(join(server.home, own("later"), "pass-later")), false);
+}));
+
+test("a pass started by hand is refused a removed --before the same way, and begins nothing", () => onAServer(({ home, put, pass, tidy }) => {
+  put("runs/old/readings-removed", 1, "2027-01-01\n");
+  pass("other", 100);
+  tidy("remove");
+  pass("later", 100);
+  const ran = tidy(`before-pass out --only 18100 --before ${home}/${OUT}/old`);
+  assert.deepEqual([ran.status, ran.said], [2, "foresay-tidy: the pass old: its readings were removed on 2027-01-01\n"]);
+  assert.equal(existsSync(join(home, own("later"), "pass-later")), true);
 }));
 
 test("a removal that fails says so, and the pass is read all the same", () => onAServer((server) => {
@@ -316,7 +327,7 @@ test("the server is given the removal before the gate that imports it, and runs 
   const task = (name: string) => play.tasks[names.indexOf(name)];
   const installed = task("What is removed of old passes")["ansible.builtin.copy"];
   assert.deepEqual([installed.dest, installed.mode], ["/usr/local/bin/foresay_tidy.py", "0755"]);
-  assert.ok(names.indexOf("What is removed of old passes") < names.indexOf("What another computer may ask of Foresay here"));
+  assert.ok(names.indexOf("What is removed of old passes") < Math.min(names.indexOf("The command that starts a pass"), names.indexOf("What another computer may ask of Foresay here")));
   const [service, timer] = task("The daily removal of old passes").loop;
   assert.match(service.content, new RegExp(`User=foresay\\nExecStart=${installed.dest} auto\\n`));
   assert.match(timer.content, /OnCalendar=daily\nPersistent=true\n/);

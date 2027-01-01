@@ -24,14 +24,15 @@ function filledIn() {
   });
 }
 
-/** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. */
-function start(user: string, words: string[], checkout?: string) {
+/** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. The step before a pass is a stand-in that ends as `tidyEnds` says. */
+function start(user: string, words: string[], checkout?: string, tidyEnds = 0) {
   const home = mkdtempSync(join(tmpdir(), "foresay-loop-"));
   try {
     for (const repo of ["repo", ...(checkout ? [checkout] : [])]) {
       mkdirSync(join(home, repo, "middleware/agreement"), { recursive: true });
       writeFileSync(join(home, repo, "middleware/agreement/dev_loop.sh"), 'printf "%s\\n" "in=$PWD" "words=$*" "$(env)"\nexit 7\n');
     }
+    writeFileSync(join(home, "foresay_tidy.py"), `#!/bin/sh\necho "tidy: $*"\nexit ${tidyEnds}\n`, { mode: 0o755 });
     writeFileSync(join(home, "id"), `#!/bin/sh\n[ "$1" = -un ] && echo ${user} || echo 1500\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay-loop"), filledIn());
     const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }) } });
@@ -60,6 +61,12 @@ test("the Node a pass goes by is in foresay's home, where its copies see it", ()
 test("a pass handed in through the gate runs in the checkout that was made for it", () => {
   const { said } = start("foresay", ["out"], "runs/one/repo");
   assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/runs/one/repo")));
+});
+
+test("the removal is asked before a pass with the pass's arguments, and where it ends otherwise than well nothing is read", () => {
+  assert.equal(start("foresay", ["out", "--full", "why"]).said[0], "tidy: before-pass out --full why");
+  const { status, said } = start("foresay", ["out", "--full", "why"], undefined, 75);
+  assert.deepEqual([status, said], [75, ["tidy: before-pass out --full why", ""]]);
 });
 
 test("nobody but foresay starts one", () => {

@@ -4,6 +4,8 @@
     foresay_tidy.py list      says what would be removed and how much that frees; nothing changes
     foresay_tidy.py remove    removes it, and from then on the runs before each pass and once a day remove too
     foresay_tidy.py auto      what those runs do: `remove` once one `remove` was made by hand, `list` until then
+    foresay_tidy.py before-pass <dev_loop.sh's arguments>
+                              what foresay-loop does before every pass, also one started by hand: refuses a --before whose readings were removed, runs `auto`, and ends 75 where the disk is still too full
 
 Kept whole: a pass under way or waiting, each pass that one of those names with --before, the newest three full passes, every pass of the last 48 hours, and a pass with a file `keep` in one of its folders.
 Of every other pass the raw readings and the scratch of its scoring go; its tables, misses and logs stay. An unfinished reading older than 24 hours goes, also of a pass that is otherwise kept, unless the
@@ -18,13 +20,14 @@ HOUR, GB = 3600, 10 ** 9
 KEPT_AGE, UNFINISHED_AGE = 48 * HOUR, 24 * HOUR
 FULL_KEPT = 3
 FLOOR = 30 * GB      # with less free than this no pass is begun
+NOT_BEGUN = 75      # the exit of a pass that was not begun for want of disk
 # What scoring writes in an out folder and no comparison reads. What they do read stays: pass.json, dev-figure.json, scored/, only/after/scored, and units/ (next_batch.py, miss_groups.py and why.py read the pass before's).
 SCRATCH = ('work', 'scrolled', 'replayed', 'replayed-before', 'replay-work', 'only/*/work', 'only/*/readings')
 UNFINISHED = re.compile(r'pass-(.+)-\d{8}T\d{6}Z-\d+')      # dev_loop.sh's name of a reading until every build of it was read
 READINGS_NAME = re.compile(r'pass-(.+)|spoiled-pass-(.+?)(?:-\d{8}T\d{6}Z-\d+)?')      # and what it keeps of a spoiled reading's recordings
 PROC = os.environ.get('FORESAY_GATE_PROC', '/proc')      # sshd takes no such variable from a caller
 KEEP, REMOVED = 'keep', 'readings-removed'
-ON = os.path.join(LOOP, 'tidy-on')      # there once a removal was made by hand: until then the runs nobody asked for only list
+REMOVAL_ON = os.path.join(LOOP, 'tidy-on')      # there once a removal was made by hand: until then the runs nobody asked for only list
 SAID = os.path.join(LOOP, 'tidy.log')      # what the daily runs said
 ONE_REMOVAL, NAMES = 'tidy.lock', 'tidy-names.lock'
 
@@ -101,14 +104,15 @@ def full_since(name):
     return time_of(os.path.join(out, 'dev-figure.json'))
 
 
-def systemd(*words):
-    return subprocess.run(['systemctl', '--user', *words], capture_output=True, text=True, timeout=30, check=False, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
+def unit_is_active(name):
+    asked = subprocess.run(['systemctl', '--user', 'is-active', '--quiet', f'foresay-pass-{name}'], timeout=30, check=False, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
+    return asked.returncode == 0
 
 
 def is_open(name, now):
     """Under way or waiting. A pass with no end that has not written for two days is only that where its unit is still active."""
     if not os.path.isdir(run_of(name)) or os.path.exists(os.path.join(run_of(name), 'ended')): return False
-    return touched(name) > now - KEPT_AGE or systemd('is-active', '--quiet', f'foresay-pass-{name}').returncode == 0
+    return touched(name) > now - KEPT_AGE or unit_is_active(name)
 
 
 def written_before(name):
@@ -118,6 +122,16 @@ def written_before(name):
     except FileNotFoundError: return None
 
 
+def pass_named(out):
+    """The pass an out folder given to --before is of."""
+    return os.path.basename(out.rstrip('/')).removesuffix('.unfinished')
+
+
+def befores(words):
+    """The passes that a command's words name with --before."""
+    return [pass_named(value) for word, value in zip(words, words[1:]) if word == '--before']
+
+
 def named_by_processes():
     """The passes that a running command names with --before: a pass of the gate's, also one handed in before it wrote that down, and one started by hand, which has no folder in runs/."""
     for process in names_in(PROC):
@@ -125,8 +139,7 @@ def named_by_processes():
         try:
             with open(os.path.join(PROC, process, 'cmdline'), 'rb') as f: words = f.read().decode(errors='replace').split('\0')
         except OSError: continue      # it has ended, or is another user's
-        for word, value in zip(words, words[1:]):
-            if word == '--before': yield os.path.basename(value.rstrip('/')).removesuffix('.unfinished')
+        yield from befores(words)
 
 
 def mark_of(name):
@@ -292,8 +305,9 @@ def remove(tell):
 
 
 def listing(say, each=True):
-    """What `remove` would do. With `each`, every pass that is kept and why, and every folder."""
+    """What `remove` would do. With `each`, every pass that is kept and why, and every folder; without it the sum alone, and nothing where nothing would go. Returns how many folders would."""
     kept, gone = choose(time.time())
+    if not (each or gone): return 0
     counted = set()
     if each:
         for name, reasons in sorted(kept.items()): say(f'foresay-tidy: keeps {name}: {"; ".join(reasons)}')
@@ -306,14 +320,27 @@ def listing(say, each=True):
     if each:
         scratch = sum(size(folder, counted) for name in kept for folder in scratch_of(name))
         say(f'foresay-tidy: the passes kept whole hold {gb(scratch)} of scoring scratch, which stays')
+    return len(gone)
 
 
 def unasked(say):
     """The run before a pass and the daily one: they remove only once a removal was made by hand."""
-    if os.path.exists(ON): remove(say)
-    elif choose(time.time())[1]:
-        listing(say, each=False)
+    if os.path.exists(REMOVAL_ON): remove(say)
+    elif listing(say, each=False):
         say('foresay-tidy: nothing was removed: the first removal is made by hand (ansible/compute-tidy.yml)')
+
+
+def before_pass(words, say):
+    """Before a pass begins. A removal that fails says so and changes nothing else: only the room left decides."""
+    for name in befores(words):
+        if day := removed_on(name):
+            say(f'foresay-tidy: the pass {name}: its readings were removed on {day}')
+            sys.exit(2)
+    try: unasked(say)
+    except Exception as error: say(f'foresay-tidy: the removal failed: {error!r}')
+    if why := too_full():
+        say(f'foresay-tidy: the pass was not begun: {why}')
+        sys.exit(NOT_BEGUN)
 
 
 def main(words):
@@ -321,7 +348,7 @@ def main(words):
     if words == ['list']: listing(say)
     elif words == ['remove']:
         os.makedirs(LOOP, exist_ok=True)
-        with open(ON, 'a', encoding='utf-8'): pass
+        with open(REMOVAL_ON, 'a', encoding='utf-8'): pass
         remove(say)
     elif words == ['auto']:
         os.makedirs(LOOP, exist_ok=True)
@@ -330,7 +357,8 @@ def main(words):
                 say(line)
                 print(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), line, file=log, flush=True)
             unasked(keep_said)
-    else: sys.exit('foresay-tidy: say one of list, remove, auto')
+    elif words[:1] == ['before-pass']: before_pass(words[1:], say)
+    else: sys.exit('foresay-tidy: say one of list, remove, auto, before-pass')
 
 
 if __name__ == '__main__': main(sys.argv[1:])

@@ -29,7 +29,6 @@ RECORDING_LIMIT = 256 * 1024 * 1024
 # What of a batch `recording` sends. The archive is these names and no other, so that a saved page that lies beside them never leaves.
 OF_A_BATCH = re.compile(r'recording-.*\.jsonl\.gz|records-.*\.json|report\.json|run\.json')
 LOOK_EVERY = float(os.environ.get('FORESAY_GATE_LOOK_EVERY', 10))      # seconds between two looks at the pass another waits for
-NOT_BEGUN = 75      # the exit of a pass that was not begun for want of disk
 
 
 def refuse(why): sys.exit(f'foresay-gate: {why}')
@@ -81,14 +80,6 @@ def submit(name, commit, *asked):
     print(json.dumps(state(name)))
 
 
-def make_room(told):
-    """Before a pass begins: the removal, and why the pass is not begun where the disk is still too full. A removal that fails says so and changes nothing else."""
-    def say(line): print(line, file=told, flush=True)
-    try: foresay_tidy.unasked(say)
-    except Exception as error: say(f'foresay-tidy: the removal failed: {error!r}')
-    return foresay_tidy.too_full()
-
-
 def read(name, *words):
     """The pass itself, in its own unit. Its end is its own process's to write: systemd forgets a unit that has ended."""
     folder, home = os.path.join(RUNS, name), f'{LOOP}-{name}'
@@ -97,14 +88,12 @@ def read(name, *words):
         if before and not has_ended(before):
             print(f'foresay-gate: the pass {before}, which this one is compared with, is gone without an end', file=told)
             ended = 1
-        elif why := make_room(told):
-            print(f'foresay-gate: the pass was not begun: {why}', file=told)
-            with open(os.path.join(folder, 'why'), 'w', encoding='utf-8') as f: f.write(f'not begun: {why}\n')
-            ended = NOT_BEGUN
         else:
             for each in (WALK_STARTS, os.path.join(home, 'cache')): os.makedirs(each, exist_ok=True)
             os.symlink(WALK_STARTS, os.path.join(home, 'cache/earlier-probes'))
             ended = subprocess.run(['foresay-loop', *words], stdout=told, stderr=told).returncode
+            if ended == foresay_tidy.NOT_BEGUN and (why := foresay_tidy.too_full()):      # foresay-loop began nothing; `status` says why
+                with open(os.path.join(folder, 'why'), 'w', encoding='utf-8') as f: f.write(f'not begun: {why}\n')
             for each in BUILT: shutil.rmtree(os.path.join(home, each), ignore_errors=True)      # a link in it goes, and not what it points to
     with open(os.path.join(folder, 'ended'), 'w', encoding='utf-8') as f: f.write(f'{ended}\n')
 

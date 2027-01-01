@@ -241,17 +241,17 @@
       ansible.builtin.git: {repo: "https://github.com/a11ign/announcement-emulator.git", dest: /home/foresay/repo, version: main, update: false}
       become_user: foresay
 
-    - name: The command that starts a pass
-      ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
-
-    # Before the gate, which imports it (A11-1239).
+    # Before the command that starts a pass, which runs it, and the gate, which imports it (A11-1239).
     - name: What is removed of old passes
       ansible.builtin.copy: {src: compute/files/foresay_tidy.py, dest: /usr/local/bin/foresay_tidy.py, mode: "0755"}
+
+    - name: The command that starts a pass
+      ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
 
     - name: What another computer may ask of Foresay here
       ansible.builtin.copy: {src: compute/files/foresay-gate.py, dest: /usr/local/bin/foresay-gate, mode: "0755"}
 
-    # The gate runs the removal before each pass; this runs it once a day too. Until a removal was made by hand (compute-tidy.yml), both only say what they would do.
+    # foresay-loop runs the removal before each pass; this runs it once a day too. Until a removal was made by hand (compute-tidy.yml), both only say what they would do.
     - name: The daily removal of old passes
       ansible.builtin.copy:
         dest: "/etc/systemd/system/{{ item.unit }}"

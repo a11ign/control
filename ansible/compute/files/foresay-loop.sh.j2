@@ -5,6 +5,8 @@ set -eu
 [ "$(id -un)" = foresay ] || { echo "foresay-loop: run it as foresay: sudo -iu foresay foresay-loop ..." >&2; exit 2; }
 XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+# Before every pass, also one started by hand: old passes are removed, and none begins on a full disk or beside a --before whose readings are gone (A11-1239).
+foresay_tidy.py before-pass "$@" || exit
 export PATH="{{ node_folder }}/node-{{ node_version }}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin"
 export KUBECTL="k3s kubectl" KUBECONFIG="$HOME/.kube/config"
 export FORESAY_COPY_IN=pod FORESAY_COPY_QUEUE=default FORESAY_COPY_IMAGE="{{ copy_image }}" FROZEN_BIND="{{ ansible_facts['default_ipv4']['address'] }}"
