@@ -50,6 +50,20 @@ test("the deploy's branch cannot fast-forward once main has moved: the follower 
   assert.equal(box.state().failure, null);
 }));
 
+test("a deploy of main is followed as ever: no return, and a pipeline does not hold the fast-forward", () => inSandbox((box) => {
+  box.git(box.origin, "checkout", "--quiet", "-b", "other");
+  box.git(box.origin, "checkout", "--quiet", "main");
+  const deployed = box.commit(box.origin, { "one.txt": "x" });
+  deploy(box, "main", deployed);
+  const next = box.commit(box.origin, { "two.txt": "x" });
+  box.forgetFetch();
+  box.program("systemctl", "case \"$*\" in *a11y-pipeline-*) echo a11y-pipeline-verify.service loaded active running x;; esac");
+  const run = box.follow();
+  assert.equal(run.status, 0, run.stderr);
+  assert.doesNotMatch(run.stdout, /deploy's branch/);
+  assert.equal(box.head(), next);
+}));
+
 test("once returned, the same commit checked out again is left as it is", () => inSandbox((box) => {
   const branch = pushBranch(box);
   deploy(box, "trial", branch);
@@ -184,6 +198,6 @@ test("a checkout with no local main gets none back when the swap fails", () => i
   box.commit(box.origin, { "pnpm-lock.yaml": lockfile(3) });
   box.forgetFetch();
   assert.equal(followWithFailingSwap(box), 1);
-  assert.equal(box.head(), branch);
+  assert.deepEqual([box.head(), box.state().failure?.step], [branch, "swap"]);
   assert.equal(box.git(box.checkout, "branch", "--list", "main"), "");
 }));
