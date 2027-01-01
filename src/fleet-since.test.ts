@@ -151,3 +151,32 @@ test("sinceReport: a failed read is named, never an empty record that looks heal
   assert.equal(ok.overdue.length, 1);
   assert.equal(sinceReportLines(ok, T0).length, 1);
 });
+
+// ---- A11-1218: when the sweep's own wake of a box failed ----
+
+const silentBox = reading({ "a11y-worker-3": "unreachable" });
+const sweepWake = (failed: boolean, at = T0) => ({ at, results: [{ name: "a11y-worker-3", failed }] });
+const wakeFailedAtOf = (record: SinceRecord) => record.boxes["a11y-worker-3"]?.wakeFailedAt;
+
+test("wakeFailedAt: set by a failed wake, carried while the box is not woken, cleared by a worked wake and by an answer", () => {
+  const failed = advanceSince(null, silentBox, after(HOUR), sweepWake(true, T0));
+  assert.equal(wakeFailedAtOf(failed), T0.toISOString(), "the wake's time, not the reading's");
+  assert.equal(wakeFailedAtOf(advanceSince(failed, silentBox, after(2 * HOUR))), T0.toISOString());
+  assert.equal(wakeFailedAtOf(advanceSince(failed, silentBox, after(2 * HOUR), { at: after(2 * HOUR), results: [{ name: "a11y-worker-4", failed: false }] })), T0.toISOString());
+  assert.equal(wakeFailedAtOf(advanceSince(failed, silentBox, after(2 * HOUR), sweepWake(true, after(2 * HOUR)))), after(2 * HOUR).toISOString());
+  assert.equal("wakeFailedAt" in advanceSince(failed, silentBox, after(2 * HOUR), sweepWake(false)).boxes["a11y-worker-3"]!, false);
+  const answered = advanceSince(failed, reading({ "a11y-worker-3": "ready" }), after(2 * HOUR));
+  assert.equal("wakeFailedAt" in answered.boxes["a11y-worker-3"]!, false);
+  assert.equal("wakeFailedAt" in advanceSince(null, silentBox, T0).boxes["a11y-worker-3"]!, false, "no wake, no field");
+});
+
+test("wakeFailedAt reads back from the written record; a record without it reads; one that is not a time is refused", () => {
+  for (const record of [advanceSince(null, silentBox, T0, sweepWake(true)), advanceSince(null, silentBox, T0)]) {
+    assert.deepEqual(parseSinceRecord(JSON.stringify(record)), { record });
+  }
+  const bad = advanceSince(null, silentBox, T0);
+  for (const wakeFailedAt of ["yesterday", null, 7]) {
+    const text = JSON.stringify({ ...bad, boxes: { "a11y-worker-3": { ...bad.boxes["a11y-worker-3"], wakeFailedAt } } });
+    assert.ok("unreadable" in parseSinceRecord(text), String(wakeFailedAt));
+  }
+});

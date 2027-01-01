@@ -788,3 +788,58 @@ test("A11-1163: `fleet:wake -- <box>`, as a process with no inventory, is taken 
   assert.doesNotMatch(done.stderr, /unknown flag/);
   assert.match(done.stderr, /needs the control plane/);
 });
+
+// ---- A11-1218: a ledger write that fails is tried again, and said when no try wrote ----
+
+/** A proof transport that fails its first `failures` calls, over a wake that ends as `health` says. */
+async function wakeOverLedger(failures: number, health: Step[]) {
+  const world = fakeWorld();
+  const sent: string[] = [];
+  const slept: number[] = [];
+  const transport = (command: string) => {
+    sent.push(command);
+    if (sent.length <= failures) throw new Error("No space left on device");
+    return "";
+  };
+  const [result] = await wakeFleet(workers("w1"), {
+    ...world.options, deadlineMs: 10_000, pollMs: 1_234, sleep: async (ms: number) => { slept.push(ms); await world.options.sleep(ms); },
+    proofTransport: transport, request: fakeHealth({ "192.0.2.1": health }).request,
+  });
+  return { result: result!, line: wakeReportLine(result!), sent, retryPauses: slept.filter((ms) => ms === 1_234).length };
+}
+
+test("A11-1218: a write that fails twice and then works drops the proof, with the same command each time", async () => {
+  const healthy = await wakeOverLedger(0, [SILENT]);
+  const { result, line, sent, retryPauses } = await wakeOverLedger(2, [SILENT]);
+  assert.equal(result.state, "no-answer");
+  assert.equal(sent.length, 3);
+  assert.equal(new Set(sent).size, 1, "every try sends the same delta");
+  assert.equal(retryPauses - healthy.retryPauses, 2, "a pause between tries");
+  assert.equal("proofUnwritten" in result, false);
+  assert.match(line, /wake proof dropped: auto-off keeps it on/);
+  assert.equal(healthy.sent.length, 1, "a write that works is sent once");
+});
+
+test("A11-1218: a write that never works is tried 3 times, and the report does not say the proof was dropped", async () => {
+  const healthy = await wakeOverLedger(0, [SILENT]);
+  const failed = await wakeOverLedger(Infinity, [SILENT]);
+  assert.equal(failed.sent.length, 3);
+  assert.equal(failed.retryPauses - healthy.retryPauses, 2, "no pause after the last try");
+  assert.equal(failed.result.proofUnwritten, true);
+  assert.match(failed.line, /its wake proof could NOT be dropped \(the ledger was not written\): it can read asleep until the next sweep$/);
+  assert.doesNotMatch(failed.line, /wake proof dropped/);
+
+  const worked = await wakeOverLedger(Infinity, [SILENT, { json: READY }]);
+  assert.equal(worked.result.state, "woken");
+  assert.equal(worked.result.proofUnwritten, true);
+  assert.match(worked.line, /its wake proof could NOT be written: auto-off does not count this wake$/);
+  assert.doesNotMatch(worked.line, /wake proved/);
+});
+
+test("A11-1218: an outcome that changes nothing in the ledger is not marked, beside one that could not be written", async () => {
+  const world = fakeWorld();
+  const refused = () => { throw new Error("No space left on device"); };
+  const health = fakeHealth({ "192.0.2.1": [{ json: READY }], "192.0.2.2": [SILENT] });
+  const results = await wakeFleet(workers("w1", "w2"), { ...world.options, deadlineMs: 10_000, proofTransport: refused as never, request: health.request });
+  assert.deepEqual(results.map((r) => [r.state, r.proofUnwritten]), [["already-up", undefined], ["no-answer", true]]);
+});

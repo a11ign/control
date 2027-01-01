@@ -32,16 +32,18 @@ type Case = {
   lease?: "power-off" | "power-off-elsewhere" | "freeze" | "job";
   proofsUnreadable?: boolean;
   ledgerUnreadable?: boolean;
+  wakeFailed?: number;
 };
 
 const record = (over: object = {}) => ({ answeredAt: STAMPED - MINUTE, quietSince: READ_AT, silentSaid: false, counts: null, bootAt: null, memoryLow: false, errors: [], ...over });
 
 /** The power-off's two records and the sweep's, as the case has them. */
-function writeRecords(f: ReturnType<typeof fleet>, { stamp, proof, finding = SWEPT, proofsUnreadable }: Case): void {
+function writeRecords(f: ReturnType<typeof fleet>, { stamp, proof, finding = SWEPT, proofsUnreadable, wakeFailed }: Case): void {
   f.runs("fleet-auto-off-state.json", { shutdownRequestedAt: stamp === undefined ? {} : { [BOX]: stamp } });
   if (proof !== undefined) f.runs("fleet-wake-proof.json", { provenAt: { [BOX]: proof } });
   if (proofsUnreadable) writeFileSync(join(f.dir, "control", WAKE_PROOF_FILE), "not json");
-  f.json(f.sinceRecord, { version: 1, sweptAt: new Date(SWEPT).toISOString(), boxes: finding === null ? {} : { [BOX]: { unreachableSince: new Date(finding).toISOString() } } });
+  f.json(f.sinceRecord, { version: 1, sweptAt: new Date(SWEPT).toISOString(), boxes: finding === null ? {}
+    : { [BOX]: { unreachableSince: new Date(finding).toISOString(), ...(wakeFailed === undefined ? {} : { wakeFailedAt: new Date(wakeFailed).toISOString() }) } } });
 }
 
 function takeLease({ ledger }: ReturnType<typeof fleet>, lease: NonNullable<Case["lease"]>): void {
@@ -140,4 +142,12 @@ test("the power-off's lease on another box explains nothing about this one", () 
 
 test("with the ledger unreadable no box is known to be shutting down, and the sweep's line is still told", () => {
   assert.deepEqual(seen({ proof: PROVEN_BEFORE, ledgerUnreadable: true }).lines, [`sweep:${BOX}:${SWEPT}`]);
+});
+
+test("A11-1218: the sweep's wake failed after the stamp and the old proof survived: unreachable with its line", () => {
+  assert.deepEqual(seen({ stamp: STAMPED, proof: PROVEN_BEFORE, wakeFailed: SWEPT, watch: record() }), sweepLine());
+});
+
+test("A11-1218: a failed wake from before the stamp is over, and the box is asleep with no line", () => {
+  assert.deepEqual(seen({ stamp: STAMPED, proof: PROVEN_BEFORE, wakeFailed: STAMPED - MINUTE }), ASLEEP);
 });

@@ -200,3 +200,18 @@ test("A11-825: a silent parked box gets no wake and no overdue line; a silent un
   assert.ok(h.lines.some((line) => line.includes("a11y-worker-3") && !line.startsWith("not woken") && !line.includes("magic")));
   assert.equal(h.written[0]?.boxes["a11y-worker-2"]?.unreachableSince, ago(48), "the record keeps the true start");
 });
+
+test("A11-1218: the record keeps when the sweep's own wake of a box failed, and a dry run wakes and writes nothing", async () => {
+  const silent = rows({ "a11y-worker-2": "unreachable", "a11y-worker-3": "ready" });
+  const h = harness({ readings: [silent, silent] });
+  await sweep(h.deps);
+  assert.equal(h.written[0]?.boxes["a11y-worker-2"]?.wakeFailedAt, NOW.toISOString());
+  assert.equal("wakeFailedAt" in h.written[0]!.boxes["a11y-worker-3"]!, false);
+  const rose = harness({ readings: [silent, silent] });
+  rose.deps.wake = async (targets) => targets.map((t) => ({ ...t, state: "woken", packets: 1 }));
+  await sweep(rose.deps);
+  assert.equal("wakeFailedAt" in rose.written[0]!.boxes["a11y-worker-2"]!, false, "a box that rose and was switched off again");
+  const dry = harness({ readings: [silent] });
+  await sweep(dry.deps, { dryRun: true });
+  assert.deepEqual([dry.woken, dry.written], [[], []]);
+});

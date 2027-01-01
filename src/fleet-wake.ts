@@ -282,7 +282,8 @@ export async function probeWorker(url: string, { timeoutMs = HEALTH_TIMEOUT_MS, 
 export type WakeTarget = { name: string, host: string, mac?: string | null };
 export type WakeOptions = { port?: number, broadcast?: string, deadlineMs?: number, pollMs?: number, probeTimeoutMs?: number, log?: (line: string) => void, send?: (mac: string, broadcast?: string) => Promise<number>, request?: RequestJson, sleep?: (ms: number) => Promise<void>, now?: () => number, macRead?: typeof resolveMovedByMacLive, proofPath?: string | null, proofTransport?: ProofTransport };
 export type WakeConfig = Required<Omit<WakeOptions, "broadcast">> & { broadcast?: string };
-export type WakeResult = WakeTarget & { state: string, packets: number, detail?: string };
+/** `proofUnwritten`: this outcome changes the proof ledger, and no try could write it. */
+export type WakeResult = WakeTarget & { state: string, packets: number, detail?: string, proofUnwritten?: true };
 
 /**
  * The states a worker can end in, each a different remedy. The last four are the NAMED errors of #2655
@@ -423,10 +424,21 @@ export async function wakeFleet(workers: WakeTarget[], options: WakeOptions = {}
     ...options,
   };
   const results = await Promise.all(workers.map((w) => wakeOne(w, cfg)));
-  if (cfg.proofPath !== null) recordWakeProof(results, {
-    path: cfg.proofPath, at: cfg.now(), transport: cfg.proofTransport, log: cfg.log,
-  });
-  return results;
+  if (cfg.proofPath === null || await recordWakeProofTried(results, cfg.proofPath, cfg)) return results;
+  return results.map((r) => changesProof(r) ? { ...r, proofUnwritten: true as const } : r);
+}
+
+/** An ssh connection that drops, or a disk fault that passes, is gone a few seconds later. */
+const PROOF_WRITE_TRIES = 3;
+
+/** `recordWakeProof`, tried again while it fails; false when no try wrote. Every try sends the same delta, so one that landed unheard does no harm. */
+async function recordWakeProofTried(results: WakeResult[], path: string, cfg: WakeConfig): Promise<boolean> {
+  const at = cfg.now();
+  for (let tried = 1; ; tried += 1) {
+    if (recordWakeProof(results, { path, at, transport: cfg.proofTransport, log: cfg.log })) return true;
+    if (tried === PROOF_WRITE_TRIES) return false;
+    await cfg.sleep(cfg.pollMs);
+  }
 }
 
 /** worker name -> epoch ms of its last proving wake */
@@ -540,15 +552,17 @@ export function advanceWakeProof(results: { name: string; state: string; }[], pr
  * Fold a wake's outcomes into the control plane's ledger. Bookkeeping never takes a wake down: a ledger that
  * cannot be reached or written (an unreachable control plane, a refused ssh, an unwritable file) is reported
  * through `log`, and the worker is simply not proven, which keeps it on. A wake that changes nothing sends
- * nothing.
+ * nothing. False only when there was a change and it was not written.
  */
-export function recordWakeProof(results: { name: string; state: string; }[], { path, at, transport = sshToControlPlane, log = () => {} }: { path: string; at: number; transport?: ProofTransport; log?: (line: string) => void; }) {
+export function recordWakeProof(results: { name: string; state: string; }[], { path, at, transport = sshToControlPlane, log = () => {} }: { path: string; at: number; transport?: ProofTransport; log?: (line: string) => void; }): boolean {
   try {
     const delta = wakeProofDelta(results, at);
-    if (!Object.keys(delta.set).length && !delta.drop.length) return;
+    if (!Object.keys(delta.set).length && !delta.drop.length) return true;
     transport(proofWriteCommand(path, delta), { capture: true });
+    return true;
   } catch (cause) {
     log(`  the wake-proof ledger was not updated (${path}): ${cause instanceof Error ? cause.message : String(cause)}`);
+    return false;
   }
 }
 
@@ -561,7 +575,7 @@ export function wakeReportLine(r: ReportedWake) {
   return `  ${r.name.padEnd(16)} ${r.host.padEnd(15)} ${wakeOutcomeWords(r)}`;
 }
 
-type ReportedWake = { name: string; host: string; state: string; packets?: number; detail?: string; };
+type ReportedWake = { name: string; host: string; state: string; packets?: number; detail?: string; proofUnwritten?: true; };
 
 /** What was observed of one worker's wake, and what it does to the proof: the report line without the columns that name the worker and its address. */
 export function wakeOutcomeWords(r: Omit<ReportedWake, "name">) {
@@ -588,10 +602,18 @@ export function wakeOutcomeWords(r: Omit<ReportedWake, "name">) {
  * What the outcome does to the worker's wake proof (#3227), so a box that stops waking is named as one
  * auto-off will now keep on, in the wake's own output and not only in auto-off's.
  */
-function proofClause(r: { state: string; }) {
-  if (r.state === "woken") return " -- wake proved: auto-off may power it off again";
-  return wakeFailed(r) ? " -- wake proof dropped: auto-off keeps it on until a wake proves it" : "";
+function proofClause(r: { state: string; proofUnwritten?: true; }) {
+  if (!changesProof(r)) return "";
+  if (r.state === "woken") {
+    return r.proofUnwritten ? " -- its wake proof could NOT be written: auto-off does not count this wake" : " -- wake proved: auto-off may power it off again";
+  }
+  return r.proofUnwritten
+    ? " -- its wake proof could NOT be dropped (the ledger was not written): it can read asleep until the next sweep"
+    : " -- wake proof dropped: auto-off keeps it on until a wake proves it";
 }
+
+/** The outcomes `wakeProofDelta` writes something for. */
+const changesProof = (r: { state: string; }) => r.state === "woken" || wakeFailed(r);
 
 /**
  * THE FLEET LOCK A WAKE TAKES (a11ign#5030, #4405 item 2), under this name. `fleet-playbook.ts`'s `lockTakeStep` reads it:

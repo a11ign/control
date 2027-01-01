@@ -1,9 +1,11 @@
 /**
- * IS A SILENT BOX ONLY ASLEEP (A11-1108)? The one rule every surface uses, over the two records the control plane already keeps. PURE.
+ * IS A SILENT BOX ONLY ASLEEP (A11-1108)? The one rule every surface uses, over three records the control plane already keeps. PURE.
  *
  * - `fleet-auto-off-state.json`: `shutdownRequestedAt[box]` is stamped after a successful `sleep.yml` and dropped at the first tick the box answers.
  * - `fleet-wake-proof.json`: `provenAt[box]` is set by a wake that worked and DELETED by one that failed (`wakeProofDelta`). The power-off only acts on a
  *   proven box, so a stamped box with no proof has failed a wake since. A proof newer than the stamp says it was woken after our power-off.
+ * - the sweep's record (`since.json`): `boxes[box].wakeFailedAt` is when the sweep's own wake of a box still silent failed (A11-1218). It stands when the
+ *   ledger could not be written and the old proof survived. A failure older than the stamp is over: the box has answered and been switched off anew since.
  *
  * The age of the proof does not matter: one that lapses while the box sleeps is not a failed wake.
  *
@@ -12,7 +14,7 @@
 
 /** Epoch milliseconds by inventory name. */
 export type Times = Record<string, number>;
-export type AsleepRecords = { stamps: Times; proofs: Times };
+export type AsleepRecords = { stamps: Times; proofs: Times; failedWakes: Times };
 /** The records, or why they could not be read: then no box is called asleep. */
 export type AsleepRead = AsleepRecords | { unreadable: string };
 export type AsleepBox = { box: string; since: string };
@@ -29,9 +31,20 @@ export const parseStamps = (text: string): Times | null => timesOf(text, "shutdo
 /** The wake proofs out of the ledger's text, or null when the text is not one. */
 export const parseProofs = (text: string): Times | null => timesOf(text, "provenAt");
 
+/** The sweep's failed wakes out of its record's text, or null when the text is not that record. Its other fields are `fleet-since.ts`'s to judge. */
+export function parseFailedWakes(text: string): Times | null {
+  let held: unknown;
+  try { held = JSON.parse(text); } catch { return null; }
+  const { version, boxes } = (held ?? {}) as { version?: unknown; boxes?: unknown };
+  if (version !== 1 || typeof boxes !== "object" || boxes === null || Array.isArray(boxes)) return null;
+  const times = Object.entries(boxes).map(([box, entry]) => [box, Date.parse(String((entry as { wakeFailedAt?: unknown } | null)?.wakeFailedAt))] as const);
+  return Object.fromEntries(times.filter(([, at]) => Number.isFinite(at)));
+}
+
 /** Since when (ISO) the box has been asleep, or null when its silence is not our power-off's. */
-export function asleepSince({ name, answered, parked }: { name: string; answered: boolean; parked: boolean }, { stamps, proofs }: AsleepRecords): string | null {
+export function asleepSince({ name, answered, parked }: { name: string; answered: boolean; parked: boolean }, { stamps, proofs, failedWakes }: AsleepRecords): string | null {
   if (answered || parked || !Object.hasOwn(stamps, name) || !Object.hasOwn(proofs, name)) return null;
+  if (Object.hasOwn(failedWakes, name) && failedWakes[name]! >= stamps[name]!) return null;
   return proofs[name]! <= stamps[name]! ? new Date(stamps[name]!).toISOString() : null;
 }
 
