@@ -1,7 +1,7 @@
 /** A11-1246: a checkout a deploy left on a branch is taken back to `main`, by `follow.ts` on a real repository after the real checkout step. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { renameSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
+import { renameSync, writeFileSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { checkoutStepCommand, parseCheckoutAnswer } from "../fleet-deploy-runs/checkout-step.ts";
@@ -48,6 +48,27 @@ test("the deploy's branch cannot fast-forward once main has moved: the follower 
   assert.match(run.stdout, /left a deploy's branch: moved [0-9a-f]+ to [0-9a-f]+ with its packages/);
   assert.deepEqual([box.head(), currentBranch(box), box.packages()], [main, "main", lockfile(3)]);
   assert.equal(box.state().failure, null);
+}));
+
+test("once returned, the same commit checked out again is left as it is", () => inSandbox((box) => {
+  const branch = pushBranch(box);
+  deploy(box, "trial", branch);
+  assert.equal(box.follow().status, 0);
+  box.git(box.checkout, "checkout", "--quiet", "trial");
+  assert.equal(box.follow().status, 0);
+  assert.equal(box.head(), branch);
+}));
+
+test("a deploy whose move fails on a stale local branch keeps the record of the commit it is still on", () => inSandbox((box) => {
+  const stale = pushBranch(box);
+  deploy(box, "trial", stale);
+  box.git(box.origin, "checkout", "--quiet", "trial");
+  box.git(box.origin, "reset", "--quiet", "--hard", "main");
+  const rewritten = box.commit(box.origin, { "rewritten.txt": "x" });
+  box.git(box.origin, "checkout", "--quiet", "main");
+  assert.throws(() => deploy(box, "trial", rewritten));
+  assert.equal(box.head(), stale, "positive control: the failed move left the checkout on the old tip");
+  assert.equal(JSON.parse(readFileSync(join(box.checkout, DEPLOYED_FILE), "utf8")).commit, stale);
 }));
 
 test("a branch that still holds all of main is left too", () => inSandbox((box) => {
@@ -162,7 +183,6 @@ test("a checkout with no local main gets none back when the swap fails", () => i
   box.git(box.checkout, "branch", "--quiet", "-D", "main");
   box.commit(box.origin, { "pnpm-lock.yaml": lockfile(3) });
   box.forgetFetch();
-  mkdirSync(join(box.checkout, "runs"), { recursive: true });
   assert.equal(followWithFailingSwap(box), 1);
   assert.equal(box.head(), branch);
   assert.equal(box.git(box.checkout, "branch", "--list", "main"), "");

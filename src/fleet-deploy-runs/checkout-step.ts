@@ -64,7 +64,7 @@ const SCRIPT = [
   'const out = (answer) => { console.log(JSON.stringify(answer)); process.exit(0); };',
   'const git = (...args) => cp.execFileSync("git", ["-C", ...args], { encoding: "utf8" }).trim();',
   // What the move prints goes to stderr, so that stdout holds the answer alone.
-  'const shell = (command) => { const done = cp.spawnSync("sh", ["-c", command], { stdio: ["ignore", 2, 2] }); if (done.status !== 0) process.exit(done.status || 1); };',
+  'const shell = (command, failed) => { const done = cp.spawnSync("sh", ["-c", command], { stdio: ["ignore", 2, 2] }); if (done.status !== 0) { failed(); process.exit(done.status || 1); } };',
   'const read = (path) => { try { return JSON.parse(fs.readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };',
   'const plays = cp.execFileSync("systemctl", ["list-units", "--no-legend", "--plain", "--state=running,activating,deactivating,reloading", ...want.units], { encoding: "utf8" })',
   '  .split("\\n").map((l) => l.trim().split(" ")[0]).filter(Boolean);',
@@ -89,8 +89,11 @@ const SCRIPT = [
   '  if (files.length === 0) pass("kept", at);',
   '  out({ action: "moved-on", head: at, files }); }',
   // Written before the move, so that a move cut short is recorded too. The follower takes back only what is recorded here (A11-1246).
-  'const record = () => { fs.writeFileSync(want.deployedFile + ".tmp", JSON.stringify({ commit: want.expected })); fs.renameSync(want.deployedFile + ".tmp", want.deployedFile); };',
-  'if (!busy) { if (want.mode === "move") record(); shell(want.command); pass(want.mode === "install" ? "installed" : "moved", git(want.checkout, "rev-parse", "HEAD")); }',
+  'const write = (record) => { fs.writeFileSync(want.deployedFile + ".tmp", JSON.stringify(record)); fs.renameSync(want.deployedFile + ".tmp", want.deployedFile); };',
+  // A move that fails can leave the checkout on an earlier deploy's commit (`git checkout` of a stale local branch, then no fast-forward): that record is put back.
+  'const record = () => { let before = null; try { before = read(want.deployedFile); } catch {} write({ commit: want.expected });',
+  '  return () => { const onIt = cp.spawnSync("git", ["-C", want.checkout, "merge-base", "--is-ancestor", "HEAD", want.expected]).status === 0; if (before && !onIt) write(before); }; };',
+  'if (!busy) { shell(want.command, want.mode === "move" ? record() : () => {}); pass(want.mode === "install" ? "installed" : "moved", git(want.checkout, "rev-parse", "HEAD")); }',
   'if (want.mode === "install") out({ action: "differ", plays: plays.concat(others), files: ["node_modules, which lags pnpm-lock.yaml"] });',
   'const head = git(want.checkout, "rev-parse", "HEAD");',
   'if (head === want.expected && layersDiffer().length === 0) pass("same", head);',

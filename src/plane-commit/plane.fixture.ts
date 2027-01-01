@@ -31,6 +31,8 @@ const sent = checkoutStepCommand({ mode: "stay", command: "", expected: planeAt,
 const encoded = sent.split(" ").at(-1);
 const local = Buffer.from(at(Buffer.from(encoded, "base64").toString())).toString("base64");
 const answer = parseCheckoutAnswer(execFileSync("sh", ["-c", at(sent.replace(encoded, local))], { encoding: "utf8" }));
+// A real run holds a claim while its play runs and ends it after; this one has none, so it ends its pass here, or the next follow waits two minutes for it.
+writeFileSync(process.env.FAKE_CONTROL + "/runs/checkout-passed.json", "[]");
 if (answer.action !== "same" || head(process.env.FAKE_CONTROL) !== planeAt) process.exit(72);
 if (args.includes("--off")) {
   const records = JSON.parse(readFileSync(process.env.FAKE_TRIALS, "utf8"));

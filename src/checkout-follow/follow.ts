@@ -26,7 +26,7 @@ import { pipelinesInFlight, playsInFlight } from "./plays.ts";
 import { isOnDeploysBranch, requireNothingOnlyOnLocalMain, returnToMain } from "./return-to-main.ts";
 import { exitCodeOf, runRecorded } from "./run-recorded.ts";
 import type { Attempt, Copy, Outcome } from "./run-recorded.ts";
-import { passedRuns, takeStepLock } from "./shared-checkout.ts";
+import { forgetDeployed, passedRuns, takeStepLock } from "./shared-checkout.ts";
 import { controlStatePath } from "./state.ts";
 import type { FollowState } from "./state.ts";
 
@@ -54,15 +54,20 @@ function followMain(options: FollowOptions, { git, gitDir, previous }: Attempt):
   const { checkout, rename } = options;
   // A fetch that failed stamps `FETCH_HEAD` all the same, so after one the stamp says nothing.
   const unlessWithinMs = previous?.failure?.step === "fetch" || previous?.mainUnseen ? 0 : FETCH_EVERY_MS;
-  const read = readerOf(checkout);
-  if (read) return { ...read, mainUnseen: !sawMain(git, unlessWithinMs) };
+  const reading = readerOf(checkout);
+  if (reading) return { ...reading, mainUnseen: !sawMain(git, unlessWithinMs) };
   fetchMain(git, { unlessWithinMs });
   const move = moveFrom(git, checkout);
   const held = move.offBranch ? returnHeld(git) : null;
   if (held) return held;
   const { head, wanted, offBranch } = move;
   const packagesAreRight = during("install", () => lockfileMark(git, wanted)) === installedMark(checkout);
-  const done = (what: string): Outcome => ({ kind: "current", did: offBranch ? `left a deploy's branch: ${what}` : what });
+  /** Said once the tree and the packages are both in place. */
+  const done = (what: string): Outcome => {
+    if (!offBranch) return { kind: "current", did: what };
+    forgetDeployed(checkout);
+    return { kind: "current", did: `left a deploy's branch: ${what}` };
+  };
 
   if (packagesAreRight) {
     if (wanted === head) return { kind: "current", did: null };

@@ -2,7 +2,7 @@
  * WHAT THE CHECKOUT STEP AND THE FOLLOWER SHARE (A11-1246, ADR 0006): both move the one checkout on the control machine, so both take the step's lock and read its
  * records. The paths are relative to a checkout. The step (`fleet-deploy-runs/checkout-step.ts`) writes the records, and this is the follower's reading of them.
  */
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { takeFileLock } from "./lock.ts";
 
@@ -35,6 +35,9 @@ export function passedRuns(checkout: string, now: number = Date.now()): string[]
 }
 
 export const deployedCommit = (checkout: string): string | null => (readRecord(checkout, DEPLOYED_FILE) as { commit: string } | null)?.commit ?? null;
+
+/** A deploy's commit is taken back once: one that is checked out there again later was not put there by that deploy. */
+export const forgetDeployed = (checkout: string): void => rmSync(join(checkout, DEPLOYED_FILE), { force: true });
 
 /** The step's own lock, so that no run passes the step while the tree moves. Null when it was not free within the wait. */
 export function takeStepLock(checkout: string, waitSeconds: number): { release: () => void } | null {
