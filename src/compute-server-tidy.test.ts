@@ -76,8 +76,8 @@ const ofPass = (name: string) => [`${OUT}/${name}/work/round/held-out`, `${own(n
 test("of an old pass the readings and the scoring's scratch go, and its tables, misses and logs stay", () => onAServer(({ home, put, pass, tidy, files }) => {
   pass("old", 100);
   const scores = ["dev-figure.txt", "only-pages.txt", "miss-groups.md", "lists-figures.json", "build.log", "only/after/scored/round/manifest"].map((each) => `${OUT}/old/${each}`);
-  scores.push(`${OUT}/old/units/units.jsonl`);
-  const scratch = ["scrolled/work/a", "scrolled/readings/a", "only/after/work/a", "only/scrolled/readings/a", "replayed/a", "replayed-before/a", "replay-work/a"].map((each) => `${OUT}/old/${each}`);
+  scores.push(`${OUT}/old/units/units.jsonl`, `${OUT}/old/replay-work/sweep-plans.json`);
+  const scratch = ["scrolled/work/a", "scrolled/readings/a", "only/after/work/a", "only/scrolled/readings/a", "replayed/a", "replayed-before/a", "replay-work/160.0.1.1/pages-000/a"].map((each) => `${OUT}/old/${each}`);
   scratch.push(`${own("old")}/spoiled-pass-old-20270101T000000Z-7/batches/a`, `${SHARED}/spoiled-pass-old/batches/a`);      // what is kept of a spoiled reading is raw too
   for (const path of [...scores, ...scratch]) put(path);
   const before = files();
@@ -85,34 +85,93 @@ test("of an old pass the readings and the scoring's scratch go, and its tables, 
   assert.equal(ran.status, 0, ran.refused);
   assert.deepEqual(gone(before, files()), [...ofPass("old"), ...scratch].sort());
   assert.match(ran.said, /removed 0\.0 GB: \.local\/share\/a11ign\/dev-loop-old\/readings\/pass-old\n/);
-  assert.match(ran.said, /removed 10 folders and freed 0\.0 GB; 100\.0 GB free/);
+  assert.match(ran.said, /removed 10 folders and freed 0\.0 GB \(readings 0\.0 GB, scratch 0\.0 GB, unfinished 0\.0 GB\); 100\.0 GB free/);
   assert.match(readFileSync(join(home, "runs/old/readings-removed"), "utf8"), /^\d{4}-\d\d-\d\d\n$/);
   assert.equal(readFileSync(join(home, OUT, "old/readings-removed"), "utf8"), readFileSync(join(home, "runs/old/readings-removed"), "utf8"));
 }));
 
 test("a list says what would go and why the rest is kept, and changes nothing", () => onAServer(({ pass, tidy, files }) => {
   pass("old", 100);
-  pass("new", 47);
+  pass("new", 23);
   const before = files();
   const ran = tidy("list");
   assert.equal(ran.status, 0, ran.refused);
-  assert.match(ran.said, /keeps new: of the last 48 hours\n/);
+  assert.match(ran.said, /keeps the readings of new: of the last 24 hours\n/);
   assert.match(ran.said, /would remove 0\.0 GB: \.local\/share\/a11ign\/dev-loop-old\/readings\/pass-old\n/);
-  assert.match(ran.said, /would remove 2 folders and free 0\.0 GB/);
-  assert.match(ran.said, /the passes kept whole hold 0\.0 GB of scoring scratch, which stays/);
-  assert.doesNotMatch(ran.said, /dev-loop-new/);
+  assert.match(ran.said, /would remove 3 folders and free 0\.0 GB \(readings 0\.0 GB, scratch 0\.0 GB, unfinished 0\.0 GB\); 100\.0 GB free/);
+  assert.doesNotMatch(ran.said, /dev-loop-new/);      // its scratch goes, and its readings stay
   assert.deepEqual(files(), before);
 }));
 
-test("the newest three full passes and every pass of the last 48 hours are kept whole", () => onAServer(({ put, pass, tidy, files }) => {
-  for (const [name, hours] of [["full-1", 500], ["full-2", 400], ["full-3", 300], ["full-4", 200]] as const) pass(name, hours, { full: true });
-  pass("some-48", 49);
-  pass("scored-again", 100, { full: true });      // a figure of readings scored again is no full pass
-  put(`${OUT}/scored-again/pass.json`, 100, JSON.stringify({ scoreOnly: true }));
-  pass("some-47", 47);
+const readingsOf = (name: string) => ofPass(name).filter((path) => path.includes("/readings/"));
+const scratchOf = (name: string) => `${OUT}/${name}/work/round/held-out`;
+
+test("readings stay for the newest three full passes, every other full pass of 48 hours and the rest of 24", () => onAServer(({ put, pass, tidy, files }) => {
+  for (const [name, hours] of [["full-1", 10], ["full-2", 20], ["full-3", 30], ["full-47", 47], ["full-49", 49]] as const) pass(name, hours, { full: true });
+  pass("some-23", 23);
+  pass("some-25", 25);
+  pass("scored-again", 25, { full: true });      // a figure of readings scored again is no full pass
+  put(`${OUT}/scored-again/pass.json`, 25, JSON.stringify({ scoreOnly: true }));
   const before = files();
   tidy("remove");
-  assert.deepEqual(gone(before, files()), [...ofPass("full-1"), ...ofPass("scored-again"), ...ofPass("some-48")].sort());
+  const removed = gone(before, files()).filter((path) => path.includes("/readings/"));
+  assert.deepEqual(removed, ["full-49", "scored-again", "some-25"].flatMap(readingsOf).sort());
+}));
+
+test("the scratch of a pass goes one hour after its end, also of a full pass or one named with --before", () => onAServer(({ home, put, pass, tidy, files }) => {
+  pass("full", 1.5, { full: true });
+  pass("base", 1.5);
+  pass("just-ended", 0.5);
+  pass("marked", 5);
+  put("runs/marked/keep");
+  pass("read-now", 5);
+  pass("waiting", 0.2, { ended: false, readings: `${OUT}/read-now/scrolled/readings` });      // a pass under way reads that very folder
+  put(`${OUT}/read-now/scrolled/readings/160.0.1.1/report.json`);
+  put("runs/waiting/before", 0.2, "base\n");
+  writeFileSync(join(home, "at-work"), "foresay-pass-waiting\n");
+  const before = files();
+  tidy("remove");
+  assert.deepEqual(gone(before, files()), ["base", "full", "read-now"].map(scratchOf).sort());
+}));
+
+test("what next_batch.py, miss_groups.py, why.py and --before open of an old pass stays", () => onAServer(({ home, put, pass, tidy }) => {
+  pass("old", 100);
+  const opened = [
+    "pass.json", "dev-figure.json", "units/units.jsonl",      // next_batch.py KEPT_BEFORE; miss_groups.py and why.py
+    "scored/round/manifest", "only/after/scored/round/manifest",      // only_pages.py changed_records, for --before
+    "replay-work/sweep-plans.json",      // why.py
+    "miss-groups.json",      // miss_groups.py writes it, the next tickets read it
+  ];
+  for (const each of opened.slice(1)) put(`${OUT}/old/${each}`);
+  tidy("remove");
+  for (const each of opened) assert.equal(existsSync(join(home, OUT, "old", each)), true, each);
+  assert.equal(existsSync(join(home, OUT, "old/work")), false);
+}));
+
+test("under 60 GB the run before a pass takes the oldest readings first, until there is that much", () => onAServer(({ home, put, pass, tidy, files }) => {
+  tidy("remove");
+  for (const [name, hours] of [["full-1", 2], ["full-2", 3], ["full-3", 4], ["full-4", 11]] as const) pass(name, hours, { full: true });
+  pass("older", 10);
+  pass("newer", 5);
+  pass("young", 0.5);
+  put(`${SHARED}/pass-7/recordings.json`, 20);      // of a full pass started by hand, which may still be scoring them: nothing says it ended
+  const readingsLeft = () => ["full-1", "full-2", "full-3", "full-4", "older", "newer", "young"].filter((name) => existsSync(join(home, own(name), `pass-${name}`)));
+  const short = { FORESAY_GATE_FREE_BYTES: "59999999999" };
+  tidy("auto", short);      // the daily run takes no age down
+  assert.equal(readingsLeft().length, 7);
+  const ran = tidy("before-pass out", short);
+  assert.equal(ran.status, 0, ran.refused);
+  assert.match(ran.said, /under 60\.0 GB free: readings older than one hour go too, the oldest first/);
+  assert.deepEqual(readingsLeft(), ["full-1", "full-2", "full-3", "older", "newer", "young"]);      // one was enough
+  const before = files();
+  assert.equal(tidy("before-pass out", { FORESAY_GATE_FREE_BYTES: NONE_LEFT }).status, 75);      // the floor of 30 GB stays
+  assert.deepEqual(gone(before, files()), [...readingsOf("newer"), ...readingsOf("older")].sort());
+}));
+
+test("the list says what it would free by kind", () => onAServer(({ home, pass, tidy }) => {
+  pass("old", 100);
+  writeFileSync(join(home, OUT, "old/work/large"), Buffer.alloc(60_000_000, 1));
+  assert.match(tidy("list").said, /free 0\.1 GB \(readings 0\.0 GB, scratch 0\.1 GB, unfinished 0\.0 GB\)/);
 }));
 
 test("a pass under way or waiting is kept whole, and so is each pass it is compared with", () => onAServer(({ home, put, pass, tidy, files }) => {
@@ -124,10 +183,13 @@ test("a pass under way or waiting is kept whole, and so is each pass it is compa
   writeFileSync(join(home, "at-work"), "foresay-pass-waiting\n");
   // Started by hand, or handed in before `submit` wrote it down: only its command says what it reads.
   put("proc/123/cmdline", 0, ["sh", "dev_loop.sh", "out", "--only", "18100", "--before", `${home}/${OUT}/on-a-command-line`, ""].join("\0"));
+  pass("by-hand", 60, { ended: false });      // its command names the folder it writes
+  rmSync(join(home, "runs/by-hand"), { recursive: true });
+  put("proc/124/cmdline", 0, ["sh", "dev_loop.sh", `${home}/${OUT}/by-hand`, "--full", "why", ""].join("\0"));
   const before = files();
   const ran = tidy("remove");
   assert.equal(ran.status, 0, ran.refused);
-  assert.deepEqual(gone(before, files()), [...ofPass("dead"), ...ofPass("of-a-dead-one"), ...ofPass("old")].sort());
+  assert.deepEqual(gone(before, files()), [...["dead", "of-a-dead-one", "old"].flatMap(ofPass), ...["written-down", "on-a-command-line"].map(scratchOf)].sort());
 }));
 
 test("a file `keep` in any folder of a pass keeps it, and readings another kept pass reads stay", () => onAServer(({ put, pass, tidy, files }) => {
@@ -139,9 +201,9 @@ test("a file `keep` in any folder of a pass keeps it, and readings another kept 
   pass("replay", 10, { readings: `${SHARED}/pass-read-by-a-replay` });
   pass("read-by-a-replay", 100, { readings: `${SHARED}/pass-read-by-a-replay` });      // written last: its readings are the old ones
   const before = files();
-  assert.match(tidy("list").said, /keeps in-home: marked to keep: the base of a ticket\n/);
+  assert.match(tidy("list").said, /keeps the readings of in-home: marked to keep: the base of a ticket\n/);
   tidy("remove");
-  assert.deepEqual(gone(before, files()), [`${OUT}/read-by-a-replay/work/round/held-out`]);
+  assert.deepEqual(gone(before, files()), ["read-by-a-replay", "replay"].map(scratchOf).sort());
 }));
 
 test("an unfinished reading older than 24 hours goes, in either home, unless its pass is under way or kept", () => onAServer(({ home, put, pass, tidy, files }) => {
@@ -165,7 +227,7 @@ test("an unfinished reading older than 24 hours goes, in either home, unless its
   put("runs/failed/ended");      // its age is read from its files
   const before = files();
   tidy("remove");
-  assert.deepEqual(gone(before, files()), [...old, `${OUT}/failed.unfinished/work/a`].sort());
+  assert.deepEqual(gone(before, files()), [...old, scratchOf("new"), `${OUT}/failed.unfinished/work/a`].sort());
 }));
 
 test("the readings this server goes on from stay, and a replay's own go with a mark", () => onAServer(({ home, put, pass, tidy, files, ask }) => {
@@ -294,7 +356,7 @@ test("no pass begins with less than 30 GB free, and status says so", () => onASe
 test("a pass is asked to be kept, and released", () => onAServer((server) => {
   server.pass("old", 100);
   assert.equal(JSON.parse(server.ask("keep old 'the base of A11-1'").said).keep, "the base of A11-1");
-  assert.match(server.tidy("list").said, /keeps old: marked to keep: the base of A11-1\n/);
+  assert.match(server.tidy("list").said, /keeps the readings of old: marked to keep: the base of A11-1\n/);
   assert.equal(JSON.parse(server.ask("release old").said).keep, undefined);
   assert.match(server.ask("release old").refused, /was not asked to be kept/);
   assert.match(server.ask("keep old ''").refused, /say keep <name> <why>/);
