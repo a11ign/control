@@ -316,7 +316,7 @@ The build is written into the box's trial record, so `fleet:status` says `TRIAL 
 | the copy the command is typed in (`HEAD`, or the `--ref` named) | what runs |
 |---|---|
 | no commit beyond `origin/main`, nothing uncommitted | the commit `/root/control` is on, which the command prints. `/root/control` is not moved |
-| commits of its own, pushed under that branch | the control machine is put on that branch, as before |
+| commits of its own, pushed under that branch | the control machine is put on that branch, and its follower takes it off again when the run has ended ([what `/root/control` waits for](control-copies.md#rootcontrol)) |
 | commits of its own that are not on origin | refused |
 | uncommitted changes: a tracked file, or an untracked one under `src/` or `ansible/` (but not `ansible/inventory.yml`) | refused, naming the files |
 
@@ -325,9 +325,6 @@ The build is written into the box's trial record, so `fleet:status` says `TRIAL 
 **A merge into `control` between the two plays of a command does not stop the second.** Each play asks which commit the control machine is on, so the second goes on from the new one. It is safe because a play takes nothing from the play before it but what is on the box, the lease and the trial record, none of which is in the checkout. Within a play, the program and the playbooks are of one commit, or differ in no file a play reads: the run never moves the checkout, and when it has moved in such a file before the unit starts, the run gives back what it took and starts again from the newer commit, for up to 10 minutes. The two plays are not pinned to one commit, since that would hold the follower off `/root/control` for as long as both take.
 
 If the merge between the plays moved the deploy pins, the box holds the worker released when its deploy ran, as every other box does until the next fleet deploy. In a trial, the second play is given the build of our NVDA that the gates accepted, even where the new commit's production pin names another.
-
-The follower looks for a running play and then moves the checkout without a lock shared with a play's start, so a play that starts within that moment can have the tree moved under it.
-
 ### Scheduled work takes leases too (A11-244)
 
 Three things act on boxes on a timer, from the control plane. Each takes the same ledger, so none lands in the middle of a capture and none reboots or reconfigures a leased box. A deploy of named boxes takes it too (above).

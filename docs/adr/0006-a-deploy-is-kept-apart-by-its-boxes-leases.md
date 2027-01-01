@@ -18,3 +18,4 @@ All deploys still run from the one checkout on the control machine. It is not mo
 - Every deploy of named boxes takes a lease, a put-back included. A program that holds a lease and then runs a deploy passes it on with `--lease=<id>`.
 - Whatever looks for a running deploy must look for `a11y-fleet-deploy` and for `a11y-fleet-deploy-<run id>`.
 - A new file that a play reads from the checkout belongs on the list of files a play reads. A test holds that.
+- The checkout's follower (`follow.ts`) takes the checkout step's lock and reads its record of passed runs, so it does not move the checkout under a run either (A11-1246).
