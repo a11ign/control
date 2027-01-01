@@ -28,16 +28,18 @@ const SUCCEEDED_MESSAGE = "7ad2d189f7e94e70a38c781354912448";
 /** A oneshot reads `activating` while it runs; `deactivating` is on the way out of that run. */
 const RUNNING_STATES = ["activating", "deactivating"];
 
-type FailedRun = { since: string; result: string };
+/** `since` is null when systemd names no time for the run: the failure is listed all the same. */
+type FailedRun = { since: string | null; result: string };
 
 function show(unit: string, ask: Ask): Map<string, string> {
   const text = ask("systemctl", ["show", "--timestamp=unix", "-p", "ActiveState", "-p", "Result", "-p", "InactiveEnterTimestamp", unit]);
   return new Map(text.split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim()] as const));
 }
 
-/** `@1798828016` of `--timestamp=unix`. */
-function isoOf(stamp: string): string {
-  return new Date(Number(stamp.replace(/^@/, "")) * 1000).toISOString();
+/** `@1798828016` of `--timestamp=unix`, or null for a property that is empty or absent. */
+function isoOf(stamp = ""): string | null {
+  const seconds = /^@(\d+)$/.exec(stamp)?.[1];
+  return seconds === undefined ? null : new Date(Number(seconds) * 1000).toISOString();
 }
 
 /** How the last run that finished ended, or null when it succeeded or the journal holds none. */
@@ -56,7 +58,7 @@ function failedRun(unit: string, ask: Ask): FailedRun | null {
   if (!active) throw new Error("no ActiveState");
   if (RUNNING_STATES.includes(active)) return lastFinishedFailure(unit, ask);
   if (active !== "failed") return null;
-  return { since: isoOf(state.get("InactiveEnterTimestamp") ?? ""), result: state.get("Result") || "unknown" };
+  return { since: isoOf(state.get("InactiveEnterTimestamp")), result: state.get("Result") || "unknown" };
 }
 
 const alertOf = (unit: string, since: string, reason: string): UnitAlert => ({ box: `control-machine:${unit}`, condition: "off-build", since, check: "unit", reason });
@@ -68,7 +70,7 @@ export function failedUnitAlerts({ now = new Date(), ask = askHere, units = WATC
   return units.flatMap((unit) => {
     try {
       const failed = failedRun(unit, ask);
-      return failed ? [alertOf(unit, failed.since, `${unit} failed (result ${failed.result}). See: ${journalOf(unit)}`)] : [];
+      return failed ? [alertOf(unit, failed.since ?? now.toISOString(), `${unit} failed (result ${failed.result}). See: ${journalOf(unit)}`)] : [];
     } catch {
       return [alertOf(unit, now.toISOString(), `systemd could not be asked whether ${unit} failed. See: ${journalOf(unit)}`)];
     }

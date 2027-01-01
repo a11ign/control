@@ -28,7 +28,19 @@ test("a failed heartbeat is one entry, since its run ended, with systemd's resul
   const { ask, asked } = host({ active: "failed", result: "exit-code" });
   assert.deepEqual(alerts(ask), FAILED);
   assert.deepEqual(asked.map(([file]) => file), ["systemctl"]);
+  assert.ok(asked[0]!.includes("--timestamp=unix"), "the time is asked for in the form that is read");
   assert.equal(asked[0]!.at(-1), UNIT, "the heartbeat is what is watched");
+});
+
+test("a failure systemd gives no time or result word for is still listed, as of now", () => {
+  const bare: Ask = () => "ActiveState=failed\nResult=\nInactiveEnterTimestamp=\n";
+  assert.deepEqual(alerts(bare), [{ ...FAILED[0], since: NOW.toISOString(), reason: FAILED[0]!.reason.replace("exit-code", "unknown") }]);
+  assert.deepEqual(alerts(host({ active: "activating", last: { MESSAGE_ID: FAILED_MESSAGE } }).ask), [{ ...FAILED[0], reason: FAILED[0]!.reason.replace("exit-code", "unknown") }]);
+});
+
+test("each unit given is asked about, and each failed one is an entry of its own", () => {
+  const boxes = failedUnitAlerts({ now: NOW, ask: host({ active: "failed" }).ask, units: ["one.service", "two.service"] }).map(({ box }) => box);
+  assert.deepEqual(boxes, ["control-machine:one.service", "control-machine:two.service"]);
 });
 
 test("a healthy heartbeat is none", () => {
