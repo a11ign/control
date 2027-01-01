@@ -62,8 +62,8 @@ export type SweepWake = { at: Date; results: { name: string; failed: boolean; }[
 /** A box this sweep woke takes the wake's outcome; one it did not wake keeps what it had. No failure is no field. */
 function wakeFailureOf(box: string, before: BoxSince | undefined, wake: SweepWake | undefined): { wakeFailedAt?: string; } {
   const woken = wake?.results.find((result) => result.name === box);
-  const failedAt = woken === undefined ? before?.wakeFailedAt : woken.failed ? wake!.at.toISOString() : undefined;
-  return failedAt === undefined ? {} : { wakeFailedAt: failedAt };
+  if (woken !== undefined) return woken.failed ? { wakeFailedAt: wake!.at.toISOString() } : {};
+  return before?.wakeFailedAt === undefined ? {} : { wakeFailedAt: before.wakeFailedAt };
 }
 
 /** The next record. Pure: `reading` is the sweep's second reading, after the wake. A box that left the inventory drops out. */

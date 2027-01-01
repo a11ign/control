@@ -418,7 +418,7 @@ test("A11-1218, both readers: the sweep's record gives the failed wakes; text th
       for (const read of [() => hereOn(checkout), liveOn(checkout)]) assert.deepEqual(read(), { unreadable: `${SINCE_RECORD} is not the sweep's record` }, sinceText);
     });
   }
-  await withCheckout({ ...OURS, sinceText: JSON.stringify({ version: 1, boxes: { [BOX]: null, [OTHER]: { wakeFailedAt: "x" } } }) }, (checkout) => {
+  await withCheckout({ ...OURS, sinceText: JSON.stringify({ version: 1, boxes: { [BOX]: null, [OTHER]: { wakeFailedAt: "x" }, n: { wakeFailedAt: 7 } } }) }, (checkout) => {
     assert.deepEqual((hereOn(checkout) as { failedWakes: Times }).failedWakes, {});
   });
   assert.deepEqual(readAsleepLive({ transport: () => "{}\na11y-asleep-next\n{}" }), { unreadable: "the control plane's answer was cut short" });

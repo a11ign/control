@@ -6,7 +6,7 @@
 import { asleepSince } from "../fleet-asleep/asleep.ts";
 import type { Inputs } from "./inputs.ts";
 
-/** Whether our own power-off explains the box's silence. False when its two records could not be read. The caller has ruled out a parked box. */
+/** Whether our own power-off explains the box's silence. False when its three records could not be read. The caller has ruled out a parked box. */
 export const isAsleep = (box: string, { asleepRecords }: Inputs): boolean =>
   asleepRecords !== null && asleepSince({ name: box, answered: false, parked: false }, asleepRecords) !== null;
 

@@ -37,9 +37,12 @@ export function parseFailedWakes(text: string): Times | null {
   try { held = JSON.parse(text); } catch { return null; }
   const { version, boxes } = (held ?? {}) as { version?: unknown; boxes?: unknown };
   if (version !== 1 || typeof boxes !== "object" || boxes === null || Array.isArray(boxes)) return null;
-  const times = Object.entries(boxes).map(([box, entry]) => [box, Date.parse(String((entry as { wakeFailedAt?: unknown } | null)?.wakeFailedAt))] as const);
+  const times = Object.entries(boxes).map(([box, entry]) => [box, timeOf((entry as { wakeFailedAt?: unknown } | null)?.wakeFailedAt)] as const);
   return Object.fromEntries(times.filter(([, at]) => Number.isFinite(at)));
 }
+
+/** NaN for anything but a string of a time: `Date.parse` alone reads the number 7 as a year. */
+const timeOf = (value: unknown): number => (typeof value === "string" ? Date.parse(value) : Number.NaN);
 
 /** Since when (ISO) the box has been asleep, or null when its silence is not our power-off's. */
 export function asleepSince({ name, answered, parked }: { name: string; answered: boolean; parked: boolean }, { stamps, proofs, failedWakes }: AsleepRecords): string | null {

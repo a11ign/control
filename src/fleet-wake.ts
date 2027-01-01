@@ -424,7 +424,7 @@ export async function wakeFleet(workers: WakeTarget[], options: WakeOptions = {}
     ...options,
   };
   const results = await Promise.all(workers.map((w) => wakeOne(w, cfg)));
-  if (cfg.proofPath === null || await recordWakeProofTried(results, cfg.proofPath, cfg)) return results;
+  if (cfg.proofPath === null || await recordWakeProofWithRetries(results, cfg.proofPath, cfg)) return results;
   return results.map((r) => changesProof(r) ? { ...r, proofUnwritten: true as const } : r);
 }
 
@@ -432,7 +432,7 @@ export async function wakeFleet(workers: WakeTarget[], options: WakeOptions = {}
 const PROOF_WRITE_TRIES = 3;
 
 /** `recordWakeProof`, tried again while it fails; false when no try wrote. Every try sends the same delta, so one that landed unheard does no harm. */
-async function recordWakeProofTried(results: WakeResult[], path: string, cfg: WakeConfig): Promise<boolean> {
+async function recordWakeProofWithRetries(results: WakeResult[], path: string, cfg: WakeConfig): Promise<boolean> {
   const at = cfg.now();
   for (let tried = 1; ; tried += 1) {
     if (recordWakeProof(results, { path, at, transport: cfg.proofTransport, log: cfg.log })) return true;

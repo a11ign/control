@@ -125,7 +125,7 @@ export function readInputs({ storeDir, ledgerPath, now, since, inventory, checko
   const asleepRecords = read.offBoxes === null || "unreadable" in asleep ? null : asleep;
   const readable = (source: Source): boolean => {
     if (source === "copies") return copies.control !== null && copies.jobs !== null;
-    // The power-off's record is read only when both of its files are.
+    // The power-off's record is read only when it and the other two records of the asleep rule are.
     if (source === "power") return asleepRecords !== null;
     return source === "trial_waits" ? trials !== null : read[keyOf[source]] !== null;
   };
