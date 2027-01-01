@@ -20,6 +20,7 @@ import { writeJsonAtomic } from "../fleet-jobs/store.ts";
 import { LOOKBACK_MS } from "./errors.ts";
 import type { ErrorLine } from "./errors.ts";
 import { copyFigures, IDLE_WHILE_WAITING } from "./figures.ts";
+import { metricsAddress } from "./metrics-address.ts";
 import type { Sample } from "./figures.ts";
 import { loadOutbox, saveOutbox, takeIn, timeIdle } from "./outbox.ts";
 import type { Outbox } from "./outbox.ts";
@@ -53,12 +54,7 @@ export type PushDeps = {
   sendTimeoutMs?: number;
 };
 
-/** Only the one setting of the host file is read, and no other part of it is kept or printed. */
-export function metricsAddress(hostFile: string): string | null {
-  const parsed = JSON.parse(readFileSync(hostFile, "utf8")) as { tickets?: { monitoring?: { metrics?: unknown } } };
-  const address = parsed.tickets?.monitoring?.metrics;
-  return typeof address === "string" && address ? address.replace(/\/+$/, "") : null;
-}
+export { metricsAddress };
 
 /** One remote command's JSON answer, or a rejection: the ssh process is killed at its limit. */
 function ask<T>(transport: Transport, args: string[], timeoutMs: number): Promise<T> {

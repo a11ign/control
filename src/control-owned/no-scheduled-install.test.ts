@@ -51,6 +51,8 @@ const ALLOWED: Array<{ command: RegExp; why: string }> = [
     why: "Keeps the agents host's `fleet` command on main (A11-839): it installs control's own packages, from the lockfile, into control's own version folders under ~/.atomaut through fleet-cli-agents-install.yml, and reaches no fleet box. The test below reads its sources and refuses any other playbook." },
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-figures\/push\.ts$/,
     why: "The figures sender (A11-1061), on the agents host: it asks the control machine the two read-only commands `figures` and `errors` over the `fleet` command's own route, and posts the answers to the monitoring store. It starts no play and installs nothing anywhere. The test below reads its sources." },
+  { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/compute-figures\/push\.ts$/,
+    why: "The compute server's figures sender (A11-1261), on the agents host: it runs `foresay-server figures`, which the server's gate answers without changing anything, and posts the numbers to the monitoring store. It starts no play and installs nothing anywhere. The test below reads its sources." },
   { command: /^%h\/\.local\/bin\/node %h\/\.atomaut\/fleet-cli\/src\/fleet-trial-waits\/end-idle\.ts$/,
     why: "Ends an idle trial (A11-1092), on the agents host: it runs `pnpm run fleet:deploy -- --limit=<one box>`, never `--trial`, the ordinary way back to the manifest, for the one box the control machine booked. After its report it starts the read-only drift check over ssh (`a11y-fleet-drift.service`, A11-1166). It CHANGES that box, to what deploy-pins.json names, and upgrades nothing past it. The test below reads its source." },
   { command: /^\/bin\/bash \/root\/fleet-bootstrap\/src\/provisioning\/bare-metal\/serve-bootstrap\.sh \/root\/\.ssh\/a11y-witness_ed25519\.pub \/root\/control\/deploy-pins\.json 8099$/,
@@ -241,7 +243,7 @@ test("the figures sender (A11-1061) can start ssh or a shell to ask two read-onl
   assert.deepEqual([...sources.keys()].sort(), [
     "src/checkout-follow/failure.ts", "src/checkout-follow/state.ts",
     "src/control-plane-checkout.ts", "src/control-plane-fleet.ts", "src/control-plane-host.ts", "src/fleet-asleep/asleep.ts", "src/fleet-figures/box-watch.ts", "src/fleet-figures/errors.ts",
-    "src/fleet-figures/figures.ts", "src/fleet-figures/kinds.ts", "src/fleet-figures/leased.ts", "src/fleet-figures/outbox.ts", "src/fleet-figures/push.ts",
+    "src/fleet-figures/figures.ts", "src/fleet-figures/kinds.ts", "src/fleet-figures/leased.ts", "src/fleet-figures/metrics-address.ts", "src/fleet-figures/outbox.ts", "src/fleet-figures/push.ts",
     "src/fleet-figures/remote-write.ts", "src/fleet-figures/silence.ts", "src/fleet-jobs/paths.ts", "src/fleet-jobs/route.ts", "src/fleet-jobs/store.ts", "src/fleet-jobs/types.ts", "src/fleet-leases/types.ts",
     "src/fleet-parked.ts", "src/worker-fleet-carried.ts",
   ], "no module beyond these");
@@ -257,6 +259,15 @@ test("the figures sender (A11-1061) can start ssh or a shell to ask two read-onl
   // negative control: the walk follows imports as far as a module that wakes
   const reached = [...sourcesFrom("src/fleet-auto-off.ts").keys()];
   assert.ok(reached.includes("src/fleet-wake.ts"), "a module that wakes is seen when it is imported");
+});
+
+test("the compute server's figures sender (A11-1261) starts one process, the command that asks for `figures`, and reaches no playbook, install or wake", () => {
+  const sources = sourcesFrom("src/compute-figures/push.ts");
+  const code = [...sources.values()].join("\n");
+  assert.deepEqual([...code.matchAll(/(?<![.\w])(spawn|spawnSync|execSync|execFile|execFileSync|fork|exec)\(([^,\n]+),/g)].map((m) => `${m[1]} ${m[2]}`), ["spawn file"]);
+  assert.match(sources.get("src/compute-figures/push.ts")!, /command: \{ file: join\(homedir\(\), "\.local\/bin\/foresay-server"\), args: \["figures"\] \},/);
+  assert.doesNotMatch(code, /ansible-playbook|fleet-playbook|fleet-wake|magicPacket|createSocket|node:dgram|\.yml["'`]/);
+  assert.doesNotMatch(code, INSTALLERS);
 });
 
 test("the trial-ending program (A11-1092) starts `fleet:deploy` for one box, never `--trial`, and nothing else", () => {

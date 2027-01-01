@@ -247,6 +247,21 @@
     - name: What another computer may ask of Foresay here
       ansible.builtin.copy: {src: compute/files/foresay-gate.py, dest: /usr/local/bin/foresay-gate, mode: "0755"}
 
+    # `agents` asks for these every 30 seconds and sends them to Grafana (A11-1261): no collector runs here. Read back as foresay, as the key asks.
+    - name: Ask the gate for the server's figures
+      ansible.builtin.command: /usr/local/bin/foresay-gate
+      become_user: foresay
+      environment: {HOME: /home/foresay, SSH_ORIGINAL_COMMAND: figures}
+      register: gate_figures
+      changed_when: false
+
+    - name: The figures hold the processors, the memory and the disk
+      ansible.builtin.assert:
+        that:
+          - "'logical_cpus' in (gate_figures.stdout | from_json)"
+          - "'memory_bytes' in (gate_figures.stdout | from_json)"
+          - "'disk_bytes' in (gate_figures.stdout | from_json)"
+
     # Passes read side by side share one server of the saved pages. Its installation takes the ports from the server of a pass, so it holds the passes' own lock and is left for a later play while one reads.
     - name: The saved pages are served to every pass
       ansible.builtin.command:
