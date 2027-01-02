@@ -226,13 +226,15 @@ test("a pass started by hand is listed with its copies and its end, and its work
   rmSync(join(home, "runs/usual/order.json"));
   writeFileSync(join(home, "runs/usual/order.json"), JSON.stringify({ commit: "", pages: "--only 1", order: "usual", because: "some pages" }));
   listed(home, "usual", [{ known: 480 }]);
+  mkdirSync(join(home, ".local/share/a11ign"), { recursive: true });
+  writeFileSync(join(home, ".local/share/a11ign/dev-loop-page-times.json"), JSON.stringify({ builds: {}, rest: { full: 200, only: 30 } }));
   const now = Date.now();
   const [usual, hand] = status().lines;
   assert.deepEqual([hand!["pass"], hand!["state"], hand!["startedByHand"], hand!["order"], hand!["orderBecause"], hand!["copiesRunning"], hand!["copiesWaiting"]], [name, "under way", "by-hand-one", "first", "started by hand", 1, 1]);
-  near(secondsAway(hand!["shouldEnd"], now), 4800 / 24 + 60);
-  near(secondsAway(usual!["shouldEnd"], now), 480 + 60);      // its longest page
+  near(secondsAway(hand!["shouldEnd"], now), 4800 / 24 + 200);      // a full pass's rest
+  near(secondsAway(usual!["shouldEnd"], now), 480 + 30);      // its longest page
   listed(home, "usual", Array.from({ length: 48 }, () => ({ known: 100 })));
-  near(secondsAway(status("usual").lines[0]!["shouldEnd"], now), (4800 + 4800) / 24 + 60);
+  near(secondsAway(status("usual").lines[0]!["shouldEnd"], now), (4800 + 4800) / 24 + 30);
   assert.equal(status("usual").lines.length, 1);
 }));
 
