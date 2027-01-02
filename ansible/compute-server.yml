@@ -18,6 +18,7 @@
     node_version: v24.21.0
     node_folder: /home/foresay/.local/opt
     node_sha256: fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
+    foresay_repository: https://github.com/a11ign/foresay.git
     copy_image: localhost/foresay-copy:3
     # The Containerfile that image is built from: a commit of Foresay's main, and what the file hashes to there. A change to the file is an edit of both, and of the image's number.
     copy_image_commit: 892664b24c662d52d1f67be08856aff5541087c1
@@ -252,7 +253,20 @@
 
     # Its version is the business of whoever starts a pass, so a checkout that is there is left as it is.
     - name: Foresay's code
-      ansible.builtin.git: {repo: "https://github.com/a11ign/announcement-emulator.git", dest: /home/foresay/repo, version: main, update: false}
+      ansible.builtin.git: {repo: "{{ foresay_repository }}", dest: /home/foresay/repo, version: main, update: false}
+      become_user: foresay
+
+    # `update: false` returns as soon as a clone is there, whatever it was cloned from, so the address is read and set here. Nothing is fetched or checked out.
+    - name: Where Foresay's code is fetched from
+      ansible.builtin.command: git -C /home/foresay/repo config --get remote.origin.url
+      register: code_origin
+      changed_when: false
+      become_user: foresay
+
+    - name: A clone of another address is repointed
+      ansible.builtin.command: git -C /home/foresay/repo remote set-url origin {{ foresay_repository }}
+      when: code_origin.stdout != foresay_repository
+      changed_when: true
       become_user: foresay
 
     # Before the command that starts a pass, which runs it, and the gate, which imports it (A11-1239).
@@ -370,7 +384,7 @@
 
     - name: The Containerfile of a copy, as it was checked
       ansible.builtin.get_url:
-        url: "https://raw.githubusercontent.com/a11ign/announcement-emulator/{{ copy_image_commit }}/middleware/agreement/copy-image/Containerfile"
+        url: "https://raw.githubusercontent.com/a11ign/foresay/{{ copy_image_commit }}/middleware/agreement/copy-image/Containerfile"
         dest: "{{ downloads }}/copy-image/Containerfile"
         checksum: "sha256:{{ copy_containerfile_sha256 }}"
         owner: root
