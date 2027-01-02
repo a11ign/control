@@ -5,5 +5,5 @@ Stand-in connections and addresses: no connection to the internet.
 Acceptance:
 
 ```bash
-pnpm exec rstest run --config scripts/rstest/rstest.config.ts src/fleet-jobs/submit-refuses.test.ts
+node_modules/.bin/tsx --test src/fleet-jobs/submit-refuses.test.ts
 ```
