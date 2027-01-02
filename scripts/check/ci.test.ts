@@ -17,8 +17,13 @@ const OUTSIDE: Record<string, string> = {
   changeset: "reads the pull request's body from GitHub, in the shared workflow",
   ansible: "needs ansible-core, Python and PowerShell",
   "release-dry-run": "runs the release's own path on a scratch clone",
+  "workflow-check": "reads job times from GitHub with the run's token, which no job that runs the package's tests is given",
   gate: "only reads the other jobs' results",
 };
+
+/** An `end-<job>` is outside the script too, and only in the one shape that runs nothing: the step that cancels the run (HEY-680). */
+const END_RUN_STEP = /^hey-proxie\/toolchain\/actions\/end-run@[0-9a-f]{40}$/;
+const isEnder = (name: string, { steps = [] }: Job): boolean => name.startsWith("end-") && steps.length === 1 && END_RUN_STEP.test(steps[0].uses ?? "");
 
 const SETUP_ACTIONS = /^(actions\/checkout|pnpm\/action-setup|actions\/setup-node)@/;
 const INSTALL = "pnpm install --frozen-lockfile";
@@ -29,7 +34,7 @@ const SHARD = " --shard=${{ matrix.shard }}/${{ strategy.job-total }}";
 interface Step { run?: string; uses?: string; with?: Record<string, unknown>; [key: string]: unknown }
 interface Job { steps?: Step[]; [key: string]: unknown }
 
-const JOB_KEYS = ["runs-on", "steps"];
+const JOB_KEYS = ["runs-on", "timeout-minutes", "steps"];
 /** The one condition a part of the check may carry: the heavy one stays off a draft, and `gate` reads a skipped job as red. */
 const NOT_ON_A_DRAFT = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
 /** Shards numbered 1 to n with no gap, none cancelled by another's failure, and nothing else in the matrix. */
@@ -61,7 +66,7 @@ function violations(workflow: string): string[] {
   const jobs = (parse(workflow) as { jobs: Record<string, Job> }).jobs;
   const parts: string[] = [];
   const found = Object.entries(jobs).flatMap(([name, job]) => {
-    if (!CHECK_JOBS.includes(name)) return name in OUTSIDE ? [] : [`${name}: a job that is neither a part of the check nor named as outside it`];
+    if (!CHECK_JOBS.includes(name)) return name in OUTSIDE || isEnder(name, job) ? [] : [`${name}: a job that is neither a part of the check nor named as outside it`];
     const keys = Object.keys(job).filter((key) => !allowed(name, key, job[key])).map((key) => `${name}: the job sets \`${key}\``);
     return [...keys, ...(job.steps ?? []).flatMap((step) => stepViolations(name, step, parts, "strategy" in job))];
   });
@@ -110,6 +115,11 @@ test("a part no job runs, and a part run twice, fail", () => {
 
 test("a job the test does not name fails", () => {
   assert.deepEqual(violations(altered("  gate:\n", "  extra:\n    runs-on: ubuntu-latest\n    steps: []\n  gate:\n")), ["extra: a job that is neither a part of the check nor named as outside it"]);
+});
+
+test("a job named as an ender that does more than cancel the run fails", () => {
+  const busy = altered("        with: { failed-job: checks }\n", "        with: { failed-job: checks }\n      - run: pnpm install\n");
+  assert.match(violations(busy)[0], /^end-checks: a job that is neither/);
 });
 
 test("a check job cannot hide a command in an action, a condition or a setting of its own", () => {

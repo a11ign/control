@@ -18,12 +18,12 @@ importers:
         specifier: 0.46.0
         version: 0.46.0
     devDependencies:
-      '@a11ign/toolchain':
-        specifier: ^0.17.3
-        version: 0.17.3(@rstest/core@0.12.6)(typescript@7.0.2)
       '@changesets/cli':
         specifier: 3.1.0
         version: 3.1.0
+      '@hey-proxie/toolchain':
+        specifier: ^0.25.1
+        version: 0.25.1(@rstest/core@0.12.6)(typescript@7.0.2)
       '@rstest/core':
         specifier: ^0.12.6
         version: 0.12.6
@@ -78,23 +78,6 @@ packages:
     resolution: {integrity: sha512-b9W+zh5H8BF2lVaLe8WhDWTdUxFPZehTaM4tsrzwZkzwODC4hCqshxOe6D3qhmYBGP7lWWReoKzz8xw0DEgYAw==}
     engines: {node: '>=20'}
     hasBin: true
-
-  '@a11ign/toolchain@0.17.3':
-    resolution: {integrity: sha512-Ya8hF3j7M1XbT1o5HurAQjifO4u0FcWO4Bi8Wy5a7K2q/ePbFfOYvZWJHTsEDXMalNS1gJOdGgIg55LhLCunWQ==}
-    engines: {node: '>=22.15.0'}
-    hasBin: true
-    peerDependencies:
-      '@rslib/core': ^1.0.3
-      '@rstest/core': ^0.12.3
-      '@rstest/coverage-v8': ^0.12.3
-      typescript: ^6.0.3 || ^7.0.0
-    peerDependenciesMeta:
-      '@rslib/core':
-        optional: true
-      '@rstest/coverage-v8':
-        optional: true
-      typescript:
-        optional: true
 
   '@changesets/apply-release-plan@8.2.0':
     resolution: {integrity: sha512-ZtItaDXkswepcTn4U8smOs66iRvsIzqhTLAe3YmMA7rgmqr2DYsIFk83PZP8mbjGRtDQS8FQLskYwle17VLA7A==}
@@ -336,6 +319,23 @@ packages:
   '@guidepup/guidepup@0.41.1':
     resolution: {integrity: sha512-PVDNHzKXhIuZAtNHdiCnMyq5wFywv5D8H5G4lYE1WGbUoZjkcyE4Er7IbiqZA29WZtsLnKpc4Y1oqUVR2TnUEA==}
     engines: {node: '>=24'}
+
+  '@hey-proxie/toolchain@0.25.1':
+    resolution: {integrity: sha512-Hwldyjur6F634LiteurIyBOzCNNvaR2IjnbfPjYalCVw44cgjY4eu6eoR/oY6P4MKD/pTlASH5C4Zb9209T5yA==}
+    engines: {node: '>=22.15.0'}
+    hasBin: true
+    peerDependencies:
+      '@rslib/core': ^1.0.3
+      '@rstest/core': ^0.12.3
+      '@rstest/coverage-v8': ^0.12.3
+      typescript: ^6.0.3 || ^7.0.0
+    peerDependenciesMeta:
+      '@rslib/core':
+        optional: true
+      '@rstest/coverage-v8':
+        optional: true
+      typescript:
+        optional: true
 
   '@manypkg/find-root@3.1.0':
     resolution: {integrity: sha512-BcSqCyKhBVZ5YkSzOiheMCV41kqAFptW6xGqYSTjkVTl9XQpr+pqHhwgGCOHQtjDCv7Is6EFyA14Sm5GVbVABA==}
@@ -789,12 +789,6 @@ snapshots:
     dependencies:
       '@guidepup/guidepup': 0.31.0
 
-  '@a11ign/toolchain@0.17.3(@rstest/core@0.12.6)(typescript@7.0.2)':
-    dependencies:
-      '@rstest/core': 0.12.6
-    optionalDependencies:
-      typescript: 7.0.2
-
   '@changesets/apply-release-plan@8.2.0':
     dependencies:
       '@changesets/config': 4.1.0
@@ -1018,6 +1012,13 @@ snapshots:
       plist: 4.0.0
     transitivePeerDependencies:
       - supports-color
+
+  '@hey-proxie/toolchain@0.25.1(@rstest/core@0.12.6)(typescript@7.0.2)':
+    dependencies:
+      '@rstest/core': 0.12.6
+      yaml: 2.9.1
+    optionalDependencies:
+      typescript: 7.0.2
 
   '@manypkg/find-root@3.1.0':
     dependencies:

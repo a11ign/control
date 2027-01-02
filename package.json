@@ -73,8 +73,8 @@
     "@a11ign/screenreader-worker": "0.46.0"
   },
   "devDependencies": {
-    "@a11ign/toolchain": "^0.17.3",
     "@changesets/cli": "3.1.0",
+    "@hey-proxie/toolchain": "^0.25.1",
     "@rstest/core": "^0.12.6",
     "@types/node": "^26.6.11",
     "tsx": "^4.23.15",

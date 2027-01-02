@@ -1,0 +1,26 @@
+{
+  "owner": {
+    "login": "a11ign",
+    "id": "320310787"
+  },
+  "npm": {
+    "frozen": [
+      {
+        "name": "@a11ign/screenreader-worker",
+        "reason": "in the fleet's pins manifest (control deploy-pins.json `layers`, A11-205): the fleet runs the release it pins"
+      },
+      {
+        "name": "@a11ign/screenreader-fleet",
+        "reason": "in the fleet's pins manifest (control deploy-pins.json `layers`, A11-205): the fleet runs the release it pins"
+      },
+      {
+        "name": "@guidepup/guidepup",
+        "reason": "its version picks the NVDA version CI evidence runs on (a11ign/a11ign ADR 0033): a move needs a recapture and a fleet-wide change"
+      },
+      {
+        "name": "@guidepup/setup",
+        "reason": "its version picks the NVDA version CI evidence runs on (a11ign/a11ign ADR 0033): a move needs a recapture and a fleet-wide change"
+      }
+    ]
+  }
+}
