@@ -7,6 +7,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, realDeps } from "./cli.ts";
+import type { Deps } from "./cli.ts";
+import { connectOnce, hostNetworkRefusal } from "./host-network.ts";
+import type { HostNetwork } from "./host-network.ts";
 import { askPage, pagesRefusal } from "./page-answers.ts";
 import { DEFAULT_BODY, checkFields, fieldsIn } from "./request-fields.ts";
 
@@ -65,13 +68,19 @@ async function withPages(run: (base: string) => Promise<void>) {
   }
 }
 
-async function submit(pages: string[], flags: string[] = []) {
+// No test opens a connection to the internet: a page served here is submitted as on a healthy host unless a test says otherwise.
+const QUIET: HostNetwork = { connect: async () => {}, ownAddresses: () => [], resolve: async () => [] };
+
+const submit = (pages: string[], flags: string[] = [], more: Partial<Deps> = {}) =>
+  submitArgs([...pages.flatMap((page) => ["--pages", page]), ...flags], more);
+
+async function submitArgs(args: string[], more: Partial<Deps> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fleet-pages-"));
   const sent = join(dir, "sent.json");
   let err = "";
-  const deps = { ...realDeps(), out: () => {}, err: (text: string) => { err += text; }, standingForMs: 0,
+  const deps: Deps = { ...realDeps(), hostNetwork: QUIET, out: () => {}, err: (text: string) => { err += text; }, standingForMs: 0,
     transport: ([command]: string[]) => ({ file: "sh", args: ["-c", command === "submit" ? 'cat > "$0"; echo \'{"id":"fj-20261230T120000Z-000000"}\'' : "exit 1", sent] }) };
-  const exit = await main(["capture", "submit", ...pages.flatMap((page) => ["--pages", page]), "--boxes", "1", "--label", "A11-1160", ...flags], deps);
+  const exit = await main(["capture", "submit", ...args, "--boxes", "1", "--label", "A11-1160"], { ...deps, ...more });
   const made = existsSync(sent);
   rmSync(dir, { recursive: true, force: true });
   return { exit, err, made };
@@ -103,4 +112,83 @@ test("every bad page is named, in the order given, and each is asked once", asyn
   const refusal = await pagesRefusal(pages, async (page) => { asked.push(page); return Number(page.slice(1)) % 20 === 3 ? "answered 500" : null; });
   assert.deepEqual([...asked].sort(), [...pages].sort());
   assert.match(refusal ?? "", /2 of 40 pages[^\n]*\n {2}p3 answered 500\n {2}p23 answered 500\n/);
+});
+
+/** A11-1241: a job whose pages this host serves is not made while this host loses connections. `took` is each connection's time in ms on a stand-in clock; an error is one that failed. */
+function network(took: (number | Error)[], more: Partial<HostNetwork> = {}) {
+  let clock = 0;
+  let tried = 0;
+  const connect = async () => {
+    const next = took[tried] ?? 10;
+    tried += 1;
+    if (next instanceof Error) throw next;
+    clock += next;
+  };
+  return { deps: { hostNetwork: { ...QUIET, connect, ...more }, now: () => clock, askPage: async () => null }, tried: () => tried };
+}
+
+const HERE = "http://127.0.0.1:18100/";
+
+test("a page this host serves is not submitted while a connection fails or takes a second, whatever --allow-unreachable says", async () => {
+  for (const [bad, said] of [[new Error("connect ETIMEDOUT"), /connection 3 failed \(connect ETIMEDOUT\)/], [1000, /connection 3 took 1\.000 s/]] as const) {
+    const stand = network([10, 10, bad]);
+    const refused = await submit([HERE], ["--allow-unreachable"], stand.deps);
+    assert.deepEqual([refused.made, refused.exit, stand.tried()], [false, 2, 3]);
+    assert.match(refused.err, said);
+    assert.match(refused.err, /this host serves the pages \(127\.0\.0\.1\) and is losing network connections, so no job was made: of 20 new connections to github\.com:443/);
+  }
+});
+
+test("a healthy host submits after 20 quick connections, the slowest just under a second", async () => {
+  const stand = network([999]);
+  const sent = await submit([HERE], [], stand.deps);
+  assert.deepEqual([sent.made, sent.exit, stand.tried()], [true, 0, 20]);
+});
+
+test("live pages are submitted without a connection being tried", async () => {
+  const stand = network([new Error("down")], { ownAddresses: () => ["192.0.2.7"], resolve: async () => ["198.51.100.1"] });
+  const sent = await submit(["https://www.example.test/", "http://192.0.2.8/"], [], stand.deps);
+  assert.deepEqual([sent.made, stand.tried()], [true, 0]);
+  assert.equal(await hostNetworkRefusal(["not a url"], stand.deps.hostNetwork, stand.deps.now), null, "an address that is no URL has no host");
+});
+
+test("loopback, an own address and a name that resolves to either are this host, among live pages too", async () => {
+  const names: Record<string, string[]> = { "to-loopback.test": ["127.0.1.1"], "to-own.test": ["192.0.2.7"] };
+  const more = { ownAddresses: () => ["192.0.2.7", "fd00::7"], resolve: async (name: string) => names[name] ?? [] };
+  for (const host of ["127.0.0.2", "[::1]", "192.0.2.7", "[fd00::7]", "to-loopback.test", "to-own.test"]) {
+    const refused = await submit(["https://www.example.test/", `http://${host}:18100/`], [], network([new Error("down")], more).deps);
+    assert.equal(refused.made, false, host);
+  }
+});
+
+test("a name that does not resolve is not taken for this host", async () => {
+  const stand = network([new Error("down")], { resolve: async () => { throw new Error("ENOTFOUND"); } });
+  assert.equal((await submit(["http://nowhere.test/"], [], stand.deps)).made, true);
+});
+
+test("a job of cases is checked as a job of pages is", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-cases-"));
+  const cases = join(dir, "cases.json");
+  writeFileSync(cases, JSON.stringify({ cases: [{ id: "c", url: HERE, body: {} }] }));
+  try {
+    const refused = await submitArgs(["--cases", cases], network([new Error("down")]).deps);
+    assert.deepEqual([refused.made, refused.exit], [false, 2]);
+    assert.match(refused.err, /this host serves the pages/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the real command asks the real network", async () => {
+  const { hostNetwork } = realDeps();
+  assert.equal(hostNetwork.connect, connectOnce);
+  assert.ok(hostNetwork.ownAddresses().includes("127.0.0.1"));
+  assert.ok((await hostNetwork.resolve("localhost")).some((address) => address === "127.0.0.1" || address === "::1"));
+});
+
+test("a connection that is made resolves, and one that nothing takes is rejected", async () => {
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  await connectOnce("127.0.0.1", port);
+  await new Promise((done) => server.close(done));
+  await assert.rejects(connectOnce("127.0.0.1", port), /ECONNREFUSED/);
 });

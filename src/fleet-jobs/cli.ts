@@ -43,6 +43,8 @@ import { pathToFileURL } from "node:url";
 import { MAX_WAIT_MS, formatDuration, parseDuration } from "./duration.ts";
 import { parseCasesFile } from "./cases.ts";
 import { idleRefusal } from "./idle.ts";
+import { hostNetworkRefusal, realHostNetwork } from "./host-network.ts";
+import type { HostNetwork } from "./host-network.ts";
 import { exitWhenFlushed } from "./exit.ts";
 import { askPage, pagesRefusal } from "./page-answers.ts";
 import type { AskPage } from "./page-answers.ts";
@@ -114,6 +116,8 @@ export type Deps = Io & {
   submitter: () => string;
   /** Asks a page for its address before a job is made (A11-1160). */
   askPage: AskPage;
+  /** What `submit` asks of this host's connections, where it serves a page of the job (A11-1241). */
+  hostNetwork: HostNetwork;
   /** `fetch` streams a tar from the control plane into `dest`. */
   untar: (source: Invocation, dest: string) => Promise<number>;
 };
@@ -372,6 +376,8 @@ async function submitJob(args: string[], deps: Deps): Promise<number> {
   if ("refusal" in payload) { deps.err(`${payload.refusal}\n`); return EXIT.USAGE; }
   const unanswered = args.includes("--allow-unreachable") ? null : await pagesRefusal(pagesAsked(payload), deps.askPage);
   if (unanswered) { deps.err(`${unanswered}\n`); return EXIT.USAGE; }
+  const losing = await hostNetworkRefusal(pagesAsked(payload), deps.hostNetwork, deps.now);
+  if (losing) { deps.err(`${losing}\n`); return EXIT.USAGE; }
   const reply = call(deps.transport, ["submit"], { input: JSON.stringify(payload) });
   if (!reply.reached || reply.code !== REMOTE_EXIT.OK) {
     deps.err(`${failureOf(reply)}\n`);
@@ -651,6 +657,7 @@ export const realDeps = (): Deps => ({
   readFile: (path) => readFileSync(path, "utf8"),
   submitter: () => `${userInfo().username}@${hostname()}`,
   askPage: (url) => askPage(url),
+  hostNetwork: realHostNetwork(),
   untar: untarFrom,
 });
 
