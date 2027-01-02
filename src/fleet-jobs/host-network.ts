@@ -4,7 +4,7 @@
  * Healthy connections took 8 to 20 ms and faulty ones 1 to 5 s. It says nothing of a fault that begins after it.
  */
 import { lookup } from "node:dns/promises";
-import { createConnection } from "node:net";
+import { createConnection, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 
 const HOST = "github.com";
@@ -12,6 +12,7 @@ const PORT = 443;
 export const TRIES = 20;
 const LIMIT_MS = 5000;
 const SLOW_MS = 1000;
+const RESOLVE_WITHIN_MS = 5000;
 
 export type HostNetwork = {
   /** One new TCP connection, closed once made; rejects where it is not made. */
@@ -36,24 +37,35 @@ export const realHostNetwork = (): HostNetwork => ({
   resolve: async (name) => (await lookup(name, { all: true })).map(({ address }) => address),
 });
 
-const isLoopback = (address: string): boolean => address === "::1" || /^127\./.test(address);
+// A name may start with "127." too, so only an address is read as one.
+const isLoopback = (address: string): boolean => address === "::1" || (isIP(address) === 4 && address.startsWith("127."));
 
 /** The host a page is loaded from, without an IPv6 address's brackets; null for an address that is no URL. */
 const hostOf = (page: string): string | null => {
   try { return new URL(page).hostname.replace(/^\[|\]$/g, ""); } catch { return null; }
 };
 
-async function isThisHost(host: string, network: HostNetwork): Promise<boolean> {
-  const own = new Set(network.ownAddresses());
-  // A name that does not resolve is no page of this host; `pagesRefusal` answers for a page nothing serves.
-  const addresses = await network.resolve(host).catch(() => []);
-  return [host, ...addresses].some((address) => isLoopback(address) || own.has(address));
+/** The addresses of `name`, or none where it does not resolve in `withinMs`: a job of live pages is not held up by this host's resolver. */
+function addressesOf(name: string, network: HostNetwork, withinMs: number): Promise<string[]> {
+  return new Promise((done) => {
+    const timer = setTimeout(() => done([]), withinMs);
+    const answered = (addresses: string[]) => { clearTimeout(timer); done(addresses); };
+    // A name that does not resolve is no page of this host; `pagesRefusal` answers for a page nothing serves.
+    network.resolve(name).then(answered, () => answered([]));
+  });
 }
 
-/** The first host of `pages` that is this machine, or null. */
-async function servedHere(pages: string[], network: HostNetwork): Promise<string | null> {
-  for (const host of new Set(pages.map(hostOf))) if (host && await isThisHost(host, network)) return host;
-  return null;
+async function isThisHost(host: string, network: HostNetwork, resolveWithinMs: number): Promise<boolean> {
+  const own = new Set(network.ownAddresses());
+  const addresses = isIP(host) ? [host] : await addressesOf(host, network, resolveWithinMs);
+  return addresses.some((address) => isLoopback(address) || own.has(address));
+}
+
+/** The first host of `pages` that is this machine, or null. The hosts are looked up side by side. */
+async function servedHere(pages: string[], network: HostNetwork, resolveWithinMs: number): Promise<string | null> {
+  const hosts = [...new Set(pages.map(hostOf))].filter((host) => host !== null);
+  const here = await Promise.all(hosts.map((host) => isThisHost(host, network, resolveWithinMs)));
+  return hosts.find((_, i) => here[i]) ?? null;
 }
 
 /** What the first connection that failed or was slow did, or null where all TRIES were quick. */
@@ -68,8 +80,8 @@ async function badConnection(network: HostNetwork, now: () => number): Promise<s
 }
 
 /** Why no job should be made of `pages`, or null: none of them is served by this host, or its connections are quick. */
-export async function hostNetworkRefusal(pages: string[], network: HostNetwork, now: () => number): Promise<string | null> {
-  const host = await servedHere(pages, network);
+export async function hostNetworkRefusal(pages: string[], network: HostNetwork, now: () => number, resolveWithinMs: number = RESOLVE_WITHIN_MS): Promise<string | null> {
+  const host = await servedHere(pages, network, resolveWithinMs);
   if (host === null) return null;
   const bad = await badConnection(network, now);
   if (bad === null) return null;

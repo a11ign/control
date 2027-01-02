@@ -166,6 +166,16 @@ test("a name that does not resolve is not taken for this host", async () => {
   assert.equal((await submit(["http://nowhere.test/"], [], stand.deps)).made, true);
 });
 
+test("a name that only looks like a loopback address is not this host", async () => {
+  const stand = network([new Error("down")], { resolve: async () => ["198.51.100.1"] });
+  assert.equal((await submit(["http://127.example.test/"], [], stand.deps)).made, true);
+});
+
+test("a name that is not resolved within the limit is not waited for, and is not this host", async () => {
+  const stand = network([new Error("down")], { resolve: () => new Promise(() => {}) });
+  assert.equal(await hostNetworkRefusal(["http://slow.test/"], stand.deps.hostNetwork, stand.deps.now, 10), null);
+});
+
 test("a job of cases is checked as a job of pages is", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fleet-cases-"));
   const cases = join(dir, "cases.json");
