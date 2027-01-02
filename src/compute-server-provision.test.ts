@@ -87,9 +87,8 @@ function onAServer({ held = [], late, file = CONTAINERFILE }: Server, look: (ser
     ] as const;
     const tasks = JSON.parse(places.reduce((text, [real, ours]) => text.replaceAll(real, ours), moved)) as Task[];
     assert.equal(tasks.length, STEPS.length);
-    // The file of this test stands for the one on main, so its hash stands for the play's.
     assert.equal(play.vars["foresay_repository"], REPOSITORY);
-    // The test's repository stands where GitHub's does.
+    // The test's repository stands where GitHub's does. The file of this test stands for the one on main, so its hash stands for the play's.
     const vars = { ...play.vars, foresay_repository: join(home, "origin"), downloads: join(home, "downloads"), copy_containerfile_sha256: createHash("sha256").update(CONTAINERFILE).digest("hex") };
     writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars, environment: { PATH: `${join(home, "bin")}:${process.env["PATH"]}` }, tasks }], { version: "1.1" }));
     look({ home, run: () => {
