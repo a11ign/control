@@ -1,5 +1,5 @@
 # The merge gate. Every pull request and every merge-queue entry runs lint, the typechecks and this repository's own tests (`checks`), the package's tests beside them (`suite`), the changeset check (`changeset`), the playbook checks (`ansible`) and the release's
-# version step on a scratch clone (`release-dry-run`, which works only when the change touches what the release installs from), and the last job below, `gate`, waits for them all. It is named `gate` because that is the check `main`'s protection and the `merge-queue-main` ruleset require (`docs/code-repository-protection.json` in
+# version step on a scratch clone (`release-dry-run`, which works only when the change touches what the release installs from) and the workflows' own rules (`workflow-check`), and the last job below, `gate`, waits for them all. It is named `gate` because that is the check `main`'s protection and the `merge-queue-main` ruleset require (`docs/code-repository-protection.json` in
 # a11ign/a11ign names it). `merge_group` is what lets the queue's temporary branches run it: a required check that never runs on one blocks the queue for ever.
 #
 # WHAT `checks` AND `suite` RUN IS `pnpm run check` (A11-1067), the command a worker runs before a push: `scripts/check/stages.ts` is the one place a check command is written, and
@@ -42,7 +42,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: hey-proxie/toolchain/.github/workflows/changeset-required.yml@1aa1808e3b9696625a911fe41840311fb987eeba
+    uses: hey-proxie/toolchain/.github/workflows/changeset-required.yml@f81d657a4bd937ed265f09cda00db647228a4c25
     with:
       releasable-paths: src/ ansible/ layers.json deploy-pins.json
 
@@ -55,6 +55,7 @@ jobs:
   # asked for with room to spare, so a fourth runner on every run buys little: three stay while they end inside those 8 minutes, and four are used if they do not.
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       # pnpm/action-setup reads the version out of `packageManager`, and comes before setup-node because `cache: pnpm` shells out to it.
@@ -73,6 +74,7 @@ jobs:
   suite:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -98,6 +100,7 @@ jobs:
   # It runs on EVERY pull request and not only one that touches `ansible/`: `gate` accepts `success` only, so a path filter that skipped the job would read red, and the cost is one small job.
   ansible:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -163,6 +166,7 @@ jobs:
   # THIS repository: it is published to no registry and holds no dependency (ADR 0012), and a11ign's `scripts/lay-layer.ts` lays `control` by cloning the tag and copying the files `layers.json` names, with no install.
   release-dry-run:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     env:
@@ -209,17 +213,114 @@ jobs:
             pnpm dlx "@changesets/cli@$CHANGESETS_VERSION" version
           fi
 
-  # THE REQUIRED CHECK. `main`'s protection and the `merge-queue-main` ruleset name `gate`, so it stays the one check that answers for the run. It waits for the five jobs above and
-  # accepts `success` ONLY: `always()` because a job whose need failed is SKIPPED, and a skipped required check counts as passed; and no `skipped` allowance, because the changeset
-  # job succeeds on a merge-group entry rather than skipping, so a skip here means it did not run.
-  gate:
-    needs: [changeset, checks, suite, ansible, release-dry-run]
-    if: always() && !cancelled()
+  # EVERY JOB HAS A TIME LIMIT, A NEWER PUSH ENDS THE OLDER RUN, AND A RUN ENDS AT ITS FIRST FAILURE (HEY-680); `workflow-check` fails when one of the three stops being true.
+  # A job of its own, and not a stage of `pnpm run check`: it reads the job times with the run's token, which no job that runs the package's tests is given. It runs on drafts too.
+  # On a checkout of this repository it is `pnpm exec workflow-check`.
+  workflow-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The warning about a job that became slower reads the job times.
+      actions: read
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec workflow-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # THE `end-` JOBS CANCEL A PULL REQUEST'S RUN WHEN THE JOB BESIDE THEM FAILS OR IS CUT AT ITS TIME LIMIT (which reads `cancelled`, where `failure()` is false). GitHub skips one
+  # while its job is well. Each holds `actions: write`, so it does nothing else: no checkout, no install, no code of this repository. A merge-queue run is never ended.
+  end-changeset:
+    needs: changeset
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.changeset.result == 'failure' || needs.changeset.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: hey-proxie/toolchain/actions/end-run@f81d657a4bd937ed265f09cda00db647228a4c25 # v0.25.1
+        with: { failed-job: changeset }
+
+  end-checks:
+    needs: checks
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.checks.result == 'failure' || needs.checks.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: hey-proxie/toolchain/actions/end-run@f81d657a4bd937ed265f09cda00db647228a4c25 # v0.25.1
+        with: { failed-job: checks }
+
+  end-suite:
+    needs: suite
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.suite.result == 'failure' || needs.suite.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: hey-proxie/toolchain/actions/end-run@f81d657a4bd937ed265f09cda00db647228a4c25 # v0.25.1
+        with: { failed-job: suite }
+
+  end-ansible:
+    needs: ansible
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.ansible.result == 'failure' || needs.ansible.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: hey-proxie/toolchain/actions/end-run@f81d657a4bd937ed265f09cda00db647228a4c25 # v0.25.1
+        with: { failed-job: ansible }
+
+  end-release-dry-run:
+    needs: release-dry-run
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.release-dry-run.result == 'failure' || needs.release-dry-run.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: hey-proxie/toolchain/actions/end-run@f81d657a4bd937ed265f09cda00db647228a4c25 # v0.25.1
+        with: { failed-job: release-dry-run }
+
+  end-workflow-check:
+    needs: workflow-check
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.workflow-check.result == 'failure' || needs.workflow-check.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: hey-proxie/toolchain/actions/end-run@f81d657a4bd937ed265f09cda00db647228a4c25 # v0.25.1
+        with: { failed-job: workflow-check }
+
+  # THE REQUIRED CHECK. `main`'s protection and the `merge-queue-main` ruleset name `gate`, so it stays the one check that answers for the run. It waits for the six jobs above and
+  # accepts `success` ONLY: `always()` because a job whose need failed is SKIPPED, and a skipped required check counts as passed; and no `skipped` allowance, because the changeset
+  # job succeeds on a merge-group entry rather than skipping, so a skip here means it did not run. It also runs when the run was cancelled, and begins with `run-verdict`, which never
+  # lets an ended run read green. The `end-` jobs are needed only so that it judges a run after it was ended; their results are not read.
+  gate:
+    needs: [changeset, checks, suite, ansible, release-dry-run, workflow-check, end-changeset, end-checks, end-suite, end-ansible, end-release-dry-run, end-workflow-check]
+    if: ${{ always() && (!cancelled() || (github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.fork != true)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: hey-proxie/toolchain/actions/run-verdict@f81d657a4bd937ed265f09cda00db647228a4c25 # v0.25.1
       - name: Every job ran, and ran clean
         run: |
-          for result in "${{ needs.changeset.result }}" "${{ needs.checks.result }}" "${{ needs.suite.result }}" "${{ needs.ansible.result }}" "${{ needs.release-dry-run.result }}"; do
+          for result in "${{ needs.changeset.result }}" "${{ needs.checks.result }}" "${{ needs.suite.result }}" "${{ needs.ansible.result }}" "${{ needs.release-dry-run.result }}" "${{ needs.workflow-check.result }}"; do
             if [ "$result" != "success" ]; then
               echo "::error::a job reported '$result', not success"
               exit 1

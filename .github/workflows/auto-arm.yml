@@ -54,6 +54,7 @@
 # `job_workflow_ref` to `@refs/heads/main` and the event to those two. The token goes through `env:` into `GH_TOKEN`, never an argument.
 name: auto-arm
 
+# workflow-check: keeps older runs: of the jobs here only `relay` runs for a pull request, and its own group ends the older run; `arm` and `arm-approved` run on a push or a dispatch and must finish
 on:
   # Only `relay` rides this event (it runs the BRANCH'S copy of the file), see the header.
   pull_request:
@@ -93,6 +94,7 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # `main`'s own copy of `.github/auto-arm.jq`: this job runs only on a `push` to `main` and on a dispatch of `main`, where a checkout WITHOUT `ref:` is
       # `main`'s commit, never a pull request's, so this runs nothing a pull request wrote.
@@ -159,6 +161,7 @@ jobs:
     permissions:
       actions: write
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Hand the pull request to `main`'s copy of this workflow, which arms it only if it is approved and unheld (#4969)
         env:
@@ -181,6 +184,7 @@ jobs:
     permissions:
       id-token: write
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Mint the arming token (Octo STS, `auto-arm.sts.yaml`) -- no fallback to `GITHUB_TOKEN`, see the header (a11ign/a11ign#4199)
         id: octo-sts

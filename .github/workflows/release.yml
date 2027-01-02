@@ -13,7 +13,7 @@ name: release
 # #3960). That special case is gone with the directory; nothing in this file's logic depended on it. `main`'s own version and changelog lag the last tag, by design: the shared workflow rebases the
 # root on the last tag, so the numbering runs on from `v0.1.8`.
 #
-# `id-token: write` IS HERE BECAUSE GITHUB CHECKS A CALLED WORKFLOW'S PERMISSIONS BEFORE ANY JOB RUNS: the shared file's `publish` job asks for it, and a caller that does not grant it is
+# `id-token: write` AND `attestations: write` ARE HERE BECAUSE GITHUB CHECKS A CALLED WORKFLOW'S PERMISSIONS BEFORE ANY JOB RUNS: the shared file's `publish` job asks for it, and a caller that does not grant it is
 # refused as a whole. `kind: tag` SKIPS `publish` (its `if:` needs `kind == 'npm'`), so no job here ever holds a token, and `release-workflow.test.ts` pins `kind: tag`, which is what
 # makes the grant inert. If a registry is ever wanted that is a later decision under a name the chairman owns.
 #
@@ -33,10 +33,12 @@ jobs:
       contents: write
       checks: read
       id-token: write
+      # Only the shared file's `attest` job asks for this, and `kind: tag` skips it. GitHub refuses to start the run all the same when the caller grants less.
+      attestations: write
     concurrency:
       group: release
       cancel-in-progress: false
-    uses: hey-proxie/toolchain/.github/workflows/release-per-merge.yml@1aa1808e3b9696625a911fe41840311fb987eeba
+    uses: hey-proxie/toolchain/.github/workflows/release-per-merge.yml@f81d657a4bd937ed265f09cda00db647228a4c25
     with:
       kind: tag
       gate-check: gate

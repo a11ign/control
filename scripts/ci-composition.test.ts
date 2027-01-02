@@ -20,19 +20,20 @@ test("the core is laid at a full commit sha, never a branch", () => {
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { scripts: Record<string, string>; devDependencies: Record<string, string> };
 
-test("the tests run on rstest through @a11ign/toolchain's config, and no `tsx --test` is left (ADR 0043, a11ign/a11ign#3960)", () => {
+test("the tests run on rstest through @hey-proxie/toolchain's config, and no `tsx --test` is left (ADR 0043, a11ign/a11ign#3960)", () => {
   assert.match(manifest.scripts.test, /^rstest run --config scripts\/rstest\/rstest\.config\.ts$/, "positive control: the test script is found");
-  assert.ok(manifest.devDependencies["@a11ign/toolchain"] && manifest.devDependencies["@rstest/core"], "both are devDependencies");
+  assert.ok(manifest.devDependencies["@hey-proxie/toolchain"] && manifest.devDependencies["@rstest/core"], "both are devDependencies");
   assert.match(readFileSync(new URL("./rstest/rstest.config.ts", import.meta.url), "utf8"), /defineToolchainConfig\(/, "the config is a call into the toolchain");
   for (const [where, text] of [["package.json", JSON.stringify(manifest.scripts)], ["ci.yml", ci]] as const) assert.doesNotMatch(text, /tsx --test/, where);
 });
 
-test("`gate` waits for `changeset`, `checks`, `suite`, `ansible` and `release-dry-run` and accepts success only, so a red or skipped need cannot read as a pass (a11ign/a11ign#4127, #4135, #4919, #5066)", () => {
+test("`gate` waits for `changeset`, `checks`, `suite`, `ansible`, `release-dry-run` and `workflow-check` and accepts success only, so a red or skipped need cannot read as a pass (a11ign/a11ign#4127, #4135, #4919, #5066)", () => {
   const gate = ci.slice(ci.indexOf("  gate:"));
   assert.ok(gate.startsWith("  gate:"), "positive control: the gate job is found");
-  assert.match(gate, /needs: \[changeset, checks, suite, ansible, release-dry-run\]/);
-  assert.match(gate, /if: always\(\) && !cancelled\(\)/, "a skipped required check counts as passed, so gate must run when a need fails");
-  for (const need of ["changeset", "checks", "suite", "ansible", "release-dry-run"]) assert.ok(gate.includes(`needs.${need}.result`), `${need}'s result is read`);
+  const needed = ["changeset", "checks", "suite", "ansible", "release-dry-run", "workflow-check"];
+  assert.ok(gate.includes(`needs: [${[...needed, ...needed.map((job) => `end-${job}`)].join(", ")}]`), "every job, and the job that ends the run for it");
+  assert.match(gate, /if: \$\{\{ always\(\) && /, "a skipped required check counts as passed, so gate must run when a need fails");
+  for (const need of needed) assert.ok(gate.includes(`needs.${need}.result`), `${need}'s result is read`);
   assert.doesNotMatch(gate, /skipped/, "no skipped allowance");
 });
 

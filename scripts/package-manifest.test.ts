@@ -13,14 +13,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { checkLayout, checkLayoutTree } from "@a11ign/toolchain/layout-check";
+import { checkLayout, checkLayoutTree } from "@hey-proxie/toolchain/layout-check";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   name?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; exports?: Record<string, string>;
 };
 
-const TOOLING = ["@a11ign/toolchain", "@changesets/cli", "@rstest/core", "@types/node", "tsx", "typescript", "yaml"];
+const TOOLING = ["@changesets/cli", "@hey-proxie/toolchain", "@rstest/core", "@types/node", "tsx", "typescript", "yaml"];
 
 /** The two published layers at their pins: the only `dependencies` the root may declare. */
 const PINNED_LAYERS = Object.fromEntries(
