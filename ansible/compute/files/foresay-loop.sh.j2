@@ -12,9 +12,15 @@ no_pass() { echo "foresay-loop: $1: play compute-server.yml" >&2; exit 69; }
 images=$(sudo -n /usr/local/bin/k3s crictl images -o json 2>/dev/null) || no_pass "the images of this server cannot be listed"
 printf '%s' "$images" | python3 -I -c 'import json, sys; sys.exit(not any(sys.argv[1] in (image.get("repoTags") or []) for image in json.load(sys.stdin)["images"]))' "{{ copy_image }}" 2>/dev/null ||
   no_pass "{{ copy_image }} is not on this server"
-export PATH="{{ node_folder }}/node-{{ node_version }}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin"
-# Each copy is made through foresay_turns.py, which gives it its pass's place in the queue (A11-1295). A full pass started by hand, which the gate gave no order, is first.
+# A full pass started by hand, which the gate gave no order, is first.
 for word in "$@"; do [ "$word" != --full ] || export FORESAY_COPY_ORDER="${FORESAY_COPY_ORDER:-first}"; done
+# A pass started by hand has no folder in the gate's runs/, so it is written down here for status to list (A11-1295). The gate's own passes come with a checkout of theirs in FORESAY_REPO.
+if [ -z "${FORESAY_REPO:-}" ]; then
+  export FORESAY_PASS="hand.$$"
+  foresay_turns.py by-hand "$$" "$@" || echo "foresay-loop: status will not list this pass" >&2
+fi
+export PATH="{{ node_folder }}/node-{{ node_version }}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin"
+# Each copy is made through foresay_turns.py, which gives it its pass's place in the queue (A11-1295).
 export KUBECTL="foresay_turns.py kubectl" KUBECONFIG="$HOME/.kube/config"
 export FORESAY_COPY_IN=pod FORESAY_COPY_QUEUE=default FORESAY_COPY_IMAGE="{{ copy_image }}" FROZEN_BIND="{{ ansible_facts['default_ipv4']['address'] }}"
 cd "${FORESAY_REPO:-$HOME/repo}"

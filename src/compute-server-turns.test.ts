@@ -204,6 +204,58 @@ test("a taken page whose copy waits for room has all its time still ahead of it"
   near(secondsAway(status("one").lines[0]!["shouldEnd"], now), 60);      // no cluster: from when each was taken
 }));
 
+/** What `foresay-loop` does for a pass that the gate did not hand in: the process `pid` is written down with its words. */
+function startedByHand(home: string, pid: number, words: string[], env: Record<string, string> = {}) {
+  const ran = spawnSync("python3", [TURNS, "by-hand", String(pid), ...words], { encoding: "utf8", env: environment(home, env) });
+  assert.equal(ran.status, 0, ran.stderr);
+}
+/** The queue of a pass started by hand, in the home that such passes share. */
+function listedInTheSharedHome(home: string, pages: Page[]) {
+  const shared = join(home, ".local/share/a11ign/dev-loop");
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, "queue-160.json"), JSON.stringify({ pages: Object.fromEntries(pages.map((page, at) => [`page-${at}`, { state: "pending", ...page }])) }));
+  return join(shared, "queue-160.json");
+}
+
+test("a pass started by hand is listed with its copies and its end, and its work is ahead of a pass it is better than", () => onAServer(({ home, submit, status }) => {
+  const name = `hand.${process.pid}`;
+  startedByHand(home, process.pid, [join(home, "out/by-hand-one"), "--full", "why"], { FORESAY_COPY_ORDER: "first" });
+  writeFileSync(join(home, "jobs"), JSON.stringify({ items: [copy(name, true), copy(name, false)] }));
+  listedInTheSharedHome(home, Array.from({ length: 48 }, () => ({ known: 100 })));      // 4800 s of work
+  submit("usual", "--full why");
+  rmSync(join(home, "runs/usual/order.json"));
+  writeFileSync(join(home, "runs/usual/order.json"), JSON.stringify({ commit: "", pages: "--only 1", order: "usual", because: "some pages" }));
+  listed(home, "usual", [{ known: 480 }]);
+  const now = Date.now();
+  const [usual, hand] = status().lines;
+  assert.deepEqual([hand!["pass"], hand!["state"], hand!["startedByHand"], hand!["order"], hand!["orderBecause"], hand!["copiesRunning"], hand!["copiesWaiting"]], [name, "under way", "by-hand-one", "first", "started by hand", 1, 1]);
+  near(secondsAway(hand!["shouldEnd"], now), 4800 / 24 + 60);
+  near(secondsAway(usual!["shouldEnd"], now), 480 + 60);      // its longest page
+  listed(home, "usual", Array.from({ length: 48 }, () => ({ known: 100 })));
+  near(secondsAway(status("usual").lines[0]!["shouldEnd"], now), (4800 + 4800) / 24 + 60);
+  assert.equal(status("usual").lines.length, 1);
+}));
+
+test("a pass started by hand does not take the queue an earlier one left in the shared home for its own", () => onAServer(({ home, status }) => {
+  const queue = listedInTheSharedHome(home, [{ known: 100 }]);
+  utimesSync(queue, new Date(Date.now() - 600_000), new Date(Date.now() - 600_000));
+  startedByHand(home, process.pid, ["out", "--only", "18100"]);
+  const [line] = status().lines;
+  assert.deepEqual([line!["order"], line!["endNotKnown"]], ["usual", "it is building: its pages are not listed yet"]);
+}));
+
+test("a pass started by hand is listed no longer once its process is gone, also where another has its number, and a scoring is none", () => onAServer(({ home, status }) => {
+  const noted = join(home, ".local/share/a11ign/dev-loop/by-hand");
+  startedByHand(home, spawnSync("true").pid!, ["out"]);
+  startedByHand(home, process.pid, ["out", "--score-only", "readings", "devtools-macos"]);
+  assert.deepEqual(status().lines, []);
+  startedByHand(home, process.pid, ["out"]);
+  const file = join(noted, `${process.pid}.json`);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), began: "1" }));
+  assert.deepEqual(status().lines, []);
+  assert.equal(existsSync(file), false);
+}));
+
 test("the worst pages of two other --before passes are not the same pages", () => onAServer(({ submit, order }) => {
   submit("a", "--full why");
   submit("b", "--full why --also wide-set-1");

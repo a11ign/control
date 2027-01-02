@@ -2,6 +2,8 @@
 """In which order the compute server takes the copies of Foresay's passes, and what `status` says of it (A11-1295). Installed beside foresay-loop and the gate, which use it. Run as foresay.
 
     foresay_turns.py kubectl <words>      `k3s kubectl <words>`; a Job that `create -f -` is given is first labelled with its pass's order and name
+    foresay_turns.py by-hand <pid> <dev_loop.sh's words>
+                                          writes down the pass that process is, which the gate did not hand in, so that `status` lists it while the process lives
 
 A pass makes its copies one by one as it goes, so the order is set where a copy is made. Kueue takes a queue by priority and then by age, and nothing that runs is stopped (queues.yaml). The order comes from
 FORESAY_COPY_ORDER (first, usual or last); where that is not set, a production exam is first and everything else usual."""
@@ -85,6 +87,44 @@ def recorded(folder):
     return found
 
 
+# ---- a pass started by hand, which has no folder in runs/
+
+def by_hand_folder(home): return os.path.join(home, '.local/share/a11ign/dev-loop/by-hand')
+
+
+def began_at(proc, pid):
+    """When the process began, in the kernel's words, which tells it from a later one of the same number; None where there is no such process."""
+    try:
+        with open(os.path.join(proc, str(pid), 'stat'), encoding='utf-8') as f: return f.read().rsplit(')', 1)[1].split()[19]
+    except (OSError, IndexError): return None
+
+
+def note_by_hand(pid, words, env, proc='/proc'):
+    """Writes down the pass that process `pid` is. One that only scores reads nothing and is none."""
+    if '--score-only' in words: return
+    home = env['HOME']
+    noted = {'pid': pid, 'began': began_at(proc, pid), 'since': time.time(), 'out': os.path.basename(words[0].rstrip('/')) if words else '',
+             'loopHome': env.get('DEV_LOOP_HOME') or os.path.join(home, '.local/share/a11ign/dev-loop'), 'order': order_of(env), 'pages': '--full' if '--full' in words else '--only'}
+    os.makedirs(by_hand_folder(home), exist_ok=True)
+    with open(os.path.join(by_hand_folder(home), f'{pid}.json'), 'w', encoding='utf-8') as f: json.dump(noted, f)
+
+
+def by_hand(home, proc):
+    """The passes started by hand that are under way, each as `shown` takes one. What was written of one whose process is gone is removed."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(by_hand_folder(home), '*.json'))):
+        try:
+            with open(path, encoding='utf-8') as f: noted = json.load(f)
+            began = began_at(proc, noted['pid'])
+            if began is None or began != noted['began']:
+                os.remove(path)
+                continue
+            found.append({'name': f"hand.{noted['pid']}", 'out': noted['out'], 'record': {'order': noted['order'], 'because': 'started by hand', 'pages': noted['pages']},
+                          'loopHome': noted['loopHome'], 'since': noted['since'], 'atWork': True, 'waitsFor': None, 'begun': True})
+        except (OSError, ValueError, KeyError, TypeError) as error: say(f'{path} cannot be read: {error}')
+    return found
+
+
 # ---- what `status` says of the passes under way
 
 def age_of(utc, now):
@@ -111,11 +151,11 @@ def copies_by_pass(home, now):
         return None
 
 
-def seconds_left(loop_home, now, ran):
+def seconds_left(loop_home, now, ran, since=0):
     """The seconds of each page that a pass has still to read, or to end reading, from the queues in its loop's home (page_queue.py). None before it has listed its pages;
     ValueError where they cannot be counted. A page is taken before its copy has room to run, so `ran` (the seconds each running copy of the pass has run) says how far the longest-taken pages are;
-    None where the cluster did not say, and then each counts from when it was taken."""
-    queues = sorted(glob.glob(os.path.join(loop_home, 'queue-*.json')))
+    None where the cluster did not say, and then each counts from when it was taken. A queue last written before `since` is an earlier pass's, in a home that passes share."""
+    queues = sorted(path for path in glob.glob(os.path.join(loop_home, 'queue-*.json')) if os.path.getmtime(path) >= since)
     if not queues: return None
     pages = []
     for path in queues:
@@ -156,9 +196,9 @@ def work_of(passes, now, copies):
         elif not each['begun']: found[each['name']] = None, 'it waits for its turn'
         else:
             ran = None if copies is None else copies.get(label_of(each['name']), ([], 0))[0]
-            try: left = seconds_left(each['loopHome'], now, ran)
+            try: left = seconds_left(each['loopHome'], now, ran, each.get('since', 0))
             except LookupError as why: found[each['name']] = None, str(why)
-            except (ValueError, TypeError) as why: say(f"the end of {each['name']} is not forecast: {why}")
+            except (OSError, ValueError, TypeError) as why: say(f"the end of {each['name']} is not forecast: {why}")
             else: found[each['name']] = left, None if left is not None else 'it is building: its pages are not listed yet'
     return found
 
@@ -195,5 +235,6 @@ def shown(passes, home, now):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] != ['kubectl']: sys.exit('foresay_turns.py kubectl <words>')
-    sys.exit(kubectl(sys.argv[2:]))
+    if sys.argv[1:2] == ['kubectl']: sys.exit(kubectl(sys.argv[2:]))
+    if sys.argv[1:2] != ['by-hand'] or len(sys.argv) < 3: sys.exit('foresay_turns.py kubectl <words> | by-hand <pid> <words>')
+    note_by_hand(int(sys.argv[2]), sys.argv[3:], os.environ)

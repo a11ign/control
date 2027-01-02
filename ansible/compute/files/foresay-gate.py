@@ -170,8 +170,8 @@ def state(name):
     return {**found, **{key: value for key, value in more.items() if value is not None}}
 
 
-def turns():
-    """What `status` adds to the passes under way: their order, copies and expected end."""
+def turns(started_by_hand):
+    """What `status` adds to the passes under way: their order, copies and expected end. `started_by_hand` are those the gate did not hand in (foresay_turns.by_hand)."""
     open_ones = open_passes()
     at_work = units_at_work(open_ones)
     passes = []
@@ -180,13 +180,15 @@ def turns():
         passes.append({'name': name, 'record': foresay_turns.recorded(os.path.join(RUNS, name)), 'loopHome': f'{LOOP}-{name}', 'atWork': at_work is None or name in at_work,
                        'waitsFor': before if before in open_ones else None,
                        'begun': any(os.path.isdir(os.path.join(OUT, folder)) for folder in (f'{name}.unfinished', name))})      # foresay-loop makes it once the pass has its turn
-    return foresay_turns.shown(passes, HOME, time.time())
+    return foresay_turns.shown(passes + started_by_hand, HOME, time.time())
 
 
 def status(name=None):
     asked = [of_pass(name)] if name else sorted(os.listdir(RUNS)) if os.path.isdir(RUNS) else []
     states = [state(each) for each in asked]
-    more = turns() if any(each['state'] == 'under way' for each in states) else {}
+    started_by_hand = foresay_turns.by_hand(HOME, foresay_tidy.PROC)
+    if not name: states += [{'pass': each['name'], 'state': 'under way', 'startedByHand': each['out']} for each in started_by_hand]
+    more = turns(started_by_hand) if any(each['state'] == 'under way' for each in states) else {}
     for each in states: print(json.dumps({**each, **(more.get(each['pass'], {}) if each['state'] == 'under way' else {})}))
     full = None if name else foresay_tidy.too_full()
     if full: print(json.dumps({'disk': full}))
