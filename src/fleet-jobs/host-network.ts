@@ -22,9 +22,9 @@ export type HostNetwork = {
   resolve: (name: string) => Promise<string[]>;
 };
 
-export function connectOnce(host: string = HOST, port: number = PORT, withinMs: number = LIMIT_MS): Promise<void> {
+export function connectOnce(host: string = HOST, port: number = PORT, withinMs: number = LIMIT_MS, open: typeof createConnection = createConnection): Promise<void> {
   return new Promise((done, failed) => {
-    const socket = createConnection({ host, port });
+    const socket = open({ host, port });
     const timer = setTimeout(() => socket.destroy(new Error(`no connection within ${withinMs} ms`)), withinMs);
     socket.once("connect", () => { clearTimeout(timer); socket.destroy(); done(); });
     socket.once("error", (error) => { clearTimeout(timer); failed(error); });
@@ -37,8 +37,8 @@ export const realHostNetwork = (): HostNetwork => ({
   resolve: async (name) => (await lookup(name, { all: true })).map(({ address }) => address),
 });
 
-// A name may start with "127." too, so only an address is read as one.
-const isLoopback = (address: string): boolean => address === "::1" || (isIP(address) === 4 && address.startsWith("127."));
+// Asked of addresses alone: a name may start with "127." too.
+const isLoopback = (address: string): boolean => address === "::1" || address.startsWith("127.");
 
 /** The host a page is loaded from, without an IPv6 address's brackets; null for an address that is no URL. */
 const hostOf = (page: string): string | null => {

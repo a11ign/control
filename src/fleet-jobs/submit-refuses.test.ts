@@ -1,9 +1,10 @@
 /** A11-1160: a submit that cannot do what it asks for is refused before a job is made: a field the release ignores, a page that does not answer. */
 import { test } from "node:test";
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, realDeps } from "./cli.ts";
@@ -135,6 +136,7 @@ test("a page this host serves is not submitted while a connection fails or takes
     const refused = await submit([HERE], ["--allow-unreachable"], stand.deps);
     assert.deepEqual([refused.made, refused.exit, stand.tried()], [false, 2, 3]);
     assert.match(refused.err, said);
+    assert.match(refused.err, /one that fails or takes 1 s or more refuses/);
     assert.match(refused.err, /this host serves the pages \(127\.0\.0\.1\) and is losing network connections, so no job was made: of 20 new connections to github\.com:443/);
   }
 });
@@ -174,6 +176,23 @@ test("a name that only looks like a loopback address is not this host", async ()
 test("a name that is not resolved within the limit is not waited for, and is not this host", async () => {
   const stand = network([new Error("down")], { resolve: () => new Promise(() => {}) });
   assert.equal(await hostNetworkRefusal(["http://slow.test/"], stand.deps.hostNetwork, stand.deps.now, 10), null);
+});
+
+test("a name resolved within the limit, if not at once, is read", async () => {
+  const stand = network([new Error("down")], { resolve: () => new Promise((done) => setTimeout(() => done(["127.0.0.1"]), 20)) });
+  assert.match(await hostNetworkRefusal(["http://late.test/"], stand.deps.hostNetwork, stand.deps.now, 2000) ?? "", /late\.test/);
+});
+
+test("a connection that is not made within the limit is given up", async () => {
+  const opened: unknown[] = [];
+  const silent = (options: unknown) => {
+    opened.push(options);
+    const socket = new EventEmitter() as EventEmitter & { destroy: (error?: Error) => void };
+    socket.destroy = (error) => { if (error) socket.emit("error", error); };
+    return socket;
+  };
+  await assert.rejects(connectOnce("example.test", 8443, 5, silent as unknown as typeof createConnection), /no connection within 5 ms/);
+  assert.deepEqual(opened, [{ host: "example.test", port: 8443 }]);
 });
 
 test("a job of cases is checked as a job of pages is", async () => {
