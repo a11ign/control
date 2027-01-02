@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What another computer may do as foresay on this server: hand in a pass, ask after it and fetch what it found. sshd runs this for the keys of `foresay_submitters` whatever they ask for (compute-server.yml), and it gives no shell.
 
-    submit <name> <commit> --full <why> | --only <pages> --before <name>
+    submit <name> <commit> --full <why> [--also <set>] | --only <pages> --before <name>
+                        --also reads one set of saved pages beside the others of a full pass, such as wide-set-1. dev_loop.sh knows the sets and refuses another
     status [<name>]
     log <name>
     fetch <name>        a .tar.gz of what the pass found
@@ -52,6 +53,12 @@ def refuse_removed(name):
     if day: refuse(f'the pass {name}: its readings were removed on {day}')
 
 
+def is_full(asked):
+    """`--full <why>`, alone or with `--also <set>`. The set is held to the words of a name: dev_loop.sh hands it to its shell unquoted."""
+    if asked[:1] != ('--full',): return False
+    return len(asked) == 2 or (len(asked) == 4 and asked[2] == '--also' and NAME.fullmatch(asked[3]) is not None)
+
+
 def submit(name, commit, *asked):
     named(name)
     if not COMMIT.fullmatch(commit): refuse('the commit is given in full, 40 characters')
@@ -60,7 +67,7 @@ def submit(name, commit, *asked):
         before = of_pass(asked[3])
         refuse_removed(before)
         asked = (*asked[:3], os.path.join(OUT, before))
-    elif len(asked) != 2 or asked[0] != '--full': refuse('say --full <why>, or --only <pages> --before <name>')
+    elif not is_full(asked): refuse('say --full <why> [--also <set>], or --only <pages> --before <name>')
     git('fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*')
     try: held = git('branch', '-r', '--contains', commit)
     except subprocess.CalledProcessError: held = ''

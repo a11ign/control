@@ -1,6 +1,6 @@
 #!/bin/sh
 # foresay-server: hands a reading of Foresay to the compute server, which reads up to 24 pages at once, and brings back what it found.
-#   foresay-server submit <name> <commit, pushed, 40 characters> --only <pages> --before <name of a pass there> | --full "<why>"
+#   foresay-server submit <name> <commit, pushed, 40 characters> --only <pages> --before <name of a pass there> | --full "<why>" [--also <set, such as wide-set-1>]
 #   foresay-server status [name] | log <name> | fetch <name> > <file>.tar.gz
 #   foresay-server wait <name>     ends when the pass has ended, with its exit status
 #   foresay-server keep <name> "<why>" | release <name>     a pass that is kept is not removed however old it is. The server removes old passes' readings (foresay_tidy.py there)
