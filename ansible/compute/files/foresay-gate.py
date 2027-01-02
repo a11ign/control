@@ -104,9 +104,10 @@ def submit(name, commit, *asked):
     if len(asked) == 4 and asked[0] == '--only' and PAGES.fullmatch(asked[1]) and asked[2] == '--before':
         before = of_pass(asked[3])
         refuse_removed(before)
+        pages = foresay_turns.pages_of(asked, before)
         asked = (*asked[:3], os.path.join(OUT, before))
     elif not is_full(asked): refuse('say --full <why> [--also <set>], or --only <pages> --before <name>, then [--first <why>]')
-    pages = foresay_turns.pages_of(asked)
+    else: pages = foresay_turns.pages_of(asked)
     git('fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*')
     try: held = git('branch', '-r', '--contains', commit)
     except subprocess.CalledProcessError: held = ''

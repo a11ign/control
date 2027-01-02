@@ -5,7 +5,7 @@
 
 A pass makes its copies one by one as it goes, so the order is set where a copy is made. Kueue takes a queue by priority and then by age, and nothing that runs is stopped (queues.yaml). The order comes from
 FORESAY_COPY_ORDER (first, usual or last); where that is not set, a production exam is first and everything else usual."""
-import glob, json, os, statistics, subprocess, sys, time
+import datetime, glob, json, os, statistics, subprocess, sys, time
 
 ORDERS = ('first', 'usual', 'last')      # the better one first
 CLASSES = {'first': 'foresay-first', 'last': 'foresay-last'}      # the classes of queues.yaml. A usual copy has none, which Kueue counts as 0
@@ -54,9 +54,11 @@ def kubectl(words):
 
 # ---- a pass's order, set as it is handed in
 
-def pages_of(asked):
+def pages_of(asked, before=None):
     """What a pass reads, in words that two passes of the same pages share."""
-    if asked[0] == '--only': return ' '.join(['--only', *sorted(set(asked[1].split(',')))])
+    if asked[0] == '--only':
+        if asked[1].startswith('worst:'): return f'--only {asked[1]} of {before}'      # which pages are the worst is read from the --before pass
+        return ' '.join(['--only', *sorted(set(asked[1].split(',')))])
     return ' '.join(['--full', *asked[3:4]])      # the set of --also; the reason of a full pass says nothing of its pages
 
 
@@ -85,8 +87,13 @@ def recorded(folder):
 
 # ---- what `status` says of the passes under way
 
-def copies_by_pass(home):
-    """{a pass's label: [copies running, copies waiting]}, from one question to the cluster; None where it gives no answer."""
+def age_of(utc, now):
+    """The seconds since a time the cluster wrote; 0 where it has written none yet."""
+    return max(0.0, now - datetime.datetime.fromisoformat(utc.replace('Z', '+00:00')).timestamp()) if utc else 0.0
+
+
+def copies_by_pass(home, now):
+    """{a pass's label: (the seconds each running copy has run, how many copies wait)}, from one question to the cluster; None where it gives no answer."""
     try:
         asked = subprocess.run([*KUBECTL, 'get', 'jobs', '-n', 'foresay', '-o', 'json'], capture_output=True, text=True, check=True, timeout=ASK_SECONDS,
                                env={**os.environ, 'KUBECONFIG': os.path.join(home, '.kube/config')})
@@ -94,16 +101,20 @@ def copies_by_pass(home):
         for job in json.loads(asked.stdout)['items']:
             name = job['metadata'].get('labels', {}).get(PASS_LABEL)
             if not name or any(each['type'] in ('Complete', 'Failed') and each['status'] == 'True' for each in job.get('status', {}).get('conditions', [])): continue
-            found.setdefault(name, [0, 0])[1 if job['spec'].get('suspend') else 0] += 1      # a Job that Kueue holds back is suspended
+            running, waiting = found.get(name, ([], 0))
+            if job['spec'].get('suspend'): waiting += 1      # a Job that Kueue holds back is suspended
+            else: running.append(age_of(job.get('status', {}).get('startTime'), now))
+            found[name] = running, waiting
         return found
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
         say(f'the cluster does not say which copies run and wait: {error}')
         return None
 
 
-def seconds_left(loop_home, now):
+def seconds_left(loop_home, now, ran):
     """The seconds of each page that a pass has still to read, or to end reading, from the queues in its loop's home (page_queue.py). None before it has listed its pages;
-    ValueError where they cannot be counted."""
+    ValueError where they cannot be counted. A page is taken before its copy has room to run, so `ran` (the seconds each running copy of the pass has run) says how far the longest-taken pages are;
+    None where the cluster did not say, and then each counts from when it was taken."""
     queues = sorted(glob.glob(os.path.join(loop_home, 'queue-*.json')))
     if not queues: return None
     pages = []
@@ -111,15 +122,14 @@ def seconds_left(loop_home, now):
         try:
             with open(path, encoding='utf-8') as f: pages += json.load(f)['pages'].values()
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error: raise ValueError(f'{path} cannot be read: {error}') from error
-    open_ones = [page for page in pages if page['state'] in ('pending', 'taken')]
+    open_ones = sorted((page for page in pages if page['state'] in ('pending', 'taken')), key=lambda page: page.get('started', now) if page['state'] == 'taken' else now)
     known = [page['known'] for page in pages if page['known'] is not None]
     if open_ones and not known: raise LookupError('no page of it has a time')
     usual = statistics.median(known) if known else 0
-    left = []
-    for page in open_ones:
-        seconds = usual if page['known'] is None else page['known']
-        left.append(max(0.0, seconds - (now - page['started'])) if page['state'] == 'taken' else seconds)
-    return left
+    taken = [now - page['started'] for page in open_ones if page['state'] == 'taken']
+    done = taken if ran is None else sorted(ran, reverse=True)[:len(taken)]
+    done += [0.0] * (len(open_ones) - len(done))      # the taken ones come first, longest-taken first: a page beyond the running copies waits, and so does a pending one
+    return [max(0.0, (usual if page['known'] is None else page['known']) - seconds) for page, seconds in zip(open_ones, done)]
 
 
 def rest_seconds(times_file, scope):
@@ -137,7 +147,7 @@ def seconds_to_end(left, order, others, rest):
     return max((own + ahead) / COPIES, max(left, default=0)) + rest
 
 
-def work_of(passes, now):
+def work_of(passes, now, copies):
     """{name: (seconds left of each page, None)} or {name: (None, why it is not known)} of the passes. A pass whose queue cannot be read is not in it."""
     found = {}
     for each in passes:
@@ -145,34 +155,42 @@ def work_of(passes, now):
         elif each['waitsFor']: found[each['name']] = None, f"it waits for the pass {each['waitsFor']}"
         elif not each['begun']: found[each['name']] = None, 'it waits for its turn'
         else:
-            try: left = seconds_left(each['loopHome'], now)
+            ran = None if copies is None else copies.get(label_of(each['name']), ([], 0))[0]
+            try: left = seconds_left(each['loopHome'], now, ran)
             except LookupError as why: found[each['name']] = None, str(why)
             except (ValueError, TypeError) as why: say(f"the end of {each['name']} is not forecast: {why}")
             else: found[each['name']] = left, None if left is not None else 'it is building: its pages are not listed yet'
     return found
 
 
+def expected_end(each, work, orders, times_file, now):
+    """The fields of `status` that say when the pass `each` should end, or why that is not known; none where work that may be ahead of it cannot be counted."""
+    name, order = each['name'], orders[each['name']]
+    if name not in work: return {}
+    left, why = work[name]
+    if why: return {'endNotKnown': why}
+    if any(other not in work and ORDERS.index(of_other) <= ORDERS.index(order) for other, of_other in orders.items()): return {}
+    others = [(orders[other], sum(pages)) for other, (pages, _) in work.items() if other != name and pages is not None]
+    rest = rest_seconds(times_file, 'full' if each['record']['pages'].startswith('--full') else 'only')
+    return {'shouldEnd': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + seconds_to_end(left, order, others, rest)))}
+
+
 def shown(passes, home, now):
     """{name: what `status` adds to it} for each pass under way that has an order. Each pass is {name, record, loopHome, atWork, waitsFor, begun}; `record` is None for one with no order."""
     told = [each for each in passes if each['record']]
     if not told: return {}
-    copies, work = copies_by_pass(home), work_of(passes, now)
+    copies = copies_by_pass(home, now)
+    work = work_of(passes, now, copies)
     orders = {each['name']: each['record']['order'] if each['record'] else 'usual' for each in passes}
     times_file = os.path.join(home, '.local/share/a11ign/dev-loop-page-times.json')
-    unread = [orders[each['name']] for each in passes if each['name'] not in work]
     answer = {}
     for each in told:
-        name, order = each['name'], orders[each['name']]
-        fields = answer[name] = {'order': order, 'orderBecause': each['record']['because']}
-        if copies is not None: fields['copiesRunning'], fields['copiesWaiting'] = copies.get(label_of(name), [0, 0])
-        if name not in work: continue
-        left, why = work[name]
-        if why: fields['endNotKnown'] = why
-        elif any(ORDERS.index(other) <= ORDERS.index(order) for other in unread): continue      # work that may be ahead of it cannot be counted
-        else:
-            others = [(orders[other], sum(pages)) for other, (pages, _) in work.items() if other != name and pages is not None]
-            rest = rest_seconds(times_file, 'full' if each['record']['pages'].startswith('--full') else 'only')
-            fields['shouldEnd'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + seconds_to_end(left, order, others, rest)))
+        name = each['name']
+        fields = answer[name] = {'order': orders[name], 'orderBecause': each['record']['because']}
+        if copies is not None:
+            running, waiting = copies.get(label_of(name), ([], 0))
+            fields['copiesRunning'], fields['copiesWaiting'] = len(running), waiting
+        fields.update(expected_end(each, work, orders, times_file, now))
     return answer
 
 

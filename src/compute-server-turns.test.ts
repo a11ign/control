@@ -157,7 +157,7 @@ function listed(home: string, name: string, pages: Page[]) {
   mkdirSync(join(home, `.local/share/a11ign/dev-loop/out/${name}.unfinished`), { recursive: true });
   writeFileSync(join(loopHome, "queue-160.json"), JSON.stringify({ pages: Object.fromEntries(pages.map((page, at) => [`page-${at}`, { state: "pending", ...page }])) }));
 }
-const copy = (pass: string, suspend: boolean, done = "") => ({ metadata: { labels: { "foresay-pass": pass } }, spec: { suspend }, status: done ? { conditions: [{ type: done, status: "True" }] } : {} });
+const copy = (pass: string, suspend: boolean, done = "", started = 0) => ({ metadata: { labels: { "foresay-pass": pass } }, spec: { suspend }, status: { ...(started && { startTime: new Date(started).toISOString() }), ...(done && { conditions: [{ type: done, status: "True" }] }) } });
 const secondsAway = (utc: unknown, from: number) => (Date.parse(String(utc)) - from) / 1000;
 const near = (got: number, wanted: number) => assert.ok(Math.abs(got - wanted) <= 5, `${got} s, wanted about ${wanted} s`);
 
@@ -172,13 +172,13 @@ test("status counts each pass's copies that run and wait", () => onAServer(({ ho
 }));
 
 test("status says when each pass should end: a better order's work is ahead, and of its own order no more than its own", () => onAServer(({ home, submit, status }) => {
-  writeFileSync(join(home, "jobs"), '{"items": []}');
   submit("full", "--full why");
   submit("u1", "--only 18100 --before full");
   submit("u2", "--only 18101 --before full");
   end(home, "full", 0);
   submit("big", '--only 18102 --before full --first "ahead"');
   const now = Date.now();
+  writeFileSync(join(home, "jobs"), JSON.stringify({ items: [copy("u1", false, "", now - 200_000)] }));
   listed(home, "big", Array.from({ length: 48 }, () => ({ known: 100 })));      // 4800 s of work, 200 s on 24 copies
   listed(home, "u1", [{ known: 240 }, { known: null }, { state: "taken", known: 240, started: now / 1000 - 200 }, { state: "kept", known: 240 }]);      // 520 s
   listed(home, "u2", Array.from({ length: 100 }, () => ({ known: 240 })));      // 24000 s
@@ -188,6 +188,29 @@ test("status says when each pass should end: a better order's work is ahead, and
   near(ends["big"]!, 230);      // nothing ahead of it
   near(ends["u1"]!, 270);      // (520 + 4800 + 520) / 24 is under its longest page, 240, and the rest
   near(ends["u2"]!, (24000 + 4800 + 520) / 24 + 30);
+}));
+
+test("a taken page whose copy waits for room has all its time still ahead of it", () => onAServer(({ home, submit, status }) => {
+  submit("one", "--full why");
+  const now = Date.now();
+  listed(home, "one", [{ state: "taken", known: 300, started: now / 1000 - 1000 }, { state: "taken", known: 400, started: now / 1000 - 900 }]);
+  writeFileSync(join(home, "jobs"), JSON.stringify({ items: [copy("one", true), copy("one", true)] }));
+  near(secondsAway(status("one").lines[0]!["shouldEnd"], now), 460);      // neither has run
+  writeFileSync(join(home, "jobs"), JSON.stringify({ items: [copy("one", false, "", now - 250_000), copy("one", true)] }));
+  near(secondsAway(status("one").lines[0]!["shouldEnd"], now), 460);      // the longer-taken one has 50 s left, the other all 400
+  writeFileSync(join(home, "jobs"), JSON.stringify({ items: [copy("one", false, "", now - 250_000), copy("one", false, "", now - 390_000)] }));
+  near(secondsAway(status("one").lines[0]!["shouldEnd"], now), 60 + 150);
+  rmSync(join(home, "jobs"));
+  near(secondsAway(status("one").lines[0]!["shouldEnd"], now), 60);      // no cluster: from when each was taken
+}));
+
+test("the worst pages of two other --before passes are not the same pages", () => onAServer(({ submit, order }) => {
+  submit("a", "--full why");
+  submit("b", "--full why --also wide-set-1");
+  submit("one", "--only worst:20 --before a");
+  submit("two", "--only worst:20 --before b");
+  submit("three", "--only worst:20 --before a");
+  assert.deepEqual([order("two")[0], order("three")], ["usual", ["last", "the same commit and pages as one"]]);
 }));
 
 test("a pass alone ends after its longest page at the soonest, and 60 s are the rest where none was timed", () => onAServer(({ home, submit, status }) => {
