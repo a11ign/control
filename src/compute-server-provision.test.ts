@@ -18,12 +18,12 @@ type Task = { name: string; become_user?: string } & Record<string, unknown>;
 const [play] = parse(readFileSync(join(ANSIBLE, "compute-server.yml"), "utf8")) as [{ vars: Record<string, string>; tasks: Task[] }];
 const IMAGE = play.vars["copy_image"]!;
 const STEPS = [
-  "Foresay's passes need no login", "Foresay's code", "foresay may ask which images the server has, as root", "Which images the server has", "Whether podman's store holds the image of a copy",
+  "Foresay's passes need no login", "Foresay's code", "Where Foresay's code is fetched from", "A clone of another address is repointed", "foresay may ask which images the server has, as root", "Which images the server has", "Whether podman's store holds the image of a copy",
   "The folder the image of a copy is built in", "The Containerfile of a copy, as it was checked", "Nothing is built from another file", "The image of a copy is built", "K3s gets the image from podman's store", "podman's store gets the image that only K3s has",
   "Read the images, as the kubelet sees them", "The image of a copy is pinned", "Read the pin back", "The kubelet has the image of a copy, pinned", "foresay may ask for the images before a pass",
 ];
-const REPOSITORY = "https://github.com/a11ign/announcement-emulator.git";
-const RAW = "https://raw.githubusercontent.com/a11ign/announcement-emulator";
+const REPOSITORY = "https://github.com/a11ign/foresay.git";
+const RAW = "https://raw.githubusercontent.com/a11ign/foresay";
 const CONTAINERFILE = "FROM docker.io/library/ubuntu:26.04\n";
 
 /** What the stand-ins hold or do, each a file of the test's folder: where the image is, whether it is pinned, and what fails. */
@@ -82,13 +82,14 @@ function onAServer({ held = [], late, file = CONTAINERFILE }: Server, look: (ser
     const moved = JSON.stringify(play.tasks.filter(({ name }) => STEPS.includes(name)).map((task) => ({ ...task, become_user: undefined })), (key, value: unknown) => (key === "owner" || key === "group" ? undefined : value));
     // Each place of the server, and where the test's own stands for it.
     const places = [
-      [REPOSITORY, join(home, "origin")], [RAW, `file://${home}/raw`], ["/home/foresay/repo", join(home, "repo")], ["/usr/local/bin/k3s", join(home, "bin/k3s")],
+      [RAW, `file://${home}/raw`], ["/home/foresay/repo", join(home, "repo")], ["/usr/local/bin/k3s", join(home, "bin/k3s")],
       ["/var/lib/systemd/linger", join(home, "linger")], ["/etc/sudoers.d/foresay-images", join(home, "sudoers")],
     ] as const;
     const tasks = JSON.parse(places.reduce((text, [real, ours]) => text.replaceAll(real, ours), moved)) as Task[];
     assert.equal(tasks.length, STEPS.length);
-    // The file of this test stands for the one on main, so its hash stands for the play's.
-    const vars = { ...play.vars, downloads: join(home, "downloads"), copy_containerfile_sha256: createHash("sha256").update(CONTAINERFILE).digest("hex") };
+    assert.equal(play.vars["foresay_repository"], REPOSITORY);
+    // The test's repository stands where GitHub's does. The file of this test stands for the one on main, so its hash stands for the play's.
+    const vars = { ...play.vars, foresay_repository: join(home, "origin"), downloads: join(home, "downloads"), copy_containerfile_sha256: createHash("sha256").update(CONTAINERFILE).digest("hex") };
     writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars, environment: { PATH: `${join(home, "bin")}:${process.env["PATH"]}` }, tasks }], { version: "1.1" }));
     look({ home, run: () => {
       rmSync(join(home, "asked"), { force: true });
@@ -146,6 +147,18 @@ test("an image that K3s lost is brought back from podman's store, and pinned, wi
   const { passed, asked, said } = run();
   assert.ok(passed, said);
   assert.deepEqual(changes(asked).sort(), [SAVE, IMPORT, LABEL].sort());
+}));
+
+test("a clone of another address is repointed at the play's, and stays on its commit", { skip }, () => onAServer({}, ({ home, run }) => {
+  const git = (folder: string, ...words: string[]) => execFileSync("git", ["-C", join(home, folder), "-c", "user.name=t", "-c", "user.email=t@example.test", ...words], { encoding: "utf8", env: sandboxGitEnv() }).trim();
+  execFileSync("git", ["clone", "-q", join(home, "origin"), join(home, "repo")], { env: sandboxGitEnv() });
+  git("repo", "remote", "set-url", "origin", join(home, "the-earlier-address"));
+  const held = git("repo", "rev-parse", "HEAD");
+  git("origin", "commit", "-qm", "2", "--allow-empty");
+  const { passed, said } = run();
+  assert.ok(passed, said);
+  assert.equal(git("repo", "config", "--get", "remote.origin.url"), join(home, "origin"));
+  assert.equal(git("repo", "rev-parse", "HEAD"), held);
 }));
 
 test("where only K3s has the image, podman's store is filled from it under its whole name, with no build", { skip }, () => onAServer({ held: ["in-k3s", "pinned"] }, ({ run }) => {
