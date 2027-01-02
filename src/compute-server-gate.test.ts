@@ -69,6 +69,11 @@ test("a pass of some pages is read beside an earlier one, and one that fails say
   assert.equal(JSON.parse(ask("status three").said).state, "under way");
 }));
 
+test("a full pass reads one set beside the others where it is asked to", () => onAServer(({ home, ask, main }) => {
+  ask(`submit one ${main} --full why --also wide-set-1`);
+  assert.equal(ask("log one").said.split("\n")[0], `[${home}/${OUT}/one] [--full] [why] [--also] [wide-set-1] [--pass] [one] [--primary-only] [--record] [--wait] [14400] `);
+}));
+
 test("each pass has a home of its own, shares the walk starts, and leaves its readings and not its builds", () => onAServer(({ home, ask, main }) => {
   ask(`submit one ${main} --full why`);
   ask(`submit two ${main} --full why`);
@@ -99,6 +104,9 @@ test("what is no pass of a commit of the repository is refused, and nothing is s
     [`submit one ${fork} --full why`]: /in no branch/, [`submit one ${"0".repeat(40)} --full why`]: /in no branch/, "submit one main --full why": /40 characters/,
     [`submit ../one ${main} --full why`]: /no name of a pass/, [`submit one ${main} --score-only /etc x`]: /say --full/, [`submit one ${main} --only $(id) --before one`]: /say --full/,
     [`submit one ${main} --full why --tickets /etc/passwd`]: /say --full/, [`submit one ${main} --only 18100 --before one`]: /there is no pass one/, "submit one": /not asked so/,
+    [`submit one ${main} --only 18100 --before one --also wide-set-1`]: /say --full/, [`submit one ${main} --only 18100 --also wide-set-1`]: /say --full/, [`submit one ${main} --also wide-set-1`]: /say --full/,
+    [`submit one ${main} --full why --also`]: /say --full/, [`submit one ${main} --full why --also wide-set-1 --also wide-set-2`]: /say --full/, [`submit one ${main} --full why --also ../wide`]: /say --full/,
+    [`submit one ${main} --full why --also --no-build`]: /say --full/, [`submit one ${main} --full why --tickets wide-set-1`]: /say --full/,
     "log ../..": /no name of a pass/, "fetch one": /there is no pass/, "status one": /there is no pass/, "log one -f": /not asked so/, "read one out": /say one of/,
   };
   for (const [asked, why] of Object.entries(refusals)) {
@@ -107,6 +115,7 @@ test("what is no pass of a commit of the repository is refused, and nothing is s
     assert.match(refused, why, asked);
   }
   assert.equal(existsSync(join(home, "units")), false);
+  assert.equal(existsSync(join(home, "runs")), false);
 }));
 
 test("a name that is taken is refused, and its pass left as it is", () => onAServer(({ ask, main, branch }) => {
