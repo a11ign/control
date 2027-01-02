@@ -37,6 +37,19 @@ spec:
         - name: server
           resources: [{name: cpu, nominalQuota: 15}, {name: memory, nominalQuota: 55Gi}]
 ---
+# Which waiting copy is taken first (A11-1295, foresay_turns.py): by priority, then by age. A job that names no class has 0. No queue preempts, so nothing that runs is stopped for one.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata: {name: foresay-first}
+value: 100
+description: a full pass, an exam, and what was asked for with --first
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata: {name: foresay-last}
+value: -100
+description: a repeat of a reading that checks sameness
+---
 # The name `default` is Kueue's own: a job of the namespace that names no queue is put in it, so none passes the queue by.
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue

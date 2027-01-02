@@ -1,0 +1,5 @@
+---
+"@a11ign/control": minor
+---
+
+The compute server takes a pass's copies by what the pass is for: `foresay-server submit ... --first "<why>"` and a full pass or a production exam go ahead of what waits, a repeat of the same commit and pages comes last, and nothing that runs is stopped. `foresay-server status` says for each pass under way its order, how many copies run and wait, and when it should end (A11-1295).

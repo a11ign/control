@@ -194,6 +194,12 @@
       ansible.builtin.command: "{{ kubectl }} wait --for=condition=Active clusterqueue/foresay clusterqueue/tests --timeout=60s"
       changed_when: false
 
+    - name: Read the classes of the queue's order back
+      ansible.builtin.command: "{{ kubectl }} get workloadpriorityclass foresay-first foresay-last -o jsonpath={.items[*].value}"
+      register: order_classes
+      changed_when: false
+      failed_when: order_classes.rc != 0 or order_classes.stdout != "100 -100"
+
     - name: Read foresay's key of the cluster
       ansible.builtin.command: "{{ kubectl }} -n foresay get secret driver -o jsonpath={.data}"
       register: driver_key
@@ -283,11 +289,19 @@
         content: "foresay ALL=(root) NOPASSWD: /usr/local/bin/k3s crictl images -o json\n"
         validate: /usr/sbin/visudo -cf %s
 
+    # Before the command that starts a pass and the gate, which both use it (A11-1295).
+    - name: What orders the copies of the passes
+      ansible.builtin.copy: {src: compute/files/foresay_turns.py, dest: /usr/local/bin/foresay_turns.py, mode: "0755"}
+
     - name: The command that starts a pass
       ansible.builtin.template: {src: compute/files/foresay-loop.sh.j2, dest: /usr/local/bin/foresay-loop, mode: "0755"}
 
     - name: What another computer may ask of Foresay here
       ansible.builtin.copy: {src: compute/files/foresay-gate.py, dest: /usr/local/bin/foresay-gate, mode: "0755"}
+
+    # The order is set where a copy is made now. A loop of this file that still runs has its code loaded and ends with its pass.
+    - name: The Owner's loop that reordered waiting copies is gone
+      ansible.builtin.file: {path: /usr/local/lib/owner-prio.py, state: absent}
 
     # foresay-loop runs the removal before each pass; this runs it once a day too. Until a removal was made by hand (compute-tidy.yml), both only say what they would do.
     - name: The daily removal of old passes

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """What another computer may do as foresay on this server: hand in a pass, ask after it and fetch what it found. sshd runs this for the keys of `foresay_submitters` whatever they ask for (compute-server.yml), and it gives no shell.
 
-    submit <name> <commit> --full <why> [--also <set>] | --only <pages> --before <name>
+    submit <name> <commit> --full <why> [--also <set>] | --only <pages> --before <name>, then [--first <why>]
+                        --first puts the pass's copies ahead of what waits, and stops nothing that runs (foresay_turns.py, A11-1295). A full pass is first without it, and a repeat of the
+                        same commit and pages is last
                         --also reads one set of saved pages beside the others of a full pass, such as wide-set-1. dev_loop.sh knows the sets and refuses another
-    status [<name>]
+    status [<name>]     of a pass under way also its order, the copies that run and wait, and when it should end
     log <name>
     fetch <name>        a .tar.gz of what the pass found
     keep <name> <why>   the pass is left whole, whatever its age (foresay_tidy.py, A11-1239)
@@ -15,14 +17,15 @@
 The commit is one of a branch of Foresay's own repository. GitHub hands out a commit of anybody's fork by its number alone, so the number is looked for in the branches."""
 import gzip, inspect, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, time, urllib.parse
 
-sys.dont_write_bytecode = True      # the module beside it is read where it lies
-import foresay_tidy
+sys.dont_write_bytecode = True      # the modules beside it are read where they lie
+import foresay_tidy, foresay_turns
 from foresay_tidy import HOME, LOOP, OUT, RUNS
 
 WALK_STARTS = os.path.join(LOOP, 'cache/earlier-probes')
 BUILT = ('bundle', 'pack', 'mirror', 'projects', 'cache', 'batches')      # what a pass makes in its home for itself alone; `readings` stays, for a later --before
 NAME, COMMIT, PAGES = re.compile(r'[a-z0-9][a-z0-9-]{0,39}'), re.compile(r'[0-9a-f]{40}'), re.compile(r'\d{5}(,\d{5})*|worst:\d{1,3}')
 WAIT = '14400'      # seconds a pass waits for the one before it
+STARTS_WITHIN = 60      # seconds from a pass's record to its unit: one with no end and no unit after that is gone
 COPY_LIMIT_MIB = '3072'      # what the kernel holds each copy to here: the largest page came to 2374 of the usual 2304, and 24 copies at this limit fit in the server's memory
 PAGE, VERSION = re.compile(r'[0-9]{5}'), re.compile(r'[0-9]+(\.[0-9]+){3}')
 # What `recording` sends without --large. A whole pass is 12 GB over 129 pages in two browser versions, so one page in both is about 95 MiB.
@@ -59,30 +62,69 @@ def is_full(asked):
     return len(asked) == 2 or (len(asked) == 4 and asked[2] == '--also' and NAME.fullmatch(asked[3]) is not None)
 
 
+def one_line(words, form):
+    reason = ' '.join(words)
+    if not reason.strip() or len(reason) > 200 or not reason.isprintable(): refuse(f'say {form}: one line, 200 characters at most')
+    return reason
+
+
+def open_passes():
+    try: names = os.listdir(RUNS)
+    except FileNotFoundError: return []
+    return [name for name in sorted(names) if NAME.fullmatch(name) and os.path.isdir(os.path.join(RUNS, name)) and not os.path.exists(os.path.join(RUNS, name, 'ended'))]
+
+
+def units_at_work(names):
+    """Those of the passes whose unit is active, or None where systemd does not say."""
+    if not names: return []
+    try:
+        asked = subprocess.run(['systemctl', '--user', 'is-active', *(f'foresay-pass-{name}' for name in names)], capture_output=True, text=True, timeout=5,
+                               check=False, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
+    except (OSError, subprocess.SubprocessError): return None
+    states = asked.stdout.split()
+    return [name for name, state_of_unit in zip(names, states) if state_of_unit == 'active'] if len(states) == len(names) else None
+
+
+def repeated_by(commit, pages):
+    """The pass that a pass of this commit and these pages repeats: one under way or ended well, whose readings are there."""
+    for each in sorted(os.listdir(RUNS)):
+        found = foresay_turns.recorded(os.path.join(RUNS, each))
+        if not found or (found['commit'], found['pages']) != (commit, pages) or foresay_tidy.removed_on(each): continue
+        ended = line_of(each, 'ended')
+        if ended == '0': return each
+        if ended is None and (time.time() - os.path.getmtime(os.path.join(RUNS, each, foresay_turns.RECORD)) < STARTS_WITHIN or units_at_work([each]) != []): return each
+    return None
+
+
 def submit(name, commit, *asked):
     named(name)
     if not COMMIT.fullmatch(commit): refuse('the commit is given in full, 40 characters')
-    before = None
+    first, before = None, None
+    if len(asked) >= 2 and asked[-2] == '--first': first, asked = one_line(asked[-1:], '--first <why>'), asked[:-2]
     if len(asked) == 4 and asked[0] == '--only' and PAGES.fullmatch(asked[1]) and asked[2] == '--before':
         before = of_pass(asked[3])
         refuse_removed(before)
         asked = (*asked[:3], os.path.join(OUT, before))
-    elif not is_full(asked): refuse('say --full <why> [--also <set>], or --only <pages> --before <name>')
+    elif not is_full(asked): refuse('say --full <why> [--also <set>], or --only <pages> --before <name>, then [--first <why>]')
+    pages = foresay_turns.pages_of(asked)
     git('fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*')
     try: held = git('branch', '-r', '--contains', commit)
     except subprocess.CalledProcessError: held = ''
     if not held.strip(): refuse(f'{commit} is in no branch of the repository')
     folder = os.path.join(RUNS, name)
-    # With the removal held off: it either sees what this pass is compared with, or has marked it already.
+    # With the removal held off: it either sees what this pass is compared with, or has marked it already. The order is chosen under the same lock, so that of two of the same pages one is the repeat.
     with foresay_tidy.locked(foresay_tidy.NAMES):
         if before: refuse_removed(before)
+        repeated = repeated_by(commit, pages) if os.path.isdir(RUNS) else None
         try: os.makedirs(folder)
         except FileExistsError: refuse(f'there is a pass {name} already')
+        order, because = foresay_turns.order_for(pages, first, repeated)
+        foresay_turns.record(folder, commit, pages, order, because)
         if before:
             with open(os.path.join(folder, 'before'), 'w', encoding='utf-8') as f: f.write(f'{before}\n')
     git('worktree', 'add', '-q', '--detach', os.path.join(folder, 'repo'), commit)
     # AE_PAGE_CLOCK: a page's own clock is held, so what it says does not hang on how busy this server is. A commit from before A11-1201 does not know it.
-    subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit=foresay-pass-{name}', f'--setenv=FORESAY_REPO={folder}/repo', f'--setenv=DEV_LOOP_HOME={LOOP}-{name}', f'--setenv=COPY_LIMIT_MIB={COPY_LIMIT_MIB}', '--setenv=AE_PAGE_CLOCK=1', '--',
+    subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit=foresay-pass-{name}', f'--setenv=FORESAY_REPO={folder}/repo', f'--setenv=DEV_LOOP_HOME={LOOP}-{name}', f'--setenv=COPY_LIMIT_MIB={COPY_LIMIT_MIB}', '--setenv=AE_PAGE_CLOCK=1', f'--setenv=FORESAY_COPY_ORDER={order}', f'--setenv=FORESAY_PASS={name}', '--',
                     sys.executable, os.path.abspath(__file__), 'read', name, os.path.join(OUT, name), *asked, '--pass', name, '--primary-only', '--record', '--wait', WAIT], check=True, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
     print(json.dumps(state(name)))
 
@@ -127,15 +169,30 @@ def state(name):
     return {**found, **{key: value for key, value in more.items() if value is not None}}
 
 
+def turns():
+    """What `status` adds to the passes under way: their order, copies and expected end."""
+    open_ones = open_passes()
+    at_work = units_at_work(open_ones)
+    passes = []
+    for name in open_ones:
+        before = line_of(name, 'before')
+        passes.append({'name': name, 'record': foresay_turns.recorded(os.path.join(RUNS, name)), 'loopHome': f'{LOOP}-{name}', 'atWork': at_work is None or name in at_work,
+                       'waitsFor': before if before in open_ones else None,
+                       'begun': any(os.path.isdir(os.path.join(OUT, folder)) for folder in (f'{name}.unfinished', name))})      # foresay-loop makes it once the pass has its turn
+    return foresay_turns.shown(passes, HOME, time.time())
+
+
 def status(name=None):
-    for each in [of_pass(name)] if name else sorted(os.listdir(RUNS)) if os.path.isdir(RUNS) else []: print(json.dumps(state(each)))
+    asked = [of_pass(name)] if name else sorted(os.listdir(RUNS)) if os.path.isdir(RUNS) else []
+    states = [state(each) for each in asked]
+    more = turns() if any(each['state'] == 'under way' for each in states) else {}
+    for each in states: print(json.dumps({**each, **(more.get(each['pass'], {}) if each['state'] == 'under way' else {})}))
     full = None if name else foresay_tidy.too_full()
     if full: print(json.dumps({'disk': full}))
 
 
 def keep(name, *why):
-    reason = ' '.join(why)
-    if not reason.strip() or len(reason) > 200 or not reason.isprintable(): refuse('say keep <name> <why>: one line, 200 characters at most')
+    reason = one_line(why, 'keep <name> <why>')
     with open(os.path.join(RUNS, of_pass(name), foresay_tidy.KEEP), 'w', encoding='utf-8') as f: f.write(f'{reason}\n')
     print(json.dumps(state(name)))
 
@@ -308,16 +365,8 @@ def heat():
 
 def passes():
     """How many passes run and how many wait for their turn. A pass whose unit is gone without an end is neither."""
-    try: names = os.listdir(RUNS)
-    except FileNotFoundError: names = []
-    open_ones = [name for name in names if NAME.fullmatch(name) and os.path.isdir(os.path.join(RUNS, name)) and not os.path.exists(os.path.join(RUNS, name, 'ended'))]
-    at_work = []
-    if open_ones:
-        asked = subprocess.run(['systemctl', '--user', 'is-active', *(f'foresay-pass-{name}' for name in open_ones)], capture_output=True, text=True, timeout=5,
-                               check=False, env={**os.environ, 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
-        states = asked.stdout.split()
-        if len(states) != len(open_ones): return {}
-        at_work = [name for name, state_of_unit in zip(open_ones, states) if state_of_unit == 'active']
+    at_work = units_at_work(open_passes())
+    if at_work is None: return {}
     # foresay-loop makes a pass's out folder only once it has its turn.
     running = sum(any(os.path.isdir(os.path.join(OUT, folder)) for folder in (f'{name}.unfinished', name)) for name in at_work)
     return {'passes': {'running': running, 'waiting': len(at_work) - running}}

@@ -27,19 +27,19 @@ function filledIn() {
 }
 
 /** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. The step before a pass and `sudo` are stand-ins that end and answer as `server` says. */
-function start(user: string, words: string[], checkout?: string, server: { images?: string; ends?: number; tidyEnds?: number } = {}) {
+function start(user: string, words: string[], checkout?: string, server: { images?: string; ends?: number; tidyEnds?: number; order?: string | undefined } = {}) {
   const home = mkdtempSync(join(tmpdir(), "foresay-loop-"));
   try {
     for (const repo of ["repo", ...(checkout ? [checkout] : [])]) {
       mkdirSync(join(home, repo, "middleware/agreement"), { recursive: true });
       writeFileSync(join(home, repo, "middleware/agreement/dev_loop.sh"), 'printf "%s\\n" "in=$PWD" "words=$*" "$(env)"\nexit 7\n');
     }
-    const { images = listing(play.vars["copy_image"]!), ends = 0, tidyEnds = 0 } = server;
+    const { images = listing(play.vars["copy_image"]!), ends = 0, tidyEnds = 0, order } = server;
     writeFileSync(join(home, "sudo"), `#!/bin/sh\necho "sudo $*" >> "${home}/asked"\n[ ${ends} = 0 ] || echo "sudo: refused" >&2\necho '${images}'\nexit ${ends}\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay_tidy.py"), `#!/bin/sh\necho "tidy: $*"\nexit ${tidyEnds}\n`, { mode: 0o755 });
     writeFileSync(join(home, "id"), `#!/bin/sh\n[ "$1" = -un ] && echo ${user} || echo 1500\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay-loop"), filledIn());
-    const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }) } });
+    const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }), ...(order && { FORESAY_COPY_ORDER: order }) } });
     const asked = existsSync(join(home, "asked")) ? readFileSync(join(home, "asked"), "utf8") : "";
     return { status: ran.status, stderr: ran.stderr, said: ran.stdout.split("\n"), asked, home };
   } finally {
@@ -52,9 +52,17 @@ test("a pass is given its containers, their image, the address of its pages and 
   assert.equal(status, 7);
   assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/repo")));
   for (const line of [
-    "words=out --full why", "FORESAY_COPY_IN=pod", "FORESAY_COPY_QUEUE=default", `FORESAY_COPY_IMAGE=${play.vars["copy_image"]}`, `FROZEN_BIND=${ADDRESS}`, "KUBECTL=k3s kubectl", `KUBECONFIG=${home}/.kube/config`,
+    "words=out --full why", "FORESAY_COPY_IN=pod", "FORESAY_COPY_QUEUE=default", `FORESAY_COPY_IMAGE=${play.vars["copy_image"]}`, `FROZEN_BIND=${ADDRESS}`, "KUBECTL=foresay_turns.py kubectl", `KUBECONFIG=${home}/.kube/config`,
     "XDG_RUNTIME_DIR=/run/user/1500", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1500/bus", `PATH=${play.vars["node_folder"]}/node-${play.vars["node_version"]}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin`,
   ]) assert.ok(said.includes(line), line);
+});
+
+test("a full pass started by hand is first, what the gate chose stands, and another pass is given no order", () => {
+  const order = (words: string[], given?: string) => start("foresay", words, undefined, { order: given }).said.find((line) => line.startsWith("FORESAY_COPY_ORDER="));
+  assert.equal(order(["out", "--full", "why"]), "FORESAY_COPY_ORDER=first");
+  assert.equal(order(["out", "--full", "why"], "last"), "FORESAY_COPY_ORDER=last");
+  assert.equal(order(["out", "--only", "18100"]), undefined);
+  assert.equal(order(["out", "--only", "18100", "--before", "a --full name"]), undefined);
 });
 
 // A copy's container has foresay's home of the server and nothing else (announcement-emulator, middleware/agreement/copy_pod.py), and starts Node by the pass's PATH.
