@@ -36,6 +36,8 @@ test("every download is checked against a sha256 the playbook holds", () => {
   }
 });
 
+const settingsMode = (dest: string) => (plays[0]!.tasks.map((task) => task["ansible.builtin.copy"]).find((copy) => copy?.dest === dest) as { mode?: string } | undefined)?.mode;
+
 /** Ubuntu's `ufw` as far as the playbook uses it, on two files: the rules it was given, and whether it is on and refuses. A command it does not know ends it. */
 const UFW_STAND_IN = `#!/bin/bash
 cd "$(dirname "$0")"
@@ -114,6 +116,23 @@ test("the two shares are equal, lend to each other, and add up to what the conta
     const [{ flavors: [{ resources }] }] = spec.resourceGroups;
     assert.deepEqual(resources, [{ name: "cpu", nominalQuota: 15 }, { name: "memory", nominalQuota: "55Gi" }]);
   }
+});
+
+test("the classes that order the copies are the ones the command labels them with, first above usual above last", () => {
+  const classes = Object.fromEntries(objects("queues.yaml").filter((each) => each.kind === "WorkloadPriorityClass").map((each) => [each.metadata.name, each.value]));
+  const named = /^CLASSES = \{'first': '(.+?)', 'last': '(.+?)'\}/m.exec(readFileSync(resolve(ANSIBLE, "compute/files/foresay_turns.py"), "utf8"));
+  assert.deepEqual(classes, { [named![1]!]: 100, [named![2]!]: -100 });
+});
+
+test("the play reads the classes back, installs what orders the copies before what uses it, and removes the Owner's loop", () => {
+  const [play] = plays as [Play];
+  const at = (dest: string) => play.tasks.findIndex((task) => (task["ansible.builtin.copy"] ?? (task as Made)["ansible.builtin.template"] as { dest: string } | undefined)?.dest === dest);
+  const turns = at("/usr/local/bin/foresay_turns.py");
+  assert.ok(turns >= 0 && turns < at("/usr/local/bin/foresay-loop") && turns < at("/usr/local/bin/foresay-gate"));
+  assert.equal(settingsMode("/usr/local/bin/foresay_turns.py"), "0755");
+  const read = play.tasks.find((task) => String(task["ansible.builtin.command"]).includes("get workloadpriorityclass foresay-first foresay-last"));
+  assert.equal((read as Made)["failed_when"], 'order_classes.rc != 0 or order_classes.stdout != "100 -100"');
+  assert.ok(play.tasks.some((task) => JSON.stringify((task as Made)["ansible.builtin.file"]) === '{"path":"/usr/local/lib/owner-prio.py","state":"absent"}'));
 });
 
 test("a job that names no queue is put in its namespace's own", () => {

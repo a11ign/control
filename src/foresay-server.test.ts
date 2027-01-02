@@ -31,6 +31,22 @@ test("with no words it says how to ask for a recording and replay it, on a host 
   assert.match(ran.stderr, /never committed \(ADR 0047\)/);
 }));
 
+test("a wait goes on past a pass that only says `done`, and ends with the state that says it", () => inAFolder((home) => {
+  for (const folder of ["bin", ".config/a11ign"]) mkdirSync(join(home, folder), { recursive: true });
+  writeFileSync(join(home, ".config/a11ign/compute-server"), "server.example\n");
+  const answers = [`{"pass": "one", "state": "under way", "order": "first", "orderBecause": "done"}`, `{"pass": "one", "state": "failed", "exit": 1}`];
+  writeFileSync(join(home, "bin/ssh"), `#!/bin/sh\nif [ -f "$HOME/asked" ]; then echo '${answers[1]}'; else : > "$HOME/asked"; echo '${answers[0]}'; fi\n`, { mode: 0o755 });
+  writeFileSync(join(home, "bin/sleep"), "#!/bin/sh\n", { mode: 0o755 });
+  const ran = spawnSync("sh", [SCRIPT, "wait", "one"], { encoding: "utf8", env: { ...process.env, HOME: home, PATH: `${join(home, "bin")}:${process.env["PATH"]}` } });
+  assert.deepEqual([ran.status, ran.stdout], [1, `${answers[1]}\n`]);
+}));
+
+test("with no words it names --first", () => inAFolder((home) => {
+  const ran = spawnSync("sh", [SCRIPT], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.match(ran.stderr, /submit <name> .*\[--first "<why>"\]/);
+  assert.match(ran.stderr, /never committed \(ADR 0047\)/);
+}));
+
 test("the play installs the command and reads it back", { skip }, () => inAFolder((home) => {
   const installed = join(home, "bin/foresay-server");
   const ran = spawnSync("ansible-playbook", ["-i", "localhost,", join(ANSIBLE, "foresay-server-install.yml"), "-e", `foresay_server_path=${installed}`], { encoding: "utf8", env: { ...process.env, HOME: home, ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });

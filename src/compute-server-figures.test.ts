@@ -147,11 +147,13 @@ test("the playbook installs the gate with its figures, reads them back, and a se
   const task = (name: string) => play.tasks.find((each: { name: string }) => each.name === name);
   const copy = task("What another computer may ask of Foresay here");
   const module = task("What is removed of old passes");      // the gate imports it, from the folder it lies in
+  const turns = task("What orders the copies of the passes");      // and this module of it too
   const ask = task("Ask the gate for the server's figures");
   assert.equal(ask["ansible.builtin.command"], copy["ansible.builtin.copy"].dest, "the installed gate is the one asked");
   assert.deepEqual([ask.become_user, ask.environment.SSH_ORIGINAL_COMMAND], ["foresay", "figures"]);
   const tasks = [
     { ...module, "ansible.builtin.copy": { ...module["ansible.builtin.copy"], src: join(ANSIBLE, "compute/files/foresay_tidy.py"), dest: join(home, "foresay_tidy.py") } },
+    { ...turns, "ansible.builtin.copy": { ...turns["ansible.builtin.copy"], src: join(ANSIBLE, "compute/files/foresay_turns.py"), dest: join(home, "foresay_turns.py") } },
     { ...copy, "ansible.builtin.copy": { ...copy["ansible.builtin.copy"], src: GATE, dest: installed } },
     { ...ask, become_user: undefined, environment: { ...ask.environment, HOME: home }, "ansible.builtin.command": installed },
     task("The figures hold the processors, the memory and the disk"),
@@ -162,13 +164,13 @@ test("the playbook installs the gate with its figures, reads them back, and a se
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
     return ran.stdout;
   };
-  assert.match(played(), /changed=2 /);
+  assert.match(played(), /changed=3 /);
   assert.match(played(), /changed=0 /);
   // The read-back fails the play where any of the three is not in the answer.
   const whole = { logical_cpus: 1, memory_bytes: {}, disk_bytes: {} };
   for (const lacking of Object.keys(whole)) {
     const answer = JSON.stringify({ ...whole, [lacking]: undefined });
-    writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars: { gate_figures: { stdout: answer } }, tasks: [tasks[3]] }], { version: "1.1" }));
+    writeFileSync(join(home, "play.yml"), stringify([{ hosts: "localhost", gather_facts: false, vars: { gate_figures: { stdout: answer } }, tasks: [tasks.at(-1)] }], { version: "1.1" }));
     const ran = spawnSync("ansible-playbook", ["-i", "localhost,", "-c", "local", "play.yml"], { cwd: home, encoding: "utf8", env: { ...process.env, ANSIBLE_LOCALHOST_WARNING: "false", OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES" } });
     assert.match(ran.stdout, /Assertion failed/, lacking);
   }

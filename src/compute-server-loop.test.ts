@@ -27,19 +27,20 @@ function filledIn() {
 }
 
 /** Runs the command as `user` with these arguments, `FORESAY_REPO` being `checkout` of the home where one is named. The step before a pass and `sudo` are stand-ins that end and answer as `server` says. */
-function start(user: string, words: string[], checkout?: string, server: { images?: string; ends?: number; tidyEnds?: number } = {}) {
+function start(user: string, words: string[], checkout?: string, server: { images?: string; ends?: number; tidyEnds?: number; order?: string | undefined; notingEnds?: number } = {}) {
   const home = mkdtempSync(join(tmpdir(), "foresay-loop-"));
   try {
     for (const repo of ["repo", ...(checkout ? [checkout] : [])]) {
       mkdirSync(join(home, repo, "middleware/agreement"), { recursive: true });
       writeFileSync(join(home, repo, "middleware/agreement/dev_loop.sh"), 'printf "%s\\n" "in=$PWD" "words=$*" "$(env)"\nexit 7\n');
     }
-    const { images = listing(play.vars["copy_image"]!), ends = 0, tidyEnds = 0 } = server;
+    const { images = listing(play.vars["copy_image"]!), ends = 0, tidyEnds = 0, order, notingEnds = 0 } = server;
+    writeFileSync(join(home, "foresay_turns.py"), `#!/bin/sh\necho "noted as $FORESAY_PASS: $*"\nexit ${notingEnds}\n`, { mode: 0o755 });
     writeFileSync(join(home, "sudo"), `#!/bin/sh\necho "sudo $*" >> "${home}/asked"\n[ ${ends} = 0 ] || echo "sudo: refused" >&2\necho '${images}'\nexit ${ends}\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay_tidy.py"), `#!/bin/sh\necho "tidy: $*"\nexit ${tidyEnds}\n`, { mode: 0o755 });
     writeFileSync(join(home, "id"), `#!/bin/sh\n[ "$1" = -un ] && echo ${user} || echo 1500\n`, { mode: 0o755 });
     writeFileSync(join(home, "foresay-loop"), filledIn());
-    const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }) } });
+    const ran = spawnSync("sh", [join(home, "foresay-loop"), ...words], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, ...(checkout && { FORESAY_REPO: join(home, checkout) }), ...(order && { FORESAY_COPY_ORDER: order }) } });
     const asked = existsSync(join(home, "asked")) ? readFileSync(join(home, "asked"), "utf8") : "";
     return { status: ran.status, stderr: ran.stderr, said: ran.stdout.split("\n"), asked, home };
   } finally {
@@ -52,9 +53,32 @@ test("a pass is given its containers, their image, the address of its pages and 
   assert.equal(status, 7);
   assert.ok(said.some((line) => line.startsWith("in=") && line.endsWith("/repo")));
   for (const line of [
-    "words=out --full why", "FORESAY_COPY_IN=pod", "FORESAY_COPY_QUEUE=default", `FORESAY_COPY_IMAGE=${play.vars["copy_image"]}`, `FROZEN_BIND=${ADDRESS}`, "KUBECTL=k3s kubectl", `KUBECONFIG=${home}/.kube/config`,
+    "words=out --full why", "FORESAY_COPY_IN=pod", "FORESAY_COPY_QUEUE=default", `FORESAY_COPY_IMAGE=${play.vars["copy_image"]}`, `FROZEN_BIND=${ADDRESS}`, "KUBECTL=foresay_turns.py kubectl", `KUBECONFIG=${home}/.kube/config`,
     "XDG_RUNTIME_DIR=/run/user/1500", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1500/bus", `PATH=${play.vars["node_folder"]}/node-${play.vars["node_version"]}-linux-x64/bin:/usr/local/bin:/usr/bin:/bin`,
   ]) assert.ok(said.includes(line), line);
+});
+
+test("a full pass started by hand is first, what the gate chose stands, and another pass is given no order", () => {
+  const order = (words: string[], given?: string) => start("foresay", words, undefined, { order: given }).said.find((line) => line.startsWith("FORESAY_COPY_ORDER="));
+  assert.equal(order(["out", "--full", "why"]), "FORESAY_COPY_ORDER=first");
+  assert.equal(order(["out", "--full", "why"], "last"), "FORESAY_COPY_ORDER=last");
+  assert.equal(order(["out", "--only", "18100"]), undefined);
+  assert.equal(order(["out", "--only", "18100", "--before", "a --full name"]), undefined);
+});
+
+test("a pass started by hand is written down under a name of its own, which its copies carry, and one of the gate's is not", () => {
+  const { said } = start("foresay", ["out", "--full", "why"]);
+  const [, name, pid] = /^noted as (hand\.(\d+)): by-hand \2 out --full why$/.exec(said.find((line) => line.startsWith("noted")) ?? "") ?? [];
+  assert.ok(name && pid, said.join("\n"));
+  assert.ok(said.includes(`FORESAY_PASS=${name}`));
+  const gate = start("foresay", ["out"], "runs/one/repo").said;
+  assert.ok(!gate.some((line) => line.startsWith("noted") || line.startsWith("FORESAY_PASS=")));
+});
+
+test("a pass that cannot be written down is read all the same, and says that status will not list it", () => {
+  const { status, stderr } = start("foresay", ["out"], undefined, { notingEnds: 1 });
+  assert.equal(status, 7);
+  assert.match(stderr, /status will not list this pass/);
 });
 
 // A copy's container has foresay's home of the server and nothing else (announcement-emulator, middleware/agreement/copy_pod.py), and starts Node by the pass's PATH.
