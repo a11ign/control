@@ -20,6 +20,7 @@ pnpm run fleet -- job list --label A11-243
 ### What a submit refuses before it makes a job (A11-1160)
 
 - **A page that cannot be captured.** Each address is asked once. One that answers 400 or above, or does not answer within 5 s, is refused, and the message names every such address and what it answered. `--allow-unreachable` submits them anyway, for a page that is meant to fail.
+- **Pages this host serves, while it is losing connections** (A11-1241). Where a page's host is this machine (a loopback name or address, or one of its own), 20 new connections to `github.com:443` are made first, each waited for at most 5 s. One that fails or takes 1 s or more refuses the submit, and no option skips it. Live pages are not checked.
 - **A field the worker would ignore.** A `--body-json` field that the job's worker release does not take is refused with its name and the version. The list is the release's own (`dist/request-fields.mjs`): the trial's, or the pinned release's without a trial. A release that gives no list is said to be unknown on stderr, and the job goes on. `reuseBrowser` and `reuseScreenReader` are taken and change nothing. The bodies of a `--cases` file are not checked.
 
 ### A job starts on the boxes that are free (A11-1065)
